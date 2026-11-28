@@ -492,7 +492,7 @@ fn cleanup_old_versions(install_root: &Path, keep: usize) {
         .map(|entry| (entry.file_name().to_string_lossy().to_string(), entry.path()))
         .filter(|(version, _)| is_version_dir_name(version))
         .collect();
-    versions.sort_by(|a, b| parse_semver_tuple(&b.0).cmp(&parse_semver_tuple(&a.0)));
+    versions.sort_by_key(|version| std::cmp::Reverse(parse_semver_tuple(&version.0)));
     for (version, path) in versions.into_iter().skip(keep) {
         match fs::remove_dir_all(&path) {
             Ok(()) => update_helper_log(&format!("removed old version {version}")),
@@ -903,13 +903,13 @@ pub async fn install_downloaded_update(app: &AppHandle) -> Result<(String, bool)
             ));
         }
         spawn_windows_silent_updater(&dl.path)?;
-        return Ok((
+        Ok((
             format!(
                 "Установка версии {} ({}) и перезапуск AI Proxy…",
                 dl.version, dl.asset_name
             ),
             true,
-        ));
+        ))
     }
 
     #[cfg(not(target_os = "windows"))]
