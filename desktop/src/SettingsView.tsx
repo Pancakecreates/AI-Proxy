@@ -31,6 +31,7 @@ import {
 } from "./components/ui";
 import { useI18n } from "./i18n";
 import { ProxySettingsPanel, ProxyTestButton, SystemProxyPanel } from "./ExternalProvidersPanel";
+import { RouterProxyPanel, defaultRouterRules } from "./RouterProxyPanel";
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -565,6 +566,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               value={draft.proxyUrl ?? ""}
               onChange={(v) => setDraft({ ...draft, proxyUrl: v.trim() ? v : null })}
             />
+            <div className="border-t pt-3">
+              <RouterProxyPanel
+                enabled={draft.routerProxyEnabled ?? false}
+                port={draft.routerProxyPort ?? 53131}
+                allTraffic={draft.routerProxyAllTraffic ?? false}
+                rules={draft.routerRules ?? defaultRouterRules}
+                upstreamConfigured={Boolean(draft.proxyUrl?.trim())}
+                onChange={(patch) => setDraft({ ...draft, ...patch })}
+              />
+            </div>
             <div className="border-t pt-3">
               <SystemProxyPanel proxyUrl={draft.proxyUrl ?? ""} />
             </div>

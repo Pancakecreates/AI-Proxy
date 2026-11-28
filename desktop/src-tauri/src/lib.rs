@@ -8,6 +8,7 @@ mod commands;
 mod db;
 mod discovery;
 mod external_client;
+mod forward_proxy;
 mod http_server;
 mod models;
 mod net;
@@ -150,9 +151,20 @@ pub fn run() {
                 starting: Mutex::new(false),
                 last_error: RwLock::new(None),
                 chat_cancels: Mutex::new(HashMap::new()),
+                forward_proxy: Mutex::new(crate::forward_proxy::ForwardProxyState::default()),
             });
 
             app.manage(state.clone());
+
+            // Локальный forward-прокси для сторонних приложений стартует сразу,
+            // независимо от API-шлюза: системный прокси Windows может указывать
+            // на него, пока пользователь не запустил основной сервер.
+            {
+                let st = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::forward_proxy::sync_with_settings(&st).await;
+                });
+            }
 
             #[cfg(target_os = "windows")]
             let _tray_win = WebviewWindowBuilder::new(
@@ -372,6 +384,7 @@ pub fn run() {
             commands::get_system_proxy_state,
             commands::apply_system_proxy,
             commands::restore_system_proxy,
+            commands::get_router_proxy_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

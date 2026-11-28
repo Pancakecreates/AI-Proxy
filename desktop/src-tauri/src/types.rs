@@ -316,6 +316,66 @@ pub struct ModelPricing {
     pub billable: bool,
 }
 
+/// Куда направлять трафик, попавший под правило локального прокси-маршрутизатора.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RouteAction {
+    /// Туннелировать через upstream-прокси (подменяется внешний IP).
+    Proxy,
+    /// Соединять напрямую, минуя upstream.
+    Direct,
+}
+
+/// Одно правило маршрутизации локального forward-прокси.
+/// pattern — точный хост (`api.openai.com`) или wildcard-суффикс (`*.openai.com`,
+/// покрывает и сам домен, и все поддомены).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRule {
+    pub pattern: String,
+    #[serde(default = "default_route_action_proxy")]
+    pub action: RouteAction,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_route_action_proxy() -> RouteAction {
+    RouteAction::Proxy
+}
+
+/// Стартовый набор правил: API-домены провайдеров из каталога.
+/// Пользователь может редактировать список; пустой сохранённый список
+/// уважается и не перезаполняется (serde default срабатывает только когда
+/// поле вообще отсутствует в JSON).
+pub fn default_router_rules() -> Vec<RouteRule> {
+    const PATTERNS: &[&str] = &[
+        "*.googleapis.com",
+        "*.openai.com",
+        "*.chatgpt.com",
+        "*.anthropic.com",
+        "*.claude.ai",
+        "*.x.ai",
+        "*.githubcopilot.com",
+        "copilot-proxy.githubusercontent.com",
+        "*.kimi.com",
+        "*.mistral.ai",
+        "*.devin.ai",
+        "*.cognition.ai",
+    ];
+    PATTERNS
+        .iter()
+        .map(|p| RouteRule {
+            pattern: (*p).to_string(),
+            action: RouteAction::Proxy,
+            enabled: true,
+        })
+        .collect()
+}
+
+pub fn default_router_proxy_port() -> u16 {
+    53131
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -391,6 +451,19 @@ pub struct AppSettings {
     /// Приоритет: переопределение провайдера → глобальный proxy_url → напрямую.
     #[serde(default)]
     pub provider_proxies: HashMap<String, ProviderProxyConfig>,
+    /// Локальный forward-прокси для сторонних приложений (Antigravity IDE и др.).
+    /// Слушает 127.0.0.1:router_proxy_port, туннелирует совпавшие по правилам
+    /// домены через глобальный proxy_url, остальное пускает напрямую.
+    #[serde(default)]
+    pub router_proxy_enabled: bool,
+    #[serde(default = "default_router_proxy_port")]
+    pub router_proxy_port: u16,
+    /// true — через upstream идёт весь трафик, правила работают как исключения;
+    /// false — через upstream только домены из правил, остальное напрямую.
+    #[serde(default)]
+    pub router_proxy_all_traffic: bool,
+    #[serde(default = "default_router_rules")]
+    pub router_rules: Vec<RouteRule>,
     /// Квалифицированные или gateway-id моделей, скрытых из API прокси.
     #[serde(default)]
     pub disabled_models: Vec<String>,
@@ -471,6 +544,10 @@ impl Default for AppSettings {
             external_providers: Vec::new(),
             proxy_url: None,
             provider_proxies: HashMap::new(),
+            router_proxy_enabled: false,
+            router_proxy_port: default_router_proxy_port(),
+            router_proxy_all_traffic: false,
+            router_rules: default_router_rules(),
             disabled_models: Vec::new(),
             flex_enabled: true,
 

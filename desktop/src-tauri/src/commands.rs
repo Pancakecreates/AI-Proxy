@@ -39,6 +39,7 @@ pub struct AppState {
     pub starting: Mutex<bool>,
     pub last_error: RwLock<Option<String>>,
     pub chat_cancels: Mutex<HashMap<String, Arc<CancelToken>>>,
+    pub forward_proxy: Mutex<crate::forward_proxy::ForwardProxyState>,
 }
 
 impl AppState {
@@ -290,8 +291,77 @@ pub async fn save_settings(
     if restart_if_running && !state.server_handles.lock().await.is_empty() {
         let _ = state.start_proxy_internal(Some(app.clone())).await;
     }
+    // Локальный forward-прокси перечитывает настройки при каждом сохранении:
+    // включение/выключение, порт, правила и upstream подхватываются без
+    // перезапуска приложения.
+    crate::forward_proxy::sync_with_settings(&state).await;
+
+    // Если системный прокси Windows был включён через AI-Proxy, а
+    // маршрутизатор только что остановился или сменил порт, WinINET указывал
+    // бы на мёртвый listener и весь интернет на машине отвалился бы.
+    // Переприменяем актуальный адрес; если проксировать больше нечем —
+    // возвращаем исходные настройки.
+    #[cfg(target_os = "windows")]
+    {
+        let sys = crate::sysproxy::get_state(&app);
+        if sys.applied_by_us && sys.enabled {
+            let fp = state.forward_proxy.lock().await;
+            let router_alive = fp.shutdown_tx.is_some() && new_settings.router_proxy_enabled;
+            drop(fp);
+            let effective = if router_alive {
+                Some(format!("http://127.0.0.1:{}", new_settings.router_proxy_port))
+            } else {
+                new_settings
+                    .proxy_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string)
+            };
+            match effective {
+                Some(url) => {
+                    let _ = crate::sysproxy::apply(&app, &url);
+                }
+                None => {
+                    let _ = crate::sysproxy::restore(&app);
+                }
+            }
+        }
+    }
+
     let _ = app.emit("settings-updated", &new_settings);
     Ok(new_settings)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouterProxyStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub port: u16,
+    pub address: String,
+    pub upstream_configured: bool,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_router_proxy_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<RouterProxyStatus, String> {
+    let s = state.settings.read().await.clone();
+    let fp = state.forward_proxy.lock().await;
+    Ok(RouterProxyStatus {
+        enabled: s.router_proxy_enabled,
+        running: fp.shutdown_tx.is_some(),
+        port: s.router_proxy_port,
+        address: format!("127.0.0.1:{}", s.router_proxy_port),
+        upstream_configured: s
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|u| !u.is_empty()),
+        error: fp.last_error.clone(),
+    })
 }
 
 #[tauri::command]
@@ -1434,11 +1504,25 @@ pub fn get_system_proxy_state(app: AppHandle) -> crate::sysproxy::SystemProxySta
 }
 
 #[tauri::command]
-pub fn apply_system_proxy(
+pub async fn apply_system_proxy(
     app: AppHandle,
+    state: State<'_, Arc<AppState>>,
     proxy_url: String,
 ) -> Result<crate::sysproxy::SystemProxyState, String> {
-    crate::sysproxy::apply(&app, &proxy_url)
+    // Если локальный маршрутизатор запущен, системный прокси указывает на
+    // него, а не на upstream напрямую: так приложения вроде Antigravity IDE
+    // получают per-domain маршрутизацию (Google-домены через upstream,
+    // остальное напрямую) без патчинга бинарников.
+    let fp = state.forward_proxy.lock().await;
+    let s = state.settings.read().await;
+    let effective = if fp.shutdown_tx.is_some() && s.router_proxy_enabled {
+        format!("http://127.0.0.1:{}", s.router_proxy_port)
+    } else {
+        proxy_url
+    };
+    drop(fp);
+    drop(s);
+    crate::sysproxy::apply(&app, &effective)
 }
 
 #[tauri::command]

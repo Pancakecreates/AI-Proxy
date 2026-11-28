@@ -77,6 +77,22 @@ export interface ModelPricing {
 
 export type ProxyMode = "inherit" | "disabled" | "custom";
 export type IdentityMode = "inherit" | "enabled" | "disabled";
+export type RouteAction = "proxy" | "direct";
+
+export interface RouteRule {
+  pattern: string;
+  action: RouteAction;
+  enabled: boolean;
+}
+
+export interface RouterProxyStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  address: string;
+  upstreamConfigured: boolean;
+  error: string | null;
+}
 
 export interface ExternalProviderConfig {
   id: string;
@@ -142,6 +158,10 @@ export interface AppSettings {
   externalProviders: ExternalProviderConfig[];
   proxyUrl: string | null;
   providerProxies?: Record<string, { mode: ProxyMode; proxyUrl: string | null; identityMode?: IdentityMode }>;
+  routerProxyEnabled?: boolean;
+  routerProxyPort?: number;
+  routerProxyAllTraffic?: boolean;
+  routerRules?: RouteRule[];
   disabledModels: string[];
   flexEnabled: boolean;
 
