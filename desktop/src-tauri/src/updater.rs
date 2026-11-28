@@ -228,47 +228,40 @@ fn emit_progress(app: &AppHandle, phase: &str, downloaded: u64, total: u64, mess
     );
 }
 
+/// Hands the update over to the installer binary itself. The installer is a
+/// GUI-subsystem executable that orchestrates the whole sequence (wait for
+/// exit, kill if stuck, install, relaunch, log every step) in its `--update`
+/// mode. An earlier iteration spawned a PowerShell script instead, but a
+/// console-subsystem child of a GUI process inherits invalid stdio handles
+/// and can die before executing a single line — which is exactly what the
+/// forensic evidence showed on real machines (no log, no install, no relaunch).
 #[cfg(target_os = "windows")]
 fn spawn_windows_silent_updater(installer_path: &PathBuf) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     const DETACHED_PROCESS: u32 = 0x00000008;
 
-    const UPDATER_SCRIPT: &str = include_str!("../scripts/apply-update.ps1");
-
     let pid = std::process::id();
-    // current_exe() can return a verbatim \\?\ path that PowerShell cannot
-    // use, so normalize it before handing it to the script.
+    // current_exe() can return a verbatim \\?\ path that other tools cannot
+    // use, so normalize it before handing it over.
     let current_exe = std::env::current_exe()
         .ok()
         .map(|p| crate::discovery::simplify_unc_path(&p))
         .unwrap_or_default();
 
-    let dir = installer_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(std::env::temp_dir);
-    let script_path = dir.join("apply-update.ps1");
-    fs::write(&script_path, UPDATER_SCRIPT)
-        .map_err(|e| format!("Не удалось записать скрипт обновления: {e}"))?;
-
-    let mut cmd = std::process::Command::new("powershell.exe");
+    let mut cmd = std::process::Command::new(installer_path);
     cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-WindowStyle",
-        "Hidden",
-        "-File",
-        script_path.to_string_lossy().as_ref(),
-        "-InstallerPath",
-        installer_path.to_string_lossy().as_ref(),
-        "-AppExePath",
-        &current_exe,
-        "-AppPid",
+        "/S",
+        "--update",
+        "--app-pid",
         &pid.to_string(),
+        "--app-path",
+        &current_exe,
     ]);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
     cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     cmd.spawn()
         .map_err(|e| format!("Не удалось запустить установщик обновления: {e}"))?;

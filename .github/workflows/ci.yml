@@ -21,3 +21,14 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Installer tests
+        run: cargo test --manifest-path desktop/installer/Cargo.toml
+      - name: Backend tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --lib

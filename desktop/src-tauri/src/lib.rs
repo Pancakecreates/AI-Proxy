@@ -103,6 +103,29 @@ pub fn run() {
             // else, so a dead local proxy never leaves the machine offline.
             sysproxy::restore_quiet(&app.handle().clone());
 
+            // Update leftovers: installer payloads under %TEMP%\ai-proxy-updates
+            // cannot delete themselves while running, so the app collects them
+            // on the next start. Entries younger than half an hour are left
+            // alone in case an update is mid-flight on another instance.
+            std::thread::spawn(|| {
+                let dir = std::env::temp_dir().join("ai-proxy-updates");
+                let cutoff = std::time::SystemTime::now()
+                    - std::time::Duration::from_secs(30 * 60);
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let stale = entry
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .map(|t| t < cutoff)
+                            .unwrap_or(false);
+                        if stale {
+                            let _ = std::fs::remove_dir_all(entry.path());
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            });
+
             let data_dir = app
                 .path()
                 .app_data_dir()
