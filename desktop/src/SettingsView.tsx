@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { FolderOpen, Save, Check, RefreshCw, Download, ExternalLink, Loader2, RotateCcw } from "lucide-react";
+import { FolderOpen, Save, Check, RefreshCw, Download, ExternalLink, Loader2, RotateCcw, Shield } from "lucide-react";
 import type {
   AppSettings,
   AppUpdateInfo,
@@ -13,6 +13,7 @@ import type {
   SpeedMode,
   ThoughtLevel,
   ProxyMode,
+  IdentityMode,
   UpdateDownloadState,
 } from "./types";
 import { Select } from "./Select";
@@ -80,6 +81,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const { t } = useI18n();
   const [draft, setDraft] = useState<AppSettings>(settings);
+
+  // Аккаунты провайдера для сетевых переопределений: generic providerAccounts
+  // плюс legacy antigravity-аккаунты, дедупликация по id — как в AccountsView.
+  const accountsForNetworkRows = (
+    key: string,
+  ): { id: string; label: string; email?: string | null; enabled?: boolean }[] => {
+    const generic = (draft.providerAccounts?.[key] ?? []).map((a) => ({
+      id: a.id,
+      label: a.label,
+      email: a.email,
+      enabled: a.enabled,
+    }));
+    if (key !== "antigravity") return generic;
+    const legacy = (draft.antigravityAccounts ?? []).map((a) => ({
+      id: a.id,
+      label: a.label,
+      email: a.email,
+      enabled: a.enabled,
+    }));
+    const ids = new Set(generic.map((a) => a.id));
+    return [...generic, ...legacy.filter((a) => !ids.has(a.id))];
+  };
 
   React.useEffect(() => {
     setDraft((d) => ({ ...d, theme: settings.theme, autostartOs: settings.autostartOs }));
@@ -546,55 +569,104 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <SystemProxyPanel proxyUrl={draft.proxyUrl ?? ""} />
             </div>
             <div className="border-t pt-3">
-              <div className="mb-2 text-[11px] font-medium text-[var(--fg-muted)]">
-                {t("Переопределения по провайдерам")}
+              <div className="mb-1 text-[11px] font-medium text-[var(--fg-muted)]">
+                {t("Переопределения по провайдерам и аккаунтам")}
               </div>
-              <div className="space-y-1.5">
+              <div className="mb-2.5 text-[11px] leading-relaxed text-[var(--fg-subtle)]">
+                {t("Цепочка: аккаунт → провайдер → глобальный прокси → напрямую. Подмена идентификаторов ротирует machine-id в управляемых профилях аккаунтов и маскирует отпечаток запросов самого AI-Proxy к провайдеру; содержимое зашифрованного трафика самих CLI она изменить не может, но для этого и не нужны патчи — всё работает на сетевом уровне и уровне профилей.")}
+              </div>
+              <div className="space-y-2.5">
                 {CLI_PROXY_PROVIDERS.map(({ key, label, brand }) => {
-                  const current = draft.providerProxies?.[key];
-                  const mode = current?.mode ?? "inherit";
-                  const setMode = (m: string) => {
-                    const next = { ...(draft.providerProxies ?? {}) };
-                    if (m === "inherit") {
-                      delete next[key];
-                    } else {
-                      next[key] = { mode: m as ProxyMode, proxyUrl: current?.proxyUrl ?? null };
-                    }
-                    setDraft({ ...draft, providerProxies: next });
-                  };
-                  const setUrl = (url: string) => {
-                    const next = { ...(draft.providerProxies ?? {}) };
-                    next[key] = { mode: "custom", proxyUrl: url.trim() ? url.trim() : null };
-                    setDraft({ ...draft, providerProxies: next });
-                  };
-                  return (
-                    <div key={key} className="flex items-center gap-2">
-                      <span className="flex w-36 shrink-0 items-center gap-1.5 text-[12px] text-[var(--fg)]">
-                        <BrandIcon brand={brand} size={14} />
-                        <span className="truncate">{label}</span>
-                      </span>
-                      <Select
-                        value={mode}
-                        onChange={setMode}
-                        ariaLabel={t("Прокси для {label}", { label })}
-                        className="w-40"
-                        options={[
+                  const accounts = accountsForNetworkRows(key);
+                  const row = (rowKey: string, rowLabel: string, isAccount: boolean) => {
+                    const current = draft.providerProxies?.[rowKey];
+                    const mode = current?.mode ?? "inherit";
+                    const identity: IdentityMode = current?.identityMode ?? "inherit";
+                    const setEntry = (patch: Partial<{ mode: ProxyMode; proxyUrl: string | null; identityMode: IdentityMode }>) => {
+                      const next = { ...(draft.providerProxies ?? {}) };
+                      const merged = {
+                        mode: patch.mode ?? current?.mode ?? "inherit",
+                        proxyUrl: patch.proxyUrl !== undefined ? patch.proxyUrl : current?.proxyUrl ?? null,
+                        identityMode: patch.identityMode ?? current?.identityMode ?? "inherit",
+                      };
+                      if (merged.mode === "inherit" && merged.identityMode === "inherit") {
+                        delete next[rowKey];
+                      } else {
+                        next[rowKey] = merged;
+                      }
+                      setDraft({ ...draft, providerProxies: next });
+                    };
+                    const proxyOptions = isAccount
+                      ? [
+                          { value: "inherit", label: t("Как у провайдера") },
+                          { value: "disabled", label: t("Напрямую") },
+                          { value: "custom", label: t("Свой прокси") },
+                        ]
+                      : [
                           { value: "inherit", label: t("Как глобально") },
                           { value: "disabled", label: t("Напрямую") },
                           { value: "custom", label: t("Свой прокси") },
-                        ]}
-                      />
-                      {mode === "custom" && (
-                        <>
-                          <Input
-                            value={current?.proxyUrl ?? ""}
-                            onChange={(e) => setUrl(e.target.value)}
-                            placeholder="http://host:8080"
-                            className="flex-1"
+                        ];
+                    const identityOptions = isAccount
+                      ? [
+                          { value: "inherit", label: t("Подмена: как у провайдера") },
+                          { value: "enabled", label: t("Подмена: вкл") },
+                          { value: "disabled", label: t("Подмена: выкл") },
+                        ]
+                      : [
+                          { value: "inherit", label: t("Подмена: выкл") },
+                          { value: "enabled", label: t("Подмена: вкл") },
+                        ];
+                    const identityValue = !isAccount && identity === "disabled" ? "inherit" : identity;
+                    return (
+                      <div key={rowKey} className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 ${isAccount ? "pl-5" : ""}`}>
+                        <span className={`flex w-36 shrink-0 items-center gap-1.5 text-[12px] ${isAccount ? "text-[var(--fg-muted)]" : "text-[var(--fg)]"}`}>
+                          {isAccount ? (
+                            <span className="truncate pl-0.5">{rowLabel}</span>
+                          ) : (
+                            <>
+                              <BrandIcon brand={brand} size={14} />
+                              <span className="truncate">{rowLabel}</span>
+                            </>
+                          )}
+                        </span>
+                        <Select
+                          value={mode}
+                          onChange={(m) => setEntry({ mode: m as ProxyMode })}
+                          ariaLabel={t("Прокси для {label}", { label: rowLabel })}
+                          className="w-36"
+                          options={proxyOptions}
+                        />
+                        {mode === "custom" && (
+                          <>
+                            <Input
+                              value={current?.proxyUrl ?? ""}
+                              onChange={(e) => setEntry({ mode: "custom", proxyUrl: e.target.value.trim() ? e.target.value.trim() : null })}
+                              placeholder="http://host:8080"
+                              className="min-w-36 flex-1"
+                            />
+                            <ProxyTestButton proxyUrl={current?.proxyUrl ?? ""} provider={rowKey} />
+                          </>
+                        )}
+                        <span className="ml-auto flex items-center gap-1">
+                          <Shield className="size-3 text-[var(--fg-subtle)]" />
+                          <Select
+                            value={identityValue}
+                            onChange={(m) => setEntry({ identityMode: m as IdentityMode })}
+                            ariaLabel={t("Подмена идентификаторов для {label}", { label: rowLabel })}
+                            className="w-44"
+                            options={identityOptions}
                           />
-                          <ProxyTestButton proxyUrl={current?.proxyUrl ?? ""} provider={key} />
-                        </>
-                      )}
+                        </span>
+                      </div>
+                    );
+                  };
+                  return (
+                    <div key={key} className="space-y-1.5">
+                      {row(key, label, false)}
+                      {accounts
+                        .filter((a) => a.enabled !== false)
+                        .map((a) => row(`${key}:${a.id}`, a.email || a.label, true))}
                     </div>
                   );
                 })}

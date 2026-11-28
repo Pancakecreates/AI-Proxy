@@ -432,7 +432,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                             <div className="progress-track">
                               <div
                                 className="progress-fill"
-                                style={{ width: `${Math.max(2, Math.min(100, w.remainingPercent))}%` }}
+                                style={{ width: `${w.remainingPercent > 0 ? Math.max(2, Math.min(100, w.remainingPercent)) : 0}%` }}
                               />
                             </div>
                             {w.resetsAt && (
@@ -489,13 +489,13 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="truncate font-medium text-[var(--fg)]">{w.label}</span>
                         <span className="shrink-0 tabular-nums text-[var(--fg-muted)]">
-                          {t("{percent}% использовано", { percent: w.usedPercent.toFixed(0) })}
+                          {t("осталось {percent}%", { percent: w.remainingPercent.toFixed(0) })}
                         </span>
                       </div>
                       <div className="progress-track">
                         <div
                           className="progress-fill"
-                          style={{ width: `${Math.max(2, Math.min(100, w.remainingPercent))}%` }}
+                          style={{ width: `${w.remainingPercent > 0 ? Math.max(2, Math.min(100, w.remainingPercent)) : 0}%` }}
                         />
                       </div>
                       {w.resetsAt && (
@@ -563,7 +563,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           <div className="progress-track">
                             <div
                               className="progress-fill"
-                              style={{ width: `${Math.max(2, Math.min(100, w.remainingPercent))}%` }}
+                              style={{ width: `${w.remainingPercent > 0 ? Math.max(2, Math.min(100, w.remainingPercent)) : 0}%` }}
                             />
                           </div>
                         </div>

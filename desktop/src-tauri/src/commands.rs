@@ -449,6 +449,16 @@ fn account_profile_signed_in(provider: &str, acc: &crate::types::ProviderAccount
     provider_signed_in_at(provider, Path::new(&acc.profile_dir))
 }
 
+/// Сид подмены fingerprint для usage-запросов провайдера: Some(key) когда
+/// подмена включена для этого ключа, иначе None — UA останется AI-Proxy-Desktop.
+fn usage_spoof_seed(settings: &crate::types::AppSettings, key: &str) -> Option<String> {
+    if crate::net::resolve_identity_mode(key, &settings.provider_proxies) {
+        Some(key.to_string())
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<Vec<AccountQuotaReport>, String> {
     let s = state.settings.read().await.clone();
@@ -467,7 +477,8 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
                 s.proxy_url.as_deref(),
             )
             .map(str::to_string);
-            async move { fetch_antigravity_quota(acc, proxy.as_deref()).await }
+            let seed = usage_spoof_seed(&s, &key);
+            async move { fetch_antigravity_quota(acc, proxy.as_deref(), seed.as_deref()).await }
         })
         .collect();
     let agy_results = futures::future::join_all(agy_futures).await;
@@ -483,7 +494,7 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
     if let Some(home) = codex_default_home {
         let proxy = crate::net::resolve_provider_proxy("codex", &s.provider_proxies, s.proxy_url.as_deref())
             .map(str::to_string);
-        if let Some(usage) = crate::usage_api::fetch_codex_usage_direct(&home, proxy.as_deref()).await {
+        if let Some(usage) = crate::usage_api::fetch_codex_usage_direct(&home, proxy.as_deref(), usage_spoof_seed(&s, "codex").as_deref()).await {
             if usage.2.as_deref() == Some("__expired__") {
                 let mut r = crate::usage_api::codex_report_from_usage("codex", "Codex", (Vec::new(), None, None));
                 r.error = Some("Токен Codex протух — выполните вход заново: codex login".to_string());
@@ -503,7 +514,7 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
         if crate::usage_api::claude_oauth_present(&claude_dir) {
             let proxy = crate::net::resolve_provider_proxy("claude", &s.provider_proxies, s.proxy_url.as_deref())
                 .map(str::to_string);
-            if let Some(usage) = crate::usage_api::fetch_claude_usage_direct(&claude_dir, proxy.as_deref()).await {
+            if let Some(usage) = crate::usage_api::fetch_claude_usage_direct(&claude_dir, proxy.as_deref(), usage_spoof_seed(&s, "claude").as_deref()).await {
                 if usage.2.as_deref() == Some("__expired__") {
                     let mut r = crate::usage_api::claude_report_from_usage((Vec::new(), None, None));
                     r.error = Some("Токен Claude протух — выполните вход заново в Claude Code".to_string());
@@ -534,19 +545,19 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
 
         let grok_fut = async {
             match &grok_cred {
-                Some(c) => crate::usage_api::fetch_grok_usage_direct(&c.key, c.user_id.as_deref(), grok_proxy.as_deref()).await,
+                Some(c) => crate::usage_api::fetch_grok_usage_direct(&c.key, c.user_id.as_deref(), grok_proxy.as_deref(), usage_spoof_seed(&s, "grok").as_deref()).await,
                 None => None,
             }
         };
         let kimi_fut = async {
             match &kimi_token {
-                Some(t) => crate::usage_api::fetch_kimi_usage_direct(t, kimi_proxy.as_deref()).await,
+                Some(t) => crate::usage_api::fetch_kimi_usage_direct(t, kimi_proxy.as_deref(), usage_spoof_seed(&s, "kimi").as_deref()).await,
                 None => None,
             }
         };
         let copilot_fut = async {
             match &copilot_token {
-                Some(t) => crate::usage_api::fetch_copilot_usage_direct(t, copilot_proxy.as_deref()).await,
+                Some(t) => crate::usage_api::fetch_copilot_usage_direct(t, copilot_proxy.as_deref(), usage_spoof_seed(&s, "copilot").as_deref()).await,
                 None => None,
             }
         };
@@ -650,7 +661,7 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
             if signed {
                 match *prov {
                     "codex" => {
-                        match crate::usage_api::fetch_codex_usage_direct(&profile_dir, proxy.as_deref()).await {
+                        match crate::usage_api::fetch_codex_usage_direct(&profile_dir, proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
                             Some(usage) if usage.2.as_deref() == Some("__expired__") => {
                                 error = Some("Токен протух — войдите заново через аккаунт.".to_string());
                             }
@@ -667,7 +678,7 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
                     }
                     "grok" => {
                         if let Some(cred) = crate::usage_api::read_grok_cred(&profile_dir) {
-                            if let Some(w) = crate::usage_api::fetch_grok_usage_direct(&cred.key, cred.user_id.as_deref(), proxy.as_deref()).await {
+                            if let Some(w) = crate::usage_api::fetch_grok_usage_direct(&cred.key, cred.user_id.as_deref(), proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
                                 windows = w;
                             } else {
                                 error = Some("Не удалось прочитать лимиты — возможно, токен протух.".to_string());
@@ -676,7 +687,7 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
                     }
                     "kimi" => {
                         if let Some(t) = crate::usage_api::read_kimi_token(&profile_dir) {
-                            if let Some(w) = crate::usage_api::fetch_kimi_usage_direct(&t, proxy.as_deref()).await {
+                            if let Some(w) = crate::usage_api::fetch_kimi_usage_direct(&t, proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
                                 windows = w;
                             } else {
                                 error = Some("Не удалось прочитать лимиты — возможно, токен протух.".to_string());
@@ -1363,6 +1374,7 @@ pub async fn test_proxy_connection(proxy_url: String, provider: Option<String>) 
     let client = crate::net::build_client(
         Some(&proxy_url),
         Some(std::time::Duration::from_secs(15)),
+        None,
     )?;
     let started = std::time::Instant::now();
     let resp = client

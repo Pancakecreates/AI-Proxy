@@ -3,11 +3,16 @@ use std::time::Duration;
 
 /// Собирает reqwest-клиент с явным прокси (или без него).
 /// Пустая строка прокси трактуется как отсутствие прокси.
-pub fn build_client(proxy_url: Option<&str>, timeout: Option<Duration>) -> Result<reqwest::Client, String> {
+pub fn build_client(proxy_url: Option<&str>, timeout: Option<Duration>, spoof_seed: Option<&str>) -> Result<reqwest::Client, String> {
     // Proxy usage is explicit in this application. In particular, "disabled"
     // must mean direct even when Windows/VPN software configures a system proxy.
+    // При включённой подмене идентификаторов UA не выдаёт приложение и стабилен
+    // для конкретного ключа аккаунта — ротация на каждый запрос была бы бот-сигналом.
+    let ua = spoof_seed
+        .map(spoofed_user_agent)
+        .unwrap_or_else(|| "AI-Proxy-Desktop".to_string());
     let mut builder = reqwest::Client::builder()
-        .user_agent("AI-Proxy-Desktop")
+        .user_agent(ua)
         .no_proxy();
     if let Some(t) = timeout {
         builder = builder.timeout(t);
@@ -55,32 +60,96 @@ pub fn normalize_base_url(raw: &str) -> Result<String, String> {
 }
 
 
-/// Эффективный прокси для CLI-провайдера по его ключу:
-/// переопределение провайдера (custom/disabled) → глобальный → напрямую.
+/// Один уровень переопределения прокси: либо отвечает окончательно
+/// (disabled → напрямую, custom с адресом → этот адрес), либо откладывает
+/// решение ниже по цепочке (inherit или custom с пустым адресом).
+fn proxy_level_answer<'a>(cfg: &'a crate::types::ProviderProxyConfig) -> Option<Option<&'a str>> {
+    match cfg.mode {
+        crate::types::ProxyMode::Disabled => Some(None),
+        crate::types::ProxyMode::Custom => cfg
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(Some),
+        crate::types::ProxyMode::Inherit => None,
+    }
+}
+
+/// Эффективный прокси по ключу бэкенда, цепочка:
+/// переопределение аккаунта (antigravity:abc) → переопределение провайдера
+/// (antigravity) → глобальный прокси → напрямую.
 pub fn resolve_provider_proxy<'a>(
     provider_key: &str,
     overrides: &'a std::collections::HashMap<String, crate::types::ProviderProxyConfig>,
     global: Option<&'a str>,
 ) -> Option<&'a str> {
-    // Точный ключ бэкенда (например antigravity:abc123) имеет приоритет
-    // над общим ключом провайдера (antigravity).
     let provider_part = provider_key.split(':').next().unwrap_or(provider_key);
-    let cfg = overrides
-        .get(provider_key)
-        .or_else(|| overrides.get(provider_part));
-    match cfg {
-        Some(cfg) => match cfg.mode {
-            crate::types::ProxyMode::Disabled => None,
-            crate::types::ProxyMode::Custom => cfg
-                .proxy_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|u| !u.is_empty())
-                .or_else(|| global.map(str::trim).filter(|u| !u.is_empty())),
-            crate::types::ProxyMode::Inherit => global.map(str::trim).filter(|u| !u.is_empty()),
-        },
-        None => global.map(str::trim).filter(|u| !u.is_empty()),
+    let account_scoped = provider_part.len() != provider_key.len();
+    if account_scoped {
+        if let Some(cfg) = overrides.get(provider_key) {
+            if let Some(answer) = proxy_level_answer(cfg) {
+                return answer;
+            }
+        }
     }
+    if let Some(cfg) = overrides.get(provider_part) {
+        if let Some(answer) = proxy_level_answer(cfg) {
+            return answer;
+        }
+    }
+    global.map(str::trim).filter(|u| !u.is_empty())
+}
+
+/// Включена ли подмена идентификаторов для ключа бэкенда.
+/// Цепочка та же, что у прокси: аккаунт → провайдер → выключено.
+/// Inherit на любом уровне откладывает решение ниже.
+pub fn resolve_identity_mode(
+    provider_key: &str,
+    overrides: &std::collections::HashMap<String, crate::types::ProviderProxyConfig>,
+) -> bool {
+    use crate::types::IdentityMode;
+    let provider_part = provider_key.split(':').next().unwrap_or(provider_key);
+    let account_scoped = provider_part.len() != provider_key.len();
+    let decided = |cfg: &crate::types::ProviderProxyConfig| -> Option<bool> {
+        match cfg.identity_mode {
+            IdentityMode::Enabled => Some(true),
+            IdentityMode::Disabled => Some(false),
+            IdentityMode::Inherit => None,
+        }
+    };
+    if account_scoped {
+        if let Some(cfg) = overrides.get(provider_key) {
+            if let Some(v) = decided(cfg) {
+                return v;
+            }
+        }
+    }
+    if let Some(cfg) = overrides.get(provider_part) {
+        if let Some(v) = decided(cfg) {
+            return v;
+        }
+    }
+    false
+}
+
+/// Стабильный для ключа правдоподобный User-Agent вместо «AI-Proxy-Desktop».
+/// Детерминизм важен: ротация UA на каждый запрос сама по себе бот-сигнал,
+/// а у реального клиента fingerprint стабилен. Разные аккаунты получают
+/// разные UA за счёт seed из ключа бэкенда.
+pub fn spoofed_user_agent(seed: &str) -> String {
+    // FNV-1a — достаточно для равномерного выбора, без внешних зависимостей.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in seed.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let chrome_major = 120 + (h % 12) as u32;
+    let chrome_build = 5000 + ((h >> 8) % 1300) as u32;
+    let safari_patch = (h >> 20) % 500;
+    format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome_major}.0.{chrome_build}.{safari_patch} Safari/537.36"
+    )
 }
 
 /// Detects provider geo-block signatures in upstream error text. These are
@@ -181,6 +250,7 @@ mod tests {
         crate::types::ProviderProxyConfig {
             mode,
             proxy_url: url.map(str::to_string),
+            identity_mode: crate::types::IdentityMode::Inherit,
         }
     }
 
@@ -226,5 +296,160 @@ mod tests {
             resolve_provider_proxy("antigravity:acc2", &overrides, global),
             Some("http://provider:1")
         );
+    }
+
+    #[test]
+    fn account_level_deferral_falls_to_provider_not_global() {
+        use crate::types::ProxyMode;
+        let global = Some("http://global:8080");
+        let mut overrides: std::collections::HashMap<String, crate::types::ProviderProxyConfig> = Default::default();
+        overrides.insert("antigravity".into(), proxy_cfg(ProxyMode::Custom, Some("http://provider:1")));
+
+        // Account marked Inherit must defer to the provider override, not skip to global.
+        overrides.insert("antigravity:acc1".into(), proxy_cfg(ProxyMode::Inherit, None));
+        assert_eq!(
+            resolve_provider_proxy("antigravity:acc1", &overrides, global),
+            Some("http://provider:1")
+        );
+
+        // Account custom with blank url is incomplete: also defers to provider.
+        overrides.insert("antigravity:acc1".into(), proxy_cfg(ProxyMode::Custom, Some("  ")));
+        assert_eq!(
+            resolve_provider_proxy("antigravity:acc1", &overrides, global),
+            Some("http://provider:1")
+        );
+
+        // Account Disabled is definitive: direct even when provider has custom.
+        overrides.insert("antigravity:acc1".into(), proxy_cfg(ProxyMode::Disabled, None));
+        assert_eq!(resolve_provider_proxy("antigravity:acc1", &overrides, global), None);
+    }
+
+    #[test]
+    fn identity_mode_resolution_chain() {
+        use crate::types::IdentityMode;
+        let mut overrides: std::collections::HashMap<String, crate::types::ProviderProxyConfig> = Default::default();
+        // Default: off
+        assert!(!resolve_identity_mode("devin", &overrides));
+
+        let mut provider_on = proxy_cfg(crate::types::ProxyMode::Inherit, None);
+        provider_on.identity_mode = IdentityMode::Enabled;
+        overrides.insert("antigravity".into(), provider_on);
+        // Provider-level enabled applies to accounts
+        assert!(resolve_identity_mode("antigravity", &overrides));
+        assert!(resolve_identity_mode("antigravity:acc1", &overrides));
+
+        // Account-level disabled beats provider-level enabled
+        let mut acc_off = proxy_cfg(crate::types::ProxyMode::Inherit, None);
+        acc_off.identity_mode = IdentityMode::Disabled;
+        overrides.insert("antigravity:acc1".into(), acc_off);
+        assert!(!resolve_identity_mode("antigravity:acc1", &overrides));
+        assert!(resolve_identity_mode("antigravity:acc2", &overrides));
+
+        // Account-level inherit defers to provider
+        let mut acc_inherit = proxy_cfg(crate::types::ProxyMode::Inherit, None);
+        acc_inherit.identity_mode = IdentityMode::Inherit;
+        overrides.insert("antigravity:acc1".into(), acc_inherit);
+        assert!(resolve_identity_mode("antigravity:acc1", &overrides));
+    }
+
+    #[test]
+    fn spoofed_user_agent_is_stable_per_key_and_distinct_across_keys() {
+        let a1 = spoofed_user_agent("antigravity:acc1");
+        let a2 = spoofed_user_agent("antigravity:acc1");
+        let b = spoofed_user_agent("antigravity:acc2");
+        assert_eq!(a1, a2, "same key must yield the same fingerprint");
+        assert_ne!(a1, b, "different accounts must not share a fingerprint");
+        assert!(a1.starts_with("Mozilla/5.0"), "must look like a real browser UA");
+        assert!(!a1.contains("AI-Proxy"), "must not identify the app");
+    }
+
+    /// End-to-end proof that build_client actually routes traffic through the
+    /// given proxy: a real TCP listener plays a minimal forward proxy, records
+    /// the request line, and answers without any upstream. If the client
+    /// ignored the proxy setting the listener would never see a connection.
+    #[tokio::test]
+    async fn http_traffic_verifiably_transits_configured_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let seen_writer = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let seen = seen_writer.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = text.lines().next().unwrap_or("").to_string();
+                    seen.lock().await.push(first_line.clone());
+                    if first_line.starts_with("CONNECT ") {
+                        // TLS cannot complete without certs; the CONNECT line
+                        // itself already proves the client tunnels via the proxy.
+                        let _ = sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
+                    } else {
+                        let body = b"proxied-ok";
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(body).await;
+                    }
+                });
+            }
+        });
+
+        let proxy_url = format!("http://127.0.0.1:{port}");
+
+        // 1. Plain HTTP: response comes from the proxy, request line is absolute-form.
+        let client = build_client(Some(&proxy_url), Some(Duration::from_secs(5)), None).unwrap();
+        let body = client
+            .get("http://example.com/index")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, "proxied-ok");
+        {
+            let lines = seen.lock().await;
+            assert!(
+                lines.iter().any(|l| l.starts_with("GET http://example.com/index")),
+                "proxy must receive absolute-form request line, got: {lines:?}"
+            );
+        }
+
+        // 2. HTTPS: client must attempt CONNECT tunneling through the proxy.
+        //    The TLS handshake cannot finish against our stub; the connection
+        //    error is expected — the recorded CONNECT line is the proof.
+        let before = seen.lock().await.len();
+        let _ = client.get("https://example.com/secure").send().await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        {
+            let lines = seen.lock().await;
+            assert!(lines.len() > before, "proxy must see the CONNECT attempt");
+            assert!(
+                lines.iter().any(|l| l.starts_with("CONNECT example.com:443")),
+                "proxy must receive CONNECT for https, got: {lines:?}"
+            );
+        }
+
+        // 3. Control: without a proxy the listener sees nothing new.
+        let before = seen.lock().await.len();
+        let direct = build_client(None, Some(Duration::from_millis(700)), None).unwrap();
+        let _ = direct.get("http://example.com/index").send().await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            seen.lock().await.len(),
+            before,
+            "direct client must not touch the proxy listener"
+        );
+
+        server.abort();
     }
 }

@@ -45,6 +45,10 @@ pub struct AcpEndpointConfig {
     pub description_prefix: String,
     pub opencode_filter: Option<(OpenCodeFilterMode, Vec<String>)>,
     pub discovery_cwd: Option<String>,
+    /// Управляемая директория профиля аккаунта (только для multi-account
+    /// бэкендов). Используется для ротации machine-identity, когда включена
+    /// подмена идентификаторов. Никогда не указывает на реальный home пользователя.
+    pub identity_profile_dir: Option<std::path::PathBuf>,
 }
 
 struct AcpInner {
@@ -217,12 +221,30 @@ impl AcpBackend {
             }
         }
         {
-            let proxy = {
+            let (proxy, spoof_identity) = {
                 let s = self.settings.read().await;
-                crate::net::resolve_provider_proxy(&self.cfg.key, &s.provider_proxies, s.proxy_url.as_deref())
-                    .map(str::to_string)
+                (
+                    crate::net::resolve_provider_proxy(&self.cfg.key, &s.provider_proxies, s.proxy_url.as_deref())
+                        .map(str::to_string),
+                    crate::net::resolve_identity_mode(&self.cfg.key, &s.provider_proxies),
+                )
             };
             crate::net::apply_proxy_env(&mut cmd, proxy.as_deref(), &self.cfg.env_overrides);
+            // Подмена machine-identity: ротируем installation/agent id внутри
+            // управляемого профиля аккаунта до старта CLI. Только для managed
+            // профилей — реальный home пользователя сюда никогда не попадает.
+            if spoof_identity {
+                if let Some(dir) = &self.cfg.identity_profile_dir {
+                    let rotated = crate::accounts::randomize_profile_identity(dir);
+                    if rotated > 0 {
+                        (self.log)(
+                            "info",
+                            &format!("acp:{}", self.cfg.key),
+                            &format!("Подмена идентификаторов: ротировано файлов machine-id: {rotated}"),
+                        );
+                    }
+                }
+            }
         }
         #[cfg(target_os = "windows")]
         {
@@ -1271,6 +1293,7 @@ mod tests {
                 description_prefix: String::new(),
                 opencode_filter: None,
                 discovery_cwd: None,
+                identity_profile_dir: None,
             },
             settings,
             log,
@@ -1450,6 +1473,7 @@ mod cancel_integration_tests {
             description_prefix: "Fake".into(),
             opencode_filter: None,
             discovery_cwd: None,
+            identity_profile_dir: None,
         };
 
         let app_settings = AppSettings {

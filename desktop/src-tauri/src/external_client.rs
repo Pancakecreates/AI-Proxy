@@ -52,7 +52,7 @@ impl ExternalBackend {
     async fn client(&self) -> Result<reqwest::Client, String> {
         let global = self.settings.read().await.proxy_url.clone();
         let proxy = effective_proxy_for(&self.cfg, global.as_deref()).map(|s| s.to_string());
-        build_client(proxy.as_deref(), None)
+        build_client(proxy.as_deref(), None, None)
     }
 
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {

@@ -164,9 +164,10 @@ pub fn parse_codex_usage(payload: &Value) -> (Vec<QuotaWindowInfo>, Option<Strin
 pub async fn fetch_codex_usage_direct(
     codex_home: &Path,
     proxy: Option<&str>,
+    spoof_seed: Option<&str>,
 ) -> Option<(Vec<QuotaWindowInfo>, Option<String>, Option<String>)> {
     let tokens = read_codex_tokens(codex_home)?;
-    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(10))).ok()?;
+    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(10)), spoof_seed).ok()?;
 
     // ВАЖНО: refresh-токены одноразовые и принадлежат CLI. Мы только читаем;
     // протухший токен — честный статус «нужен повторный вход через codex login».
@@ -303,9 +304,10 @@ pub fn parse_claude_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
 pub async fn fetch_claude_usage_direct(
     config_dir: &Path,
     proxy: Option<&str>,
+    spoof_seed: Option<&str>,
 ) -> Option<(Vec<QuotaWindowInfo>, Option<String>, Option<String>)> {
     let oauth = read_claude_oauth(config_dir)?;
-    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(10))).ok()?;
+    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(10)), spoof_seed).ok()?;
 
     // Только чтение: refresh-токены одноразовые и принадлежат Claude Code.
     let expired = oauth
@@ -587,8 +589,9 @@ pub fn parse_copilot_usage(payload: &Value) -> (Vec<QuotaWindowInfo>, Option<Str
 pub async fn fetch_copilot_usage_direct(
     token: &str,
     proxy: Option<&str>,
+    spoof_seed: Option<&str>,
 ) -> Option<(Vec<QuotaWindowInfo>, Option<String>)> {
-    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12))).ok()?;
+    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12)), spoof_seed).ok()?;
     let res = client
         .get("https://api.github.com/copilot_internal/user")
         .header("authorization", format!("Bearer {token}"))
@@ -746,8 +749,9 @@ pub fn read_kimi_token(kimi_home: &Path) -> Option<String> {
 pub async fn fetch_kimi_usage_direct(
     token: &str,
     proxy: Option<&str>,
+    spoof_seed: Option<&str>,
 ) -> Option<Vec<QuotaWindowInfo>> {
-    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12))).ok()?;
+    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12)), spoof_seed).ok()?;
     let res = client
         .get("https://api.kimi.com/coding/v1/usages")
         .header("authorization", format!("Bearer {token}"))
@@ -858,8 +862,9 @@ pub async fn fetch_grok_usage_direct(
     cred_key: &str,
     user_id: Option<&str>,
     proxy: Option<&str>,
+    spoof_seed: Option<&str>,
 ) -> Option<Vec<QuotaWindowInfo>> {
-    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12))).ok()?;
+    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12)), spoof_seed).ok()?;
     let mut req = client
         .get("https://cli-chat-proxy.grok.com/v1/billing?format=credits")
         .header("authorization", format!("Bearer {cred_key}"))

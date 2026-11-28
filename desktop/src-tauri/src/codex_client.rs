@@ -55,6 +55,8 @@ pub struct CodexBackend {
     pub label: String,
     pub qualified_prefix: String,
     pub env_overrides: HashMap<String, Option<String>>,
+    /// Управляемая директория профиля аккаунта для ротации machine-identity.
+    pub identity_profile_dir: Option<std::path::PathBuf>,
     settings: Arc<RwLock<AppSettings>>,
     log: LogFn,
     proc_state: Arc<Mutex<CodexInner>>,
@@ -90,8 +92,9 @@ fn map_codex_sandbox(mode: DevinMode) -> (&'static str, &'static str) {
 }
 
 impl CodexBackend {
+    #[allow(dead_code)]
     pub fn new(executable: String, settings: Arc<RwLock<AppSettings>>, log: LogFn) -> Arc<Self> {
-        Self::new_with_profile(executable, "codex".into(), "Codex".into(), "codex.".into(), HashMap::new(), settings, log)
+        Self::new_with_profile(executable, "codex".into(), "Codex".into(), "codex.".into(), HashMap::new(), None, settings, log)
     }
 
     pub fn new_with_profile(
@@ -100,6 +103,7 @@ impl CodexBackend {
         label: String,
         qualified_prefix: String,
         env_overrides: HashMap<String, Option<String>>,
+        identity_profile_dir: Option<std::path::PathBuf>,
         settings: Arc<RwLock<AppSettings>>,
         log: LogFn,
     ) -> Arc<Self> {
@@ -109,6 +113,7 @@ impl CodexBackend {
             label,
             qualified_prefix,
             env_overrides,
+            identity_profile_dir,
             settings,
             log,
             proc_state: Arc::new(Mutex::new(CodexInner {
@@ -176,12 +181,27 @@ impl CodexBackend {
             }
         }
         {
-            let proxy = {
+            let (proxy, spoof_identity) = {
                 let s = self.settings.read().await;
-                crate::net::resolve_provider_proxy("codex", &s.provider_proxies, s.proxy_url.as_deref())
-                    .map(str::to_string)
+                (
+                    crate::net::resolve_provider_proxy(&self.key, &s.provider_proxies, s.proxy_url.as_deref())
+                        .map(str::to_string),
+                    crate::net::resolve_identity_mode(&self.key, &s.provider_proxies),
+                )
             };
             crate::net::apply_proxy_env(&mut cmd, proxy.as_deref(), &self.env_overrides);
+            if spoof_identity {
+                if let Some(dir) = &self.identity_profile_dir {
+                    let rotated = crate::accounts::randomize_profile_identity(dir);
+                    if rotated > 0 {
+                        (self.log)(
+                            "info",
+                            "codex",
+                            &format!("Подмена идентификаторов: ротировано файлов machine-id: {rotated}"),
+                        );
+                    }
+                }
+            }
         }
         #[cfg(target_os = "windows")]
         {

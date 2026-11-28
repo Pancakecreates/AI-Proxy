@@ -59,8 +59,14 @@ const settings = {
   apiKey: "aipx_51a6761a8deab4136c937f6d06af54040d87090b", // gitleaks:allow — preview fixture, not a credential
   proxyUrl: "http://127.0.0.1:1080",
   providerProxies: {
-    antigravity: { mode: "custom", proxyUrl: "socks5://127.0.0.1:1081" },
+    antigravity: { mode: "custom", proxyUrl: "socks5://127.0.0.1:1081", identityMode: "enabled" },
+    "antigravity:agy-1": { mode: "custom", proxyUrl: "http://127.0.0.1:1082", identityMode: "enabled" },
     codex: { mode: "disabled", proxyUrl: null },
+  },
+  providerAccounts: {
+    codex: [
+      { id: "cdx-1", label: "личный", profileDir: "C:/profiles/cdx-1", enabled: true, managed: true },
+    ],
   },
   cwd: "C:\\Users\\Admin\\projects",
   theme: "dark",

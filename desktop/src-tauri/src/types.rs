@@ -282,9 +282,20 @@ pub struct ExternalProviderConfig {
     pub max_output_tokens: Option<u32>,
 }
 
-/// Переопределение прокси для конкретного CLI-провайдера.
-/// Inherit — использовать глобальный, Disabled — всегда напрямую,
-/// Custom — свой адрес.
+/// Режим подмены идентификаторов машины для провайдера или аккаунта.
+/// Inherit — решение уровнем ниже (аккаунт → провайдер → выключено).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdentityMode {
+    #[default]
+    Inherit,
+    Enabled,
+    Disabled,
+}
+
+/// Сетевые переопределения для конкретного CLI-провайдера или аккаунта.
+/// Прокси: Inherit — использовать глобальный, Disabled — всегда напрямую,
+/// Custom — свой адрес. Подмена идентификаторов: Inherit — как уровнем выше.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderProxyConfig {
@@ -292,6 +303,8 @@ pub struct ProviderProxyConfig {
     pub mode: ProxyMode,
     #[serde(default)]
     pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub identity_mode: IdentityMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

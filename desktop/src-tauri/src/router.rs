@@ -474,6 +474,10 @@ impl BackendRouter {
                         description_prefix: desc,
                         opencode_filter: base.opencode_filter.clone(),
                         discovery_cwd: None,
+                        identity_profile_dir: acc
+                            .as_ref()
+                            .filter(|a| a.managed)
+                            .map(|a| std::path::PathBuf::from(&a.profile_dir)),
                     },
                     settings_arc.clone(),
                     log.clone(),
@@ -614,6 +618,9 @@ impl BackendRouter {
                         },
                         crate::accounts::account_model_prefix("codex", acc.as_ref(), "codex."),
                         env,
+                        acc.as_ref()
+                            .filter(|a| a.managed)
+                            .map(|a| std::path::PathBuf::from(&a.profile_dir)),
                         self.settings.clone(),
                         self.log.clone(),
                     )));
@@ -752,6 +759,7 @@ impl BackendRouter {
                     description_prefix: custom.name,
                     opencode_filter: None,
                     discovery_cwd: custom.cwd.filter(|c| !c.trim().is_empty()),
+                    identity_profile_dir: None,
                 },
                 self.settings.clone(),
                 self.log.clone(),
@@ -1067,6 +1075,7 @@ mod tests {
                 description_prefix: String::new(),
                 opencode_filter: None,
                 discovery_cwd: None,
+                identity_profile_dir: None,
             },
             settings,
             log,

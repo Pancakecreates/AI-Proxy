@@ -76,6 +76,7 @@ export interface ModelPricing {
 }
 
 export type ProxyMode = "inherit" | "disabled" | "custom";
+export type IdentityMode = "inherit" | "enabled" | "disabled";
 
 export interface ExternalProviderConfig {
   id: string;
@@ -140,7 +141,7 @@ export interface AppSettings {
   customAcpAgents: CustomAcpAgentConfig[];
   externalProviders: ExternalProviderConfig[];
   proxyUrl: string | null;
-  providerProxies?: Record<string, { mode: ProxyMode; proxyUrl: string | null }>;
+  providerProxies?: Record<string, { mode: ProxyMode; proxyUrl: string | null; identityMode?: IdentityMode }>;
   disabledModels: string[];
   flexEnabled: boolean;
 

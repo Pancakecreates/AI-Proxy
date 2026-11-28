@@ -168,7 +168,7 @@ pub async fn fetch_registry(global_proxy: Option<&str>) -> Result<Vec<AcpRegistr
         }
     }
 
-    let client = build_client(global_proxy, Some(std::time::Duration::from_secs(20)))?;
+    let client = build_client(global_proxy, Some(std::time::Duration::from_secs(20)), None)?;
     match client.get(REGISTRY_URL).send().await {
         Ok(resp) if resp.status().is_success() => {
             let text = resp
@@ -325,7 +325,7 @@ pub async fn install_binary(
 
     emit_acp_progress(app, &agent_id, "downloading", 5.0, &format!("Скачивание {} v{}...", agent.name, version));
 
-    let client = build_client(global_proxy, Some(std::time::Duration::from_secs(600)))?;
+    let client = build_client(global_proxy, Some(std::time::Duration::from_secs(600)), None)?;
     let resp = client
         .get(&archive_url)
         .send()

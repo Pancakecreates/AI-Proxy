@@ -45,7 +45,7 @@ fn spawn_hidden_cmd(exe: &str, args: &[String], envs: &[(&str, &str)]) -> Comman
     cmd
 }
 
-pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: Option<&str>) -> AccountQuotaReport {
+pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: Option<&str>, spoof_seed: Option<&str>) -> AccountQuotaReport {
     let now = Utc::now().to_rfc3339();
     let app_data_path = Path::new(&account.gemini_dir).join(&account.app_data_dir);
     let token_file = app_data_path.join("antigravity-oauth-token");
@@ -87,6 +87,7 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
     let client = match crate::net::build_client(
         proxy.as_deref(),
         Some(std::time::Duration::from_secs(10)),
+        spoof_seed,
     ) {
         Ok(c) => c,
         Err(e) => {

@@ -120,6 +120,63 @@ pub fn prepare_profile_dirs(provider: &str, account: &ProviderAccountConfig) -> 
     Ok(())
 }
 
+/// Имена файлов, в которых CLI хранят machine/installation identity.
+/// Проверено по реальным профилям: gemini/antigravity пишет `installation_id`,
+/// grok пишет `agent_id` — оба 36-символьные UUID внутри домашней директории CLI.
+const IDENTITY_ARTIFACT_NAMES: [&str; 2] = ["installation_id", "agent_id"];
+
+fn looks_like_uuid(content: &str) -> bool {
+    let t = content.trim();
+    t.len() == 36 && t.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+fn collect_identity_artifacts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Только реальные файлы/директории внутри профиля: симлинки пропускаем,
+        // чтобы никогда не выйти за пределы управляемой директории аккаунта.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_identity_artifacts(&path, depth + 1, out);
+        } else if meta.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if IDENTITY_ARTIFACT_NAMES.contains(&name) {
+                    out.push(path);
+                }
+            }
+        }
+    }
+}
+
+/// Подмена machine-identity внутри управляемого профиля аккаунта: находит
+/// известные файлы идентификаторов, чьё содержимое уже выглядит как UUID,
+/// и перезаписывает их свежими случайными UUID. Возвращает число ротированных
+/// файлов. Никогда не трогает ничего вне переданной директории профиля —
+/// дефолтный (неизолированный) профиль пользователя сюда не передают.
+pub fn randomize_profile_identity(profile_dir: &Path) -> usize {
+    let mut artifacts = Vec::new();
+    collect_identity_artifacts(profile_dir, 0, &mut artifacts);
+    let mut rotated = 0;
+    for path in artifacts {
+        let Ok(content) = std::fs::read_to_string(&path) else { continue };
+        if !looks_like_uuid(&content) {
+            continue;
+        }
+        let fresh = uuid::Uuid::new_v4().to_string();
+        if std::fs::write(&path, fresh).is_ok() {
+            rotated += 1;
+        }
+    }
+    rotated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +205,44 @@ mod tests {
         }
         let env = profile_env_overrides("opencode", &acc);
         assert!(env.get("OPENCODE_DB").and_then(|v| v.as_deref()).unwrap().ends_with("opencode.db"));
+    }
+
+    #[test]
+    fn randomize_profile_identity_rotates_only_uuid_artifacts_inside_profile() {
+        let root = std::env::temp_dir().join(format!("aipx-idtest-{}", uuid::Uuid::new_v4()));
+        let nested = root.join("home").join(".gemini");
+        std::fs::create_dir_all(&nested).unwrap();
+        let artifact = nested.join("installation_id");
+        let original = uuid::Uuid::new_v4().to_string();
+        std::fs::write(&artifact, &original).unwrap();
+        // Файл с тем же именем, но не UUID-содержимым — не трогаем.
+        let odd = root.join("agent_id");
+        std::fs::write(&odd, "not-a-uuid-content").unwrap();
+        // Случайный другой файл — не трогаем.
+        let other = nested.join("settings.json");
+        std::fs::write(&other, "{}").unwrap();
+
+        let rotated = randomize_profile_identity(&root);
+        assert_eq!(rotated, 1);
+
+        let after = std::fs::read_to_string(&artifact).unwrap();
+        assert_ne!(after, original, "artifact must be rotated to a fresh uuid");
+        assert!(looks_like_uuid(&after), "rotated value must remain a valid uuid");
+        assert_eq!(std::fs::read_to_string(&odd).unwrap(), "not-a-uuid-content");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
+
+        // Второй прогон снова ротирует — свежий uuid на каждый запуск.
+        let rotated2 = randomize_profile_identity(&root);
+        assert_eq!(rotated2, 1);
+        let after2 = std::fs::read_to_string(&artifact).unwrap();
+        assert_ne!(after2, after);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn randomize_profile_identity_missing_dir_is_noop() {
+        let missing = std::env::temp_dir().join("aipx-idtest-does-not-exist-xyz");
+        assert_eq!(randomize_profile_identity(&missing), 0);
     }
 }
