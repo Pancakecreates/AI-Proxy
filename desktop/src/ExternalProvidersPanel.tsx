@@ -429,6 +429,66 @@ export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, o
   );
 };
 
+type InlineTestState = "idle" | "testing" | "ok" | "fail";
+
+// Compact per-row proxy check used next to provider override inputs.
+// Result is short-lived: editing the URL resets back to idle.
+export const ProxyTestButton: React.FC<{ proxyUrl: string }> = ({ proxyUrl }) => {
+  const { t } = useI18n();
+  const [state, setState] = useState<InlineTestState>("idle");
+  const [detail, setDetail] = useState<string | null>(null);
+
+  useEffect(() => {
+    setState("idle");
+    setDetail(null);
+  }, [proxyUrl]);
+
+  const test = async () => {
+    const url = proxyUrl.trim();
+    if (!url) {
+      setState("fail");
+      setDetail(t("Введите адрес прокси для проверки"));
+      return;
+    }
+    setState("testing");
+    setDetail(null);
+    try {
+      const r = await invoke<ProxyTestResult>("test_proxy_connection", { proxyUrl: url });
+      setState("ok");
+      setDetail(
+        r.externalIp
+          ? t("Прокси работает: ответ за {latency} мс, внешний IP {ip}", { latency: r.latencyMs, ip: r.externalIp })
+          : t("Прокси работает: ответ за {latency} мс", { latency: r.latencyMs }),
+      );
+    } catch (e) {
+      setState("fail");
+      setDetail(String(e));
+    }
+  };
+
+  const title = detail ?? t("Проверить прокси");
+  return (
+    <Button
+      variant={state === "ok" ? "secondary" : state === "fail" ? "danger" : "ghost"}
+      size="xs"
+      onClick={test}
+      disabled={state === "testing"}
+      title={title}
+      aria-label={title}
+      className={cn(state === "ok" && "text-[var(--success)]")}
+    >
+      {state === "testing" ? (
+        <Loader2 size={12} className="animate-spin" />
+      ) : state === "ok" ? (
+        <CheckCircle2 size={12} />
+      ) : state === "fail" ? (
+        <AlertCircle size={12} />
+      ) : null}
+      {t("Проверить")}
+    </Button>
+  );
+};
+
 interface SystemProxyPanelProps {
   proxyUrl: string;
 }

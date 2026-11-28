@@ -57,6 +57,11 @@ const settings = {
   enableAnthropic: true,
   enableOpenai: true,
   apiKey: "aipx_51a6761a8deab4136c937f6d06af54040d87090b", // gitleaks:allow — preview fixture, not a credential
+  proxyUrl: "http://127.0.0.1:1080",
+  providerProxies: {
+    antigravity: { mode: "custom", proxyUrl: "socks5://127.0.0.1:1081" },
+    codex: { mode: "disabled", proxyUrl: null },
+  },
   cwd: "C:\\Users\\Admin\\projects",
   theme: "dark",
   accent: "copper",

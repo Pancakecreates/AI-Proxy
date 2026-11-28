@@ -261,7 +261,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               token={apiToken}
               configLines={[
                 `ANTHROPIC_BASE_URL=${anthropicUrl}`,
-                `ANTHROPIC_AUTH_TOKEN=${shorten(apiToken)}`,
+                `ANTHROPIC_AUTH_TOKEN=${apiToken}`,
               ]}
               configCopy={[`ANTHROPIC_BASE_URL=${anthropicUrl}`, `ANTHROPIC_AUTH_TOKEN=${apiToken}`].join("\n")}
             />
@@ -274,7 +274,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               token={apiToken}
               configLines={[
                 `OPENAI_BASE_URL=${openaiUrl}`,
-                `OPENAI_API_KEY=${shorten(apiToken)}`,
+                `OPENAI_API_KEY=${apiToken}`,
               ]}
               configCopy={[`OPENAI_BASE_URL=${openaiUrl}`, `OPENAI_API_KEY=${apiToken}`].join("\n")}
             />

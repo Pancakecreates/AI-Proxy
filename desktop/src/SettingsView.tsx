@@ -29,7 +29,7 @@ import {
   Switch,
 } from "./components/ui";
 import { useI18n } from "./i18n";
-import { ProxySettingsPanel, SystemProxyPanel } from "./ExternalProvidersPanel";
+import { ProxySettingsPanel, ProxyTestButton, SystemProxyPanel } from "./ExternalProvidersPanel";
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -132,12 +132,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSaving(true);
     try {
       await onSave(draft, restart);
+      // Resync with the backend-normalized copy so the dirty flag clears
+      // even when the backend canonicalizes values (trimming, nulls).
+      const canonical = await invoke<AppSettings>("get_settings").catch(() => null);
+      if (canonical) setDraft(canonical);
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 1800);
     } finally {
       setSaving(false);
     }
   };
+
+  const dirty = React.useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(settings),
+    [draft, settings],
+  );
 
   return (
     <div className="page-scroll">
@@ -577,12 +586,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ]}
                       />
                       {mode === "custom" && (
-                        <Input
-                          value={current?.proxyUrl ?? ""}
-                          onChange={(e) => setUrl(e.target.value)}
-                          placeholder="http://host:8080"
-                          className="flex-1"
-                        />
+                        <>
+                          <Input
+                            value={current?.proxyUrl ?? ""}
+                            onChange={(e) => setUrl(e.target.value)}
+                            placeholder="http://host:8080"
+                            className="flex-1"
+                          />
+                          <ProxyTestButton proxyUrl={current?.proxyUrl ?? ""} />
+                        </>
                       )}
                     </div>
                   );
@@ -592,6 +604,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </Panel>
       </div>
+
+      {dirty && (
+        <div className="animate-savebar sticky bottom-3 z-20 mx-auto flex w-fit max-w-[calc(100%-2rem)] items-center gap-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-2 shadow-[var(--shadow-popover)]">
+          <span className="text-[12px] text-[var(--fg-muted)]">{t("Есть несохранённые изменения")}</span>
+          <Button variant="ghost" size="xs" onClick={() => setDraft(settings)} disabled={saving}>
+            {t("Сбросить")}
+          </Button>
+          <Button variant="primary" size="xs" onClick={() => handleSave(true)} disabled={saving}>
+            {savedToast ? <Check className="size-3" /> : <Save className="size-3" />}
+            <span>{savedToast ? t("Сохранено") : t("Сохранить и применить")}</span>
+          </Button>
+        </div>
+      )}
     </div>
   );
 };
