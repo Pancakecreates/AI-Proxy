@@ -16,6 +16,7 @@ mod router;
 mod runtime_installer;
 mod sysproxy;
 mod types;
+mod usage_api;
 mod updater;
 
 use crate::acp_client::LogFn;

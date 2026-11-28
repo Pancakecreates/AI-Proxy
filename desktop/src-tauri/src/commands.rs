@@ -410,34 +410,157 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
     let agy_results = futures::future::join_all(agy_futures).await;
     reports.extend(agy_results);
 
-    if rt.codex_path.is_some() {
+    // --- Codex: прямое чтение usage API; app-server RPC как fallback ---
+    let codex_default_home = std::env::var("CODEX_HOME")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".codex")));
+    let mut codex_default_done = false;
+    if let Some(home) = codex_default_home {
+        let proxy = crate::net::resolve_provider_proxy("codex", &s.provider_proxies, s.proxy_url.as_deref())
+            .map(str::to_string);
+        if let Some(usage) = crate::usage_api::fetch_codex_usage_direct(&home, proxy.as_deref()).await {
+            if usage.2.as_deref() == Some("__expired__") {
+                let mut r = crate::usage_api::codex_report_from_usage("codex", "Codex", (Vec::new(), None, None));
+                r.error = Some("Токен Codex протух — выполните вход заново: codex login".to_string());
+                reports.push(r);
+            } else {
+                reports.push(crate::usage_api::codex_report_from_usage("codex", "Codex", usage));
+            }
+            codex_default_done = true;
+        }
+    }
+    if !codex_default_done && rt.codex_path.is_some() {
         reports.push(fetch_codex_quota(&s).await);
     }
 
+    // --- Claude (подписка): прямое чтение oauth usage API, только если есть вход ---
+    if let Some(claude_dir) = crate::usage_api::find_claude_config_dir() {
+        if crate::usage_api::claude_oauth_present(&claude_dir) {
+            let proxy = crate::net::resolve_provider_proxy("claude", &s.provider_proxies, s.proxy_url.as_deref())
+                .map(str::to_string);
+            if let Some(usage) = crate::usage_api::fetch_claude_usage_direct(&claude_dir, proxy.as_deref()).await {
+                if usage.2.as_deref() == Some("__expired__") {
+                    let mut r = crate::usage_api::claude_report_from_usage((Vec::new(), None, None));
+                    r.error = Some("Токен Claude протух — выполните вход заново в Claude Code".to_string());
+                    reports.push(r);
+                } else {
+                    reports.push(crate::usage_api::claude_report_from_usage(usage));
+                }
+            }
+        }
+    }
+
     reports.push(fetch_devin_plan(&s).await);
-    for (prov, label) in [
-        ("grok", "Grok (xAI)"),
-        ("copilot", "GitHub Copilot"),
-        ("mistral", "Mistral Vibe"),
-    ] {
-        let signed = simple_auth.get(prov).copied().unwrap_or(false);
-        let error = match prov {
-            "grok" => Some(
-                "Grok показывает остаток лимитов только командой /usage внутри CLI.".to_string(),
-            ),
-            "copilot" => Some(
-                "GitHub Copilot не публикует остаток лимитов через CLI.".to_string(),
-            ),
-            _ => None,
+    // --- Прямое чтение usage API: grok / copilot / kimi (дефолтные профили) ---
+    {
+        let home = dirs::home_dir();
+        let grok_home = std::env::var("GROK_HOME").ok().filter(|v| !v.trim().is_empty()).map(std::path::PathBuf::from)
+            .or_else(|| home.clone().map(|h| h.join(".grok")));
+        let kimi_home = std::env::var("KIMI_CODE_HOME").ok().filter(|v| !v.trim().is_empty()).map(std::path::PathBuf::from)
+            .or_else(|| home.clone().map(|h| h.join(".kimi")));
+
+        let grok_cred = grok_home.as_ref().and_then(|h| crate::usage_api::read_grok_cred(h));
+        let kimi_token = kimi_home.as_ref().and_then(|h| crate::usage_api::read_kimi_token(h));
+        let copilot_token = crate::usage_api::resolve_copilot_token(None);
+
+        let grok_proxy = crate::net::resolve_provider_proxy("grok", &s.provider_proxies, s.proxy_url.as_deref()).map(str::to_string);
+        let kimi_proxy = crate::net::resolve_provider_proxy("kimi", &s.provider_proxies, s.proxy_url.as_deref()).map(str::to_string);
+        let copilot_proxy = crate::net::resolve_provider_proxy("copilot", &s.provider_proxies, s.proxy_url.as_deref()).map(str::to_string);
+
+        let grok_fut = async {
+            match &grok_cred {
+                Some(c) => crate::usage_api::fetch_grok_usage_direct(&c.key, c.user_id.as_deref(), grok_proxy.as_deref()).await,
+                None => None,
+            }
         };
+        let kimi_fut = async {
+            match &kimi_token {
+                Some(t) => crate::usage_api::fetch_kimi_usage_direct(t, kimi_proxy.as_deref()).await,
+                None => None,
+            }
+        };
+        let copilot_fut = async {
+            match &copilot_token {
+                Some(t) => crate::usage_api::fetch_copilot_usage_direct(t, copilot_proxy.as_deref()).await,
+                None => None,
+            }
+        };
+        let (grok_windows, kimi_windows, copilot_usage) = futures::join!(grok_fut, kimi_fut, copilot_fut);
+
+        {
+            let signed = simple_auth.get("grok").copied().unwrap_or(false) || grok_cred.is_some();
+            let mut r = AccountQuotaReport {
+                account_key: "grok".to_string(),
+                provider: "grok".to_string(),
+                label: "Grok (xAI)".to_string(),
+                email: grok_cred.as_ref().and_then(|c| c.email.clone()),
+                signed_in: signed,
+                windows: grok_windows.unwrap_or_default(),
+                error: None,
+                verification_url: None,
+                checked_at: Utc::now().to_rfc3339(),
+            };
+            if r.windows.is_empty() && signed {
+                r.error = Some("Не удалось прочитать лимиты SuperGrok — возможно, токен протух; выполните вход в grok заново.".to_string());
+            } else if !signed {
+                r.error = Some("Вход не выполнен.".to_string());
+            }
+            reports.push(r);
+        }
+        {
+            let signed = simple_auth.get("copilot").copied().unwrap_or(false) || copilot_token.is_some();
+            let (windows, plan) = copilot_usage.unwrap_or((Vec::new(), None));
+            let mut r = AccountQuotaReport {
+                account_key: "copilot".to_string(),
+                provider: "copilot".to_string(),
+                label: match &plan {
+                    Some(p) => format!("GitHub Copilot · {p}"),
+                    None => "GitHub Copilot".to_string(),
+                },
+                email: None,
+                signed_in: signed,
+                windows,
+                error: None,
+                verification_url: None,
+                checked_at: Utc::now().to_rfc3339(),
+            };
+            if r.windows.is_empty() && signed {
+                r.error = Some("Не удалось прочитать квоты Copilot — проверьте вход (gh auth login или copilot).".to_string());
+            } else if !signed {
+                r.error = Some("Вход не выполнен.".to_string());
+            }
+            reports.push(r);
+        }
+        {
+            let signed = simple_auth.get("kimi").copied().unwrap_or(false) || kimi_token.is_some();
+            let mut r = AccountQuotaReport {
+                account_key: "kimi".to_string(),
+                provider: "kimi".to_string(),
+                label: "Kimi for Coding".to_string(),
+                email: None,
+                signed_in: signed,
+                windows: kimi_windows.unwrap_or_default(),
+                error: None,
+                verification_url: None,
+                checked_at: Utc::now().to_rfc3339(),
+            };
+            if r.windows.is_empty() && signed {
+                r.error = Some("Не удалось прочитать лимиты Kimi — возможно, токен протух.".to_string());
+            } else if !signed {
+                r.error = Some("Вход не выполнен.".to_string());
+            }
+            reports.push(r);
+        }
         reports.push(AccountQuotaReport {
-            account_key: prov.to_string(),
-            provider: prov.to_string(),
-            label: label.to_string(),
+            account_key: "mistral".to_string(),
+            provider: "mistral".to_string(),
+            label: "Mistral Vibe".to_string(),
             email: None,
-            signed_in: signed,
+            signed_in: simple_auth.get("mistral").copied().unwrap_or(false),
             windows: Vec::new(),
-            error,
+            error: None,
             verification_url: None,
             checked_at: Utc::now().to_rfc3339(),
         });
@@ -453,15 +576,61 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
             if reports.iter().any(|r| r.account_key == key) {
                 continue;
             }
-let email = acc.email.clone();
+            let email = acc.email.clone();
+            let signed = account_profile_signed_in(prov, &acc);
+            let profile_dir = std::path::PathBuf::from(&acc.profile_dir);
+            let proxy = crate::net::resolve_provider_proxy(&key, &s.provider_proxies, s.proxy_url.as_deref())
+                .map(str::to_string);
+            let mut windows = Vec::new();
+            let mut label = format!("{} ({})", prov, acc.label);
+            let mut error = None;
+            if signed {
+                match *prov {
+                    "codex" => {
+                        match crate::usage_api::fetch_codex_usage_direct(&profile_dir, proxy.as_deref()).await {
+                            Some(usage) if usage.2.as_deref() == Some("__expired__") => {
+                                error = Some("Токен протух — войдите заново через аккаунт.".to_string());
+                            }
+                            Some((w, plan, _)) => {
+                                windows = w;
+                                if let Some(p) = plan {
+                                    label = format!("{label} · {p}");
+                                }
+                            }
+                            None => {
+                                error = Some("Usage API недоступен — проверьте вход.".to_string());
+                            }
+                        }
+                    }
+                    "grok" => {
+                        if let Some(cred) = crate::usage_api::read_grok_cred(&profile_dir) {
+                            if let Some(w) = crate::usage_api::fetch_grok_usage_direct(&cred.key, cred.user_id.as_deref(), proxy.as_deref()).await {
+                                windows = w;
+                            } else {
+                                error = Some("Не удалось прочитать лимиты — возможно, токен протух.".to_string());
+                            }
+                        }
+                    }
+                    "kimi" => {
+                        if let Some(t) = crate::usage_api::read_kimi_token(&profile_dir) {
+                            if let Some(w) = crate::usage_api::fetch_kimi_usage_direct(&t, proxy.as_deref()).await {
+                                windows = w;
+                            } else {
+                                error = Some("Не удалось прочитать лимиты — возможно, токен протух.".to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             reports.push(AccountQuotaReport {
                 account_key: key,
                 provider: prov.to_string(),
-                label: format!("{} ({})", prov, acc.label),
+                label,
                 email,
-                signed_in: account_profile_signed_in(prov, &acc),
-                windows: Vec::new(),
-                error: None,
+                signed_in: signed,
+                windows,
+                error,
                 verification_url: None,
                 checked_at: Utc::now().to_rfc3339(),
             });
