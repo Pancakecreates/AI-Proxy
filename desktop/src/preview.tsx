@@ -202,6 +202,14 @@ const quotaReports = [
   },
 ] as unknown as import("./types").AccountQuotaReport[];
 
+const registryFixture = [
+  { id: 'claude-acp', name: 'Claude Agent', version: '0.113.0', description: 'Anthropic Claude agent over ACP', website: null, repository: null, iconUrl: 'https://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg', hasNpx: true, hasUvx: false, hasBinary: true, npxPackage: '@zed-industries/claude-agent-acp', npxArgs: [], uvxPackage: null, uvxArgs: [] },
+  { id: 'codex-acp', name: 'Codex', version: '2.12.1', description: 'OpenAI Codex CLI through the ACP adapter', website: null, repository: null, iconUrl: 'https://cdn.agentclientprotocol.com/registry/v1/latest/codex-acp.svg', hasNpx: true, hasUvx: false, hasBinary: false, npxPackage: '@agentclientprotocol/codex-acp@2.12.1', npxArgs: [], uvxPackage: null, uvxArgs: [] },
+  { id: 'gemini', name: 'Gemini CLI', version: '0.71.1', description: 'Google Gemini command line agent', website: null, repository: null, iconUrl: 'https://cdn.agentclientprotocol.com/registry/v1/latest/gemini.svg', hasNpx: true, hasUvx: false, hasBinary: false, npxPackage: '@google/gemini-cli@0.71.1', npxArgs: ['--acp'], uvxPackage: null, uvxArgs: [] },
+  { id: 'goose', name: 'goose', version: '1.9.2', description: 'Open source AI agent by Block', website: null, repository: null, iconUrl: null, hasNpx: false, hasUvx: false, hasBinary: true, npxPackage: null, npxArgs: [], uvxPackage: null, uvxArgs: [] },
+  { id: 'stakpak', name: 'Stakpak', version: '0.2.6', description: 'DevOps agent in your terminal', website: null, repository: null, iconUrl: null, hasNpx: false, hasUvx: false, hasBinary: false, npxPackage: null, npxArgs: [], uvxPackage: null, uvxArgs: [] },
+] as unknown as import('./types').AcpRegistryAgentInfo[];
+
 const tauriInvoke = async (cmd: string) => {
   switch (cmd) {
     case "list_chats":
@@ -213,6 +221,8 @@ const tauriInvoke = async (cmd: string) => {
       return appLogs;
     case "get_accounts_and_quotas":
       return quotaReports;
+    case "get_acp_registry":
+      return registryFixture;
     default:
       return null;
   }

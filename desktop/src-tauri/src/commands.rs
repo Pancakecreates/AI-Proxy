@@ -330,6 +330,26 @@ pub async fn download_provider_runtime(
     Ok(path)
 }
 
+#[tauri::command]
+pub async fn get_acp_registry(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<crate::acp_registry::AcpRegistryAgentInfo>, String> {
+    let s = state.settings.read().await.clone();
+    crate::acp_registry::fetch_registry(s.proxy_url.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn install_acp_registry_binary(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    agent_id: String,
+) -> Result<crate::acp_registry::InstalledAcpBinary, String> {
+    let s = state.settings.read().await.clone();
+    let result = crate::acp_registry::install_binary(&app, s.proxy_url.as_deref(), &agent_id).await?;
+    (state.log)("info", "installer", &format!("Установлен ACP-агент {agent_id}: {}", result.command));
+    Ok(result)
+}
+
 
 pub const ACCOUNT_PROVIDERS: &[&str] = &[
     "devin", "antigravity", "opencode", "grok", "codex", "copilot", "cursor", "cline", "mistral", "kimi", "hermes",

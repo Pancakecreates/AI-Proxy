@@ -16,13 +16,13 @@ import {
 } from "lucide-react";
 import type {
   AccountQuotaReport,
+  AcpRegistryAgentInfo,
   AppSettings,
   CustomAcpAgentConfig,
   DetectedRuntimes,
   RuntimeInstallProgress,
 } from "./types";
 import { BrandIcon } from "./BrandIcon";
-import { Select } from "./Select";
 import { readQuotaCache, refreshQuotas } from "./quotaCache";
 import {
   Button,
@@ -58,50 +58,6 @@ const PROVIDERS_CATALOG = [
   { key: "hermes", name: "Hermes", brand: "hermes", enableKey: "enableHermes", pathKey: "hermesPath", downloadable: false, loginable: true },
 ] as const;
 
-const ACP_PRESETS = [
-  {
-    id: "claude-agent",
-    name: "Claude Agent (ACP)",
-    command: "npx",
-    args: "-y @zed-industries/claude-agent-acp",
-  },
-  {
-    id: "codex-acp",
-    name: "Codex (ACP adapter)",
-    command: "npx",
-    args: "-y @zed-industries/codex-acp",
-  },
-  {
-    id: "gemini-cli",
-    name: "Gemini CLI",
-    command: "gemini",
-    args: "--experimental-acp",
-  },
-  {
-    id: "qwen-code",
-    name: "Qwen Code",
-    command: "qwen",
-    args: "--experimental-acp",
-  },
-  {
-    id: "goose",
-    name: "Goose",
-    command: "goose",
-    args: "acp",
-  },
-  {
-    id: "kiro",
-    name: "Kiro CLI",
-    command: "kiro-cli",
-    args: "acp",
-  },
-  {
-    id: "pi",
-    name: "Pi (ACP adapter)",
-    command: "npx",
-    args: "-y pi-acp",
-  },
-];
 
 export const AccountsView: React.FC<AccountsViewProps> = ({
   settings,
@@ -114,6 +70,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [loadingQuotas, setLoadingQuotas] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [installProgress, setInstallProgress] = useState<Record<string, RuntimeInstallProgress>>({});
+  const [registryAgents, setRegistryAgents] = useState<AcpRegistryAgentInfo[] | null>(null);
+  const [registryError, setRegistryError] = useState<string | null>(null);
+  const [catalogQuery, setCatalogQuery] = useState('');
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const [newAcpName, setNewAcpName] = useState("");
@@ -136,6 +95,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
     const hasCache = readQuotaCache().length > 0;
     loadQuotas(hasCache);
     const timer = setInterval(() => loadQuotas(true), 5 * 60_000);
+    invoke<AcpRegistryAgentInfo[]>('get_acp_registry')
+      .then((agents) => setRegistryAgents(agents))
+      .catch((e) => setRegistryError(String(e)));
     const unlisten = listen<RuntimeInstallProgress>("runtime-install-progress", (ev) => {
       setInstallProgress((prev) => ({ ...prev, [ev.payload.provider]: ev.payload }));
     });
@@ -272,6 +234,69 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       },
       true,
     );
+  };
+
+  const registryAgentAlreadyAdded = (agent: AcpRegistryAgentInfo) =>
+    settings.customAcpAgents.some((c) => c.id === agent.id || c.name === agent.name);
+
+  const addCustomAcpEntry = async (entry: CustomAcpAgentConfig) => {
+    await onSaveSettings({ ...settings, customAcpAgents: [...settings.customAcpAgents, entry] }, true);
+  };
+
+  const handleAddRegistryAgent = async (agent: AcpRegistryAgentInfo) => {
+    if (registryAgentAlreadyAdded(agent)) return;
+    setFeedback(null);
+    // npx/uvx distributions need no install: the package runner fetches the
+    // agent on first launch. Binaries are downloaded and verified by the backend.
+    if (agent.hasNpx && agent.npxPackage) {
+      await addCustomAcpEntry({
+        id: agent.id,
+        name: agent.name,
+        command: 'npx',
+        args: ['-y', agent.npxPackage, ...agent.npxArgs],
+        env: {},
+        cwd: null,
+        authMethodId: null,
+        enabled: true,
+      });
+      setFeedback({ kind: 'ok', text: t('{name} добавлен из реестра', { name: agent.name }) });
+      return;
+    }
+    if (!agent.hasBinary) {
+      if (agent.hasUvx && agent.uvxPackage) {
+        await addCustomAcpEntry({
+          id: agent.id,
+          name: agent.name,
+          command: 'uvx',
+          args: [agent.uvxPackage, ...agent.uvxArgs],
+          env: {},
+          cwd: null,
+          authMethodId: null,
+          enabled: true,
+        });
+        setFeedback({ kind: 'ok', text: t('{name} добавлен из реестра', { name: agent.name }) });
+      }
+      return;
+    }
+    setBusyKey("acp-add-" + agent.id);
+    try {
+      const installed = await invoke<{ command: string; args: string[] }>('install_acp_registry_binary', { agentId: agent.id });
+      await addCustomAcpEntry({
+        id: agent.id,
+        name: agent.name,
+        command: installed.command,
+        args: installed.args,
+        env: {},
+        cwd: null,
+        authMethodId: null,
+        enabled: true,
+      });
+      setFeedback({ kind: 'ok', text: t('{name} установлен и добавлен', { name: agent.name }) });
+    } catch (e) {
+      setFeedback({ kind: 'err', text: String(e) });
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const getRuntimePath = (key: string): string | null => {
@@ -729,23 +754,90 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           )}
 
           <div className="px-4 pt-3">
-            <Select
-              value=""
-              onChange={(id) => {
-                const preset = ACP_PRESETS.find((p) => p.id === id);
-                if (!preset) return;
-                setNewAcpName(preset.name);
-                setNewAcpCmd(preset.command);
-                setNewAcpArgs(preset.args);
-              }}
-              placeholder={t("Добавить из каталога…")}
-              ariaLabel={t("Каталог ACP-агентов")}
-              options={ACP_PRESETS.map((p) => ({
-                value: p.id,
-                label: p.name,
-                hint: `${p.command} ${p.args}`,
-              }))}
+            <Input
+              value={catalogQuery}
+              onChange={(e) => setCatalogQuery(e.target.value)}
+              placeholder={t("Поиск по каталогу ACP…")}
+              aria-label={t("Поиск по каталогу ACP")}
             />
+          </div>
+
+          <div className="max-h-72 overflow-y-auto px-2 py-2">
+            {registryError && registryAgents === null ? (
+              <div className="px-2 py-3 text-[12px] text-[var(--fg-muted)]">{registryError}</div>
+            ) : registryAgents === null ? (
+              <div className="px-2 py-3 text-[12px] text-[var(--fg-muted)]">{t("Загрузка каталога…")}</div>
+            ) : (
+              (() => {
+                const q = catalogQuery.trim().toLowerCase();
+                const shown = registryAgents.filter(
+                  (a) =>
+                    !q ||
+                    a.name.toLowerCase().includes(q) ||
+                    a.description.toLowerCase().includes(q) ||
+                    a.id.includes(q),
+                );
+                if (shown.length === 0) {
+                  return <div className="px-2 py-3 text-[12px] text-[var(--fg-muted)]">{t("Ничего не найдено")}</div>;
+                }
+                return shown.map((a) => {
+                  const added = registryAgentAlreadyAdded(a);
+                  const busy = busyKey === "acp-add-" + a.id;
+                  const prog = installProgress["acp:" + a.id];
+                  const installable = a.hasNpx || a.hasUvx || a.hasBinary;
+                  return (
+                    <div key={a.id} className="flex items-center gap-3 rounded-[7px] px-2 py-2 hover:bg-[var(--bg-subtle)]">
+                      {a.iconUrl ? (
+                        <img
+                          src={a.iconUrl}
+                          alt=""
+                          className="size-6 shrink-0 rounded-[5px]"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).style.display = 'none';
+                          }}
+                        />
+                      ) : (
+                        <Terminal className="size-4 shrink-0 text-[var(--fg-subtle)]" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline gap-2">
+                          <span className="truncate text-[12px] font-medium text-[var(--fg)]">{a.name}</span>
+                          {a.version && <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--fg-subtle)]">{a.version}</span>}
+                        </div>
+                        {a.description && (
+                          <div className="truncate text-[11px] text-[var(--fg-muted)]">{a.description}</div>
+                        )}
+                        {busy && prog && prog.status !== 'done' && (
+                          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                            <div
+                              className="h-full rounded-full bg-[var(--accent)] transition-all"
+                              style={{ width: `${Math.max(4, prog.progressPercent)}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                      {added ? (
+                        <span className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--success)]">
+                          <CheckCircle2 className="size-3.5" />
+                          {t("Добавлен")}
+                        </span>
+                      ) : installable ? (
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => handleAddRegistryAgent(a)}
+                          disabled={busyKey !== null}
+                        >
+                          {busy ? t("Установка…") : a.hasNpx || a.hasUvx ? t("Добавить") : t("Установить")}
+                        </Button>
+                      ) : (
+                        <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">{t("Нет сборки")}</span>
+                      )}
+                    </div>
+                  );
+                });
+              })()
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-2 p-4 md:grid-cols-4">

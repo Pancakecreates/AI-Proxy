@@ -41,6 +41,23 @@ export interface ProviderAccountConfig {
   managed: boolean;
 }
 
+export interface AcpRegistryAgentInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  website: string | null;
+  repository: string | null;
+  iconUrl: string | null;
+  hasNpx: boolean;
+  hasUvx: boolean;
+  hasBinary: boolean;
+  npxPackage: string | null;
+  npxArgs: string[];
+  uvxPackage: string | null;
+  uvxArgs: string[];
+}
+
 export interface CustomAcpAgentConfig {
   id: string;
   name: string;

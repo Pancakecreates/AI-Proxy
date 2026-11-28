@@ -1,4 +1,5 @@
 mod acp_client;
+mod acp_registry;
 mod accounts;
 mod activity;
 mod cancel;
@@ -339,6 +340,8 @@ pub fn run() {
             commands::regenerate_api_key,
             commands::detect_runtimes,
             commands::download_provider_runtime,
+            commands::get_acp_registry,
+            commands::install_acp_registry_binary,
             commands::get_accounts_and_quotas,
             commands::add_antigravity_account,
             commands::add_provider_account,
