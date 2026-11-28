@@ -611,6 +611,47 @@ fn send_eval(proxy: &EventLoopProxy<UserEvent>, js: String) {
     let _ = proxy.send_event(UserEvent::Eval(js));
 }
 
+/// Suppresses the 1px border DWM draws around borderless windows on Windows 11.
+/// DWMWA_COLOR_NONE (0xFFFFFFFE) is the documented opt-out; on failure the
+/// fallback paints the border in the window background color so it stays invisible.
+#[cfg(target_os = "windows")]
+fn suppress_dwm_border(window: &tao::window::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+    const FALLBACK_BG: u32 = 0x0018_1818; // matches ui.html dark background
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let mut color: u32 = DWMWA_COLOR_NONE;
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &color as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if hr != 0 {
+            color = FALLBACK_BG;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &color as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn suppress_dwm_border(_window: &tao::window::Window) {}
+
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_run_mode(&args) {
@@ -663,6 +704,8 @@ fn main() {
         let y = origin.y + (screen.height as i32 - win.height as i32) / 2;
         window.set_outer_position(PhysicalPosition::new(x.max(origin.x), y.max(origin.y)));
     }
+
+    suppress_dwm_border(&window);
 
     let proxy_ipc = proxy.clone();
     let webview_res = WebViewBuilder::new()

@@ -10,9 +10,10 @@ wry = "0.57"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "6"
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Graphics_Dwm"] }
 
 [target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3"

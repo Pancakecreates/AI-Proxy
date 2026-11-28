@@ -404,13 +404,13 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           <span>{t("Обновить вход")}</span>
                         </Button>
                         <Button
-                          variant="secondary"
+                          variant="danger"
                           size="icon-xs"
                           onClick={() => handleRemoveOrLogout("antigravity", acc.id, acc.managed)}
                           disabled={busyKey !== null}
                           title={t("Удалить аккаунт")}
                           aria-label={t("Удалить аккаунт")}
-                          className="text-[var(--danger)]"
+                          
                         >
                           <Trash2 className="size-3" />
                         </Button>
@@ -471,11 +471,10 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     <span>{t("Войти")}</span>
                   </Button>
                   <Button
-                    variant="secondary"
+                    variant="danger"
                     size="xs"
                     onClick={() => handleRemoveOrLogout("codex")}
                     disabled={busyKey !== null}
-                    className="text-[var(--danger)]"
                   >
                     <LogOut className="size-3" />
                     <span>{t("Выйти")}</span>
@@ -650,13 +649,13 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
 
                     {exe && ["devin", "grok", "codex"].includes(p.key) && accountsForProvider(p.key).length === 0 && (
                       <Button
-                        variant="secondary"
+                        variant="danger"
                         size="icon-xs"
                         onClick={() => handleRemoveOrLogout(p.key)}
                         disabled={busyKey !== null}
                         title={t("Выйти из аккаунта")}
                         aria-label={t("Выйти из аккаунта")}
-                        className="text-[var(--danger)]"
+                        
                       >
                         <LogOut className="size-3" />
                       </Button>
@@ -698,13 +697,13 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           <span>{busy ? t("Вход…") : quota?.signedIn ? t("Обновить") : t("Войти")}</span>
                         </Button>
                         <Button
-                          variant="secondary"
+                          variant="danger"
                           size="icon-xs"
                           onClick={() => handleRemoveOrLogout(p.key, acc.id, acc.managed)}
                           disabled={busyKey !== null}
                           title={t("Удалить аккаунт")}
                           aria-label={t("Удалить аккаунт")}
-                          className="text-[var(--danger)]"
+                          
                         >
                           <Trash2 className="size-3" />
                         </Button>
@@ -740,13 +739,13 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     </div>
                   </div>
                   <Button
-                    variant="secondary"
+                    variant="danger"
                     size="icon-xs"
                     onClick={() => handleDeleteCustomAcp(c.id)}
                     aria-label={t("Удалить агента")}
-                    className="text-[var(--danger)]"
+                    
                   >
-                    <Trash2 className="size-3.5" />
+                    <Trash2 className="size-3" />
                   </Button>
                 </div>
               ))}

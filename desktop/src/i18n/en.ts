@@ -337,7 +337,7 @@ export const en: Record<string, string> = {
   "Вернуть как было": "Restore previous",
   "Включить для системы": "Enable system-wide",
   "Сначала укажите глобальный прокси выше": "Set the global proxy above first",
-  "Применяется ко всем приложениям, которые используют настройки прокси Windows. Действует, пока AI-Proxy запущен; при выходе исходная настройка возвращается.": "Applies to every app that uses the Windows proxy settings. Active while AI Proxy runs; the original setting is restored on exit.",
+  "Два канала сразу: системный прокси Windows для GUI-приложений и переменные окружения пользователя для CLI-инструментов (Node, Python, Go). Переменные подхватываются только новыми процессами — перезапустите терминалы и приложения. При выходе из AI-Proxy исходные настройки возвращаются.": "Two channels at once: the Windows system proxy for GUI apps and user-level environment variables for CLI tools (Node, Python, Go). Variables only reach newly started processes — restart your terminals and apps. Original settings are restored when AI Proxy exits.",
   "Системный прокси включён": "System proxy enabled",
   "Исходные настройки прокси восстановлены": "Original proxy settings restored",
   "Системный прокси доступен только в Windows.": "The system proxy is available on Windows only.",
