@@ -323,10 +323,8 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
       <TitleBar
         status={status}
         theme={settings.theme}
-        updateInfo={updateInfo}
         updateDownload={updateDownload}
         onRestartToUpdate={handleRestartToUpdate}
-        onOpenUpdates={() => setTab("settings")}
         onCycleTheme={handleCycleTheme}
         onToggleProxy={handleToggleProxy}
       />

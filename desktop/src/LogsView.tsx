@@ -29,6 +29,9 @@ const LEVEL_COLOR: Record<string, string> = {
   info: "text-[var(--fg-muted)]",
 };
 
+// Keeps the last loaded logs across unmounts so switching app tabs does not flash empty lists.
+const logsCache: { req: RequestLogEntry[]; app: AppLogEntry[] } = { req: [], app: [] };
+
 export const LogsView: React.FC<LogsViewProps> = ({
   backends = [],
   antigravityAccounts = [],
@@ -36,8 +39,8 @@ export const LogsView: React.FC<LogsViewProps> = ({
 }) => {
   const { t, lang } = useI18n();
   const [subTab, setSubTab] = useState<"requests" | "system">("requests");
-  const [reqLogs, setReqLogs] = useState<RequestLogEntry[]>([]);
-  const [appLogs, setAppLogs] = useState<AppLogEntry[]>([]);
+  const [reqLogs, setReqLogsState] = useState<RequestLogEntry[]>(logsCache.req);
+  const [appLogs, setAppLogsState] = useState<AppLogEntry[]>(logsCache.app);
   const [search, setSearch] = useState("");
   const [levelFilter, setLevelFilter] = useState("all");
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -50,6 +53,22 @@ export const LogsView: React.FC<LogsViewProps> = ({
     setReqLogs(reqs);
     setAppLogs(sys);
   };
+
+  function setReqLogs(next: RequestLogEntry[] | ((p: RequestLogEntry[]) => RequestLogEntry[])) {
+    setReqLogsState((prev) => {
+      const v = typeof next === "function" ? (next as (p: RequestLogEntry[]) => RequestLogEntry[])(prev) : next;
+      logsCache.req = v;
+      return v;
+    });
+  }
+
+  function setAppLogs(next: AppLogEntry[] | ((p: AppLogEntry[]) => AppLogEntry[])) {
+    setAppLogsState((prev) => {
+      const v = typeof next === "function" ? (next as (p: AppLogEntry[]) => AppLogEntry[])(prev) : next;
+      logsCache.app = v;
+      return v;
+    });
+  }
 
   useEffect(() => {
     loadLogs().catch(() => {});

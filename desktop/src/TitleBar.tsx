@@ -11,20 +11,17 @@ import {
   Moon,
   Monitor,
   Loader2,
-  ArrowDownToLine,
   RotateCcw,
 } from "lucide-react";
-import type { AppUpdateInfo, ProxyRuntimeStatus, UpdateDownloadState } from "./types";
+import type { ProxyRuntimeStatus, UpdateDownloadState } from "./types";
 import { useI18n } from "./i18n";
 import { Button } from "./components/ui";
 
 interface TitleBarProps {
   status: ProxyRuntimeStatus | null;
   theme: "auto" | "dark" | "light";
-  updateInfo: AppUpdateInfo | null;
   updateDownload: UpdateDownloadState | null;
   onRestartToUpdate: () => void;
-  onOpenUpdates: () => void;
   onCycleTheme: () => void;
   onToggleProxy: () => void;
 }
@@ -32,10 +29,8 @@ interface TitleBarProps {
 export const TitleBar: React.FC<TitleBarProps> = ({
   status,
   theme,
-  updateInfo,
   updateDownload,
   onRestartToUpdate,
-  onOpenUpdates,
   onCycleTheme,
   onToggleProxy,
 }) => {
@@ -112,16 +107,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <Loader2 className="size-3 animate-spin" />
             <span>{Math.round(updateDownload.percent)}%</span>
           </span>
-        ) : updateInfo?.hasUpdate ? (
-          <button
-            type="button"
-            onClick={onOpenUpdates}
-            title={t("Доступна версия v{v}", { v: updateInfo.latestVersion })}
-            className="mr-1 inline-flex h-6.5 items-center gap-1 rounded-[5px] bg-[var(--accent-soft)] px-1.5 text-[11px] font-medium text-[var(--accent)] transition-[filter] hover:brightness-110"
-          >
-            <ArrowDownToLine className="size-3" />
-            <span>v{updateInfo.latestVersion}</span>
-          </button>
         ) : null}
 
         <Button

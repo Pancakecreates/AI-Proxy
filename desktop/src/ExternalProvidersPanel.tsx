@@ -192,7 +192,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
       </PanelHeader>
 
       {error && (
-        <div className="mt-3 flex items-start gap-2 rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+        <div className="mt-3 flex items-start gap-2 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
           <AlertCircle size={14} className="mt-px shrink-0" />
           <span>{error}</span>
         </div>
@@ -205,7 +205,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
       )}
 
       {providers.length > 0 && (
-        <div className="mt-3 divide-y divide-[var(--border)] rounded-md border border-[var(--border)]">
+        <div className="mt-3 divide-y divide-[var(--border)] rounded-md bg-[var(--bg-subtle)]">
           {providers.map((p) => (
             <div key={p.id} className="flex items-center gap-3 px-3 py-2.5">
               <Globe size={15} className="shrink-0 text-[var(--fg-muted)]" />
@@ -232,7 +232,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
       )}
 
       {draft && (
-        <div className="mt-3 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
+        <div className="mt-3 rounded-md bg-[var(--bg-subtle)] p-4">
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
               <span className="mb-1 block text-xs text-[var(--fg-muted)]">{t("Название")}</span>
@@ -306,7 +306,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
           </div>
 
           {testResult && (
-            <div className="mt-3 flex items-start gap-2 rounded-md border border-[var(--success)] bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">
+            <div className="mt-3 flex items-start gap-2 rounded-md border border-[var(--success)]/30 bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">
               <CheckCircle2 size={14} className="mt-px shrink-0" />
               <span>
                 {t("Подключение работает: {count} моделей за {latency} мс.", { count: testResult.modelsCount, latency: testResult.latencyMs })}
@@ -320,7 +320,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
             </div>
           )}
           {testError && (
-            <div className="mt-3 flex items-start gap-2 rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+            <div className="mt-3 flex items-start gap-2 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
               <AlertCircle size={14} className="mt-px shrink-0" />
               <span>{testError}</span>
             </div>
@@ -413,7 +413,7 @@ export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, o
         {t("HTTP, HTTPS или SOCKS5 для запросов к провайдерам. Локальные адреса всегда идут напрямую.")}
       </p>
       {result && (
-        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--success)] bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">
+        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--success)]/30 bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">
           <CheckCircle2 size={14} className="mt-px shrink-0" />
           <span>
             {t("Прокси работает: ответ за {latency} мс", { latency: result.latencyMs })}
@@ -422,7 +422,7 @@ export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, o
         </div>
       )}
       {error && (
-        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
           <AlertCircle size={14} className="mt-px shrink-0" />
           <span>{error}</span>
         </div>
@@ -582,13 +582,13 @@ export const SystemProxyPanel: React.FC<SystemProxyPanelProps> = ({ proxyUrl }) 
         )}
       </p>
       {ok && (
-        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--success)] bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">
+        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--success)]/30 bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">
           <CheckCircle2 size={14} className="mt-px shrink-0" />
           <span>{ok}</span>
         </div>
       )}
       {error && (
-        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+        <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
           <AlertCircle size={14} className="mt-px shrink-0" />
           <span>{error}</span>
         </div>

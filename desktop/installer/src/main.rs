@@ -649,13 +649,19 @@ fn main() {
         .build(&event_loop)
         .expect("build setup window");
 
-    if let Some(monitor) = event_loop.primary_monitor() {
+    // primary_monitor() can be unreliable on some multi-monitor setups; fall back
+    // to the first available monitor so the window never stays at the default
+    // top-left position. Centering uses physical units consistently.
+    let monitor = event_loop
+        .primary_monitor()
+        .or_else(|| event_loop.available_monitors().next());
+    if let Some(monitor) = monitor {
         let screen = monitor.size();
-        let win = window.inner_size();
+        let win = window.outer_size();
         let origin = monitor.position();
-        let x = origin.x + ((screen.width as i32 - win.width as i32) / 2).max(0);
-        let y = origin.y + ((screen.height as i32 - win.height as i32) / 2).max(0);
-        window.set_outer_position(PhysicalPosition::new(x, y));
+        let x = origin.x + (screen.width as i32 - win.width as i32) / 2;
+        let y = origin.y + (screen.height as i32 - win.height as i32) / 2;
+        window.set_outer_position(PhysicalPosition::new(x.max(origin.x), y.max(origin.y)));
     }
 
     let proxy_ipc = proxy.clone();

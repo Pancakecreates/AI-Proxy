@@ -381,4 +381,13 @@ export const en: Record<string, string> = {
   "*.example.com — добавить домен": "*.example.com — add a domain",
   "Через прокси": "Via proxy",
   "TLS не расшифровывается и сертификаты не устанавливаются: подменяется только маршрут и внешний IP — именно он проверяется региональной блокировкой. Заголовки и machine-id внутри зашифрованного туннеля нечитаемы в принципе, и для снятия блокировки это не нужно.": "TLS is not decrypted and no certificates are installed: only the route and external IP are substituted — and the IP is exactly what regional blocks check. Headers and machine IDs inside an encrypted tunnel are unreadable in principle, and they are not needed to lift the block.",
+  "Проксирование приложений": "App proxying",
+  "Переменные окружения перед запуском CLI": "Environment variables before launching the CLI",
+  "Флаг запуска ярлыка или системный прокси Windows": "Shortcut launch flag or Windows system proxy",
+  "Настройка http.proxy в settings.json или системный прокси": "http.proxy setting in settings.json or system proxy",
+  "Только API": "API only",
+  "Весь трафик": "All traffic",
+  "IDE нельзя направить только на API — используйте прокси трафика": "IDEs cannot be routed to the API only — use traffic proxying",
+  "Сначала включите прокси-маршрутизатор выше": "Enable the proxy router above first",
+  "Два уровня для любого харнесса: «Только API» — приложение обращается к моделям через шлюз AI-Proxy; «Весь трафик» — приложение целиком идёт через локальный прокси-маршрутизатор (порт {port}) либо через системный прокси Windows. Включите прокси-маршрутизатор выше, чтобы рецепты трафика работали.": "Two levels for any harness: \"API only\" — the app reaches models through the AI-Proxy gateway; \"All traffic\" — the entire app goes through the local proxy router (port {port}) or the Windows system proxy. Enable the proxy router above for traffic recipes to work.",
 };

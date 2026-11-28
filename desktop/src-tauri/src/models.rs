@@ -43,9 +43,68 @@ fn speed_suffix_re() -> &'static Regex {
 pub fn normalize_tier_display_name(name: &str) -> String {
     let trimmed = name.trim();
     if claude_tier_display_re().is_match(trimmed) && !trimmed.to_lowercase().starts_with("claude") {
-        format!("Claude {trimmed}")
+        let mut chars = trimmed.chars();
+        let capitalized = match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => trimmed.to_string(),
+        };
+        format!("Claude {capitalized}")
     } else {
         trimmed.to_string()
+    }
+}
+
+pub fn parse_thought_level_name(value: &str) -> Option<ThoughtLevel> {
+    match value.trim().to_lowercase().as_str() {
+        "none" => Some(ThoughtLevel::None),
+        "minimal" => Some(ThoughtLevel::Minimal),
+        "low" => Some(ThoughtLevel::Low),
+        "medium" => Some(ThoughtLevel::Medium),
+        "high" => Some(ThoughtLevel::High),
+        "xhigh" => Some(ThoughtLevel::Xhigh),
+        "max" => Some(ThoughtLevel::Max),
+        _ => None,
+    }
+}
+
+pub fn split_effort_suffix(id: &str) -> Option<(String, ThoughtLevel)> {
+    let caps = effort_suffix_re().captures(id)?;
+    let whole = caps.get(0)?;
+    let eff = parse_thought_level_name(caps.get(1)?.as_str())?;
+    let base = id[..id.len() - whole.as_str().len()].to_string();
+    if base.is_empty() {
+        return None;
+    }
+    Some((base, eff))
+}
+
+/// Devin exposes some effort levels as separate model ids (`<base>-<effort>`).
+/// Populate the base entry's supported_efforts from sibling variants so the UI
+/// can offer effort selection for the base model.
+pub fn apply_devin_variant_efforts(entries: &mut [BackendModelEntry]) {
+    use std::collections::HashMap;
+    let mut variants: HashMap<String, Vec<ThoughtLevel>> = HashMap::new();
+    for e in entries.iter() {
+        if let Some((base, eff)) = split_effort_suffix(&e.native_id) {
+            variants.entry(base).or_default().push(eff);
+        }
+    }
+    if variants.is_empty() {
+        return;
+    }
+    for e in entries.iter_mut() {
+        if split_effort_suffix(&e.native_id).is_some() {
+            continue;
+        }
+        if let Some(effs) = variants.get(&e.native_id) {
+            for eff in effs {
+                if !e.supported_efforts.contains(eff) {
+                    e.supported_efforts.push(*eff);
+                }
+            }
+            e.supported_efforts
+                .sort_by_key(|l| ThoughtLevel::SCALE.iter().position(|s| s == l).unwrap_or(usize::MAX));
+        }
     }
 }
 
@@ -733,10 +792,66 @@ mod tests {
     fn claude_tier_names_get_the_family_prefix_once() {
         assert_eq!(normalize_tier_display_name("Opus 4.6"), "Claude Opus 4.6");
         assert_eq!(normalize_tier_display_name("Sonnet 5.5"), "Claude Sonnet 5.5");
+        assert_eq!(normalize_tier_display_name("opus 4.6"), "Claude Opus 4.6");
+        assert_eq!(normalize_tier_display_name("sonnet 5.5"), "Claude Sonnet 5.5");
+        assert_eq!(normalize_tier_display_name("haiku 4.5"), "Claude Haiku 4.5");
         assert_eq!(normalize_tier_display_name("Haiku 4.6"), "Claude Haiku 4.6");
         assert_eq!(normalize_tier_display_name("Claude Opus 4.6"), "Claude Opus 4.6");
         assert_eq!(normalize_tier_display_name("GPT-5.4"), "GPT-5.4");
         assert_eq!(normalize_tier_display_name("  Opus 4.6  "), "Claude Opus 4.6");
+    }
+
+    #[test]
+    fn devin_variant_efforts_merge_into_base() {
+        fn entry(native: &str, efforts: Vec<ThoughtLevel>) -> BackendModelEntry {
+            BackendModelEntry {
+                id: native.to_string(),
+                name: native.to_string(),
+                display_name: native.to_string(),
+                gateway_id: native.to_string(),
+                supports_images: false,
+                description: String::new(),
+                backend_key: "devin".to_string(),
+                backend_kind: BackendKind::Devin,
+                backend_label: "Devin".to_string(),
+                native_id: native.to_string(),
+                qualified_id: native.to_string(),
+                brand: "claude".to_string(),
+                max_input_tokens: 0,
+                max_tokens: 0,
+                supported_efforts: efforts,
+                supported_speeds: vec![],
+                is_free: false,
+            }
+        }
+        let mut entries = vec![
+            entry("claude-sonnet-5-5", vec![ThoughtLevel::Medium]),
+            entry("claude-sonnet-5-5-low", vec![]),
+            entry("claude-sonnet-5-5-high", vec![]),
+            entry("swe-2-1-medium", vec![]),
+        ];
+        apply_devin_variant_efforts(&mut entries);
+        let base = entries.iter().find(|e| e.native_id == "claude-sonnet-5-5").unwrap();
+        assert_eq!(
+            base.supported_efforts,
+            vec![ThoughtLevel::Low, ThoughtLevel::Medium, ThoughtLevel::High]
+        );
+        // Variant entries themselves are left untouched.
+        let variant = entries.iter().find(|e| e.native_id == "swe-2-1-medium").unwrap();
+        assert!(variant.supported_efforts.is_empty());
+    }
+
+    #[test]
+    fn split_effort_suffix_parses() {
+        assert_eq!(
+            split_effort_suffix("claude-sonnet-5-5-high"),
+            Some(("claude-sonnet-5-5".to_string(), ThoughtLevel::High))
+        );
+        assert_eq!(split_effort_suffix("claude-sonnet-5-5"), None);
+        assert_eq!(
+            split_effort_suffix("deepseek-v4-1-flash-1017-xhigh"),
+            Some(("deepseek-v4-1-flash-1017".to_string(), ThoughtLevel::Xhigh))
+        );
     }
 }
 

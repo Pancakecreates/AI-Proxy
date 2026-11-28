@@ -47,10 +47,33 @@ const CopyRow: React.FC<{
   extra?: React.ReactNode;
 }> = ({ label, display, copyText, copyTitle, extra }) => {
   const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+  const copyAll = () => {
+    navigator.clipboard.writeText(copyText).catch(() => {});
+    setCopied(true);
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
   return (
   <div className="kv-row">
     <span className="w-10 shrink-0 text-[11px] font-medium text-[var(--fg-subtle)]">{label}</span>
-    <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--fg)] tabular-nums">{display}</span>
+    <button
+      type="button"
+      onClick={copyAll}
+      title={copied ? t("Скопировано") : copyTitle}
+      className={`min-w-0 flex-1 cursor-pointer select-none truncate rounded text-left text-[12px] tabular-nums transition-colors hover:text-[var(--accent)] ${
+        copied ? "text-[var(--success)]" : "text-[var(--fg)]"
+      }`}
+    >
+      {display}
+    </button>
     {extra}
     <CopyButton iconOnly text={copyText} title={copyTitle} copiedLabel={t("Скопировано")} />
   </div>
@@ -104,10 +127,17 @@ const GatewayColumn: React.FC<GatewayColumnProps> = ({
       </div>
 
       <div className="mt-auto flex items-center justify-between gap-3 border-t bg-[var(--bg-subtle)] px-4 py-2.5">
-        <div className="min-w-0 space-y-0.5 text-[11px] leading-relaxed text-[var(--fg-subtle)]">
+        <button
+          type="button"
+          onClick={() => {
+            navigator.clipboard.writeText(configCopy).catch(() => {});
+          }}
+          title={t("Скопировать конфиг")}
+          className="min-w-0 cursor-pointer select-none space-y-0.5 text-left text-[11px] leading-relaxed text-[var(--fg-subtle)] transition-colors hover:text-[var(--fg)]"
+        >
           <div className="truncate">{configLines[0]}</div>
           <div className="truncate">{configLines[1]}</div>
-        </div>
+        </button>
         <CopyButton
           text={configCopy}
           label={t("Конфиг")}

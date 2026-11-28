@@ -12,8 +12,8 @@
     --nav-active: #efeff1;
     --sidebar-bg: #fafafa;
 
-    --border: #e8e8ea;
-    --border-strong: #d4d4d8;
+    --border: #ebebed;
+    --border-strong: #d8d8dc;
 
     --fg: #18181b;
     --fg-muted: #52525b;
@@ -48,8 +48,8 @@
     --nav-active: rgb(255 255 255 / 0.07);
     --sidebar-bg: #050505;
 
-    --border: rgb(255 255 255 / 0.075);
-    --border-strong: rgb(255 255 255 / 0.15);
+    --border: rgb(255 255 255 / 0.06);
+    --border-strong: rgb(255 255 255 / 0.13);
 
     --fg: #f4f4f5;
     --fg-muted: #a3a3a3;
@@ -346,7 +346,7 @@ button,
   [role="tab"]:active,
   [role="menuitem"]:active,
   [role="option"]:active {
-    transform: scale(0.97);
+    transform: scale(0.955);
   }
 }
 

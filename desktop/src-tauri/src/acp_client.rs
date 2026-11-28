@@ -680,7 +680,7 @@ impl AcpBackend {
     pub async fn list_models(&self) -> Vec<BackendModelEntry> {
         let models = self.models.read().await;
         let thought_levels = self.default_thought_levels.read().await;
-        models
+        let entries: Vec<BackendModelEntry> = models
             .iter()
             .map(|m| {
                 let qualified_id = if self.cfg.kind == BackendKind::Opencode {
@@ -756,7 +756,12 @@ impl AcpBackend {
                     is_free,
                 }
             })
-            .collect()
+            .collect();
+        let mut entries: Vec<BackendModelEntry> = entries;
+        if self.cfg.kind == BackendKind::Devin {
+            crate::models::apply_devin_variant_efforts(&mut entries);
+        }
+        entries
     }
 
     pub async fn get_status(&self) -> BackendHealthStatus {
@@ -786,6 +791,36 @@ impl AcpBackend {
         }
 
         let settings = self.settings.read().await.clone();
+
+        // Devin exposes some effort levels as separate model variants (`<base>-<effort>`);
+        // map base+effort onto the variant id so the chosen effort actually applies.
+        let variant_native;
+        let native_model_id = if self.cfg.kind == BackendKind::Devin
+            && crate::models::split_effort_suffix(native_model_id).is_none()
+        {
+            let desired = req.requested_effort.or(settings.thought_level);
+            let mapped = match desired {
+                Some(level) => {
+                    let candidate = format!("{}-{}", native_model_id, level.as_str());
+                    if self.models.read().await.iter().any(|m| m.id == candidate) {
+                        Some(candidate)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            match mapped {
+                Some(c) => {
+                    variant_native = c;
+                    variant_native.as_str()
+                }
+                None => native_model_id,
+            }
+        } else {
+            native_model_id
+        };
+
         let cwd = req
             .cwd
             .clone()

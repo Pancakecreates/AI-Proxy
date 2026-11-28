@@ -206,7 +206,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
 
   const THOUGHT_ORDER: ThoughtLevel[] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-  const supportedEfforts = selectedModelMeta?.supportedEfforts ?? [];
+  const supportedEffortsRaw = selectedModelMeta?.supportedEfforts ?? [];
+  const supportedEfforts = supportedEffortsRaw.length >= 2 ? supportedEffortsRaw : [];
   const effortLevels = (supportedEfforts.length > 0
     ? THOUGHT_ORDER.filter((lvl) => supportedEfforts.includes(lvl))
     : THOUGHT_ORDER) as ThoughtLevel[];
