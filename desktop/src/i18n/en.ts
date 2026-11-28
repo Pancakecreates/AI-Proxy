@@ -140,6 +140,7 @@ export const en: Record<string, string> = {
   "Добавлен": "Added",
   "Установить": "Install",
   "Нет сборки": "No build",
+  "; хост провайдера доступен": "; provider host reachable",
   "{name} добавлен из реестра": "{name} added from the registry",
   "{name} установлен и добавлен": "{name} installed and added",
   "Новый чат": "New chat",

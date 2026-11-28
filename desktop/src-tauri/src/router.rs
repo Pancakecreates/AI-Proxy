@@ -1014,6 +1014,16 @@ impl BackendRouter {
                     .as_ref()
                     .map(|c| c.is_cancelled())
                     .unwrap_or(false);
+                // Geo-blocked providers fail with an opaque precondition error;
+                // tell the user exactly which knob fixes it instead of letting
+                // the raw message bubble up unexplained.
+                let message = if crate::net::is_geo_block_error(&message) {
+                    format!(
+                        "{message} — похоже, провайдер недоступен из вашего региона. Настройте прокси для «{blabel}» в Настройки → Сеть и прокси."
+                    )
+                } else {
+                    message
+                };
                 Err(RunTurnError {
                     message,
                     backend_key: Some(bkey),

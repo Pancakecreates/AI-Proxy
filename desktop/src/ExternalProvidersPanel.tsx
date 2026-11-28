@@ -357,6 +357,8 @@ interface ProxySettingsPanelProps {
 interface ProxyTestResult {
   latencyMs: number;
   externalIp: string | null;
+  providerStatus?: number | null;
+  geoBlocked?: boolean | null;
 }
 
 export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, onChange }) => {
@@ -433,7 +435,7 @@ type InlineTestState = "idle" | "testing" | "ok" | "fail";
 
 // Compact per-row proxy check used next to provider override inputs.
 // Result is short-lived: editing the URL resets back to idle.
-export const ProxyTestButton: React.FC<{ proxyUrl: string }> = ({ proxyUrl }) => {
+export const ProxyTestButton: React.FC<{ proxyUrl: string; provider?: string }> = ({ proxyUrl, provider }) => {
   const { t } = useI18n();
   const [state, setState] = useState<InlineTestState>("idle");
   const [detail, setDetail] = useState<string | null>(null);
@@ -453,13 +455,12 @@ export const ProxyTestButton: React.FC<{ proxyUrl: string }> = ({ proxyUrl }) =>
     setState("testing");
     setDetail(null);
     try {
-      const r = await invoke<ProxyTestResult>("test_proxy_connection", { proxyUrl: url });
+      const r = await invoke<ProxyTestResult>("test_proxy_connection", { proxyUrl: url, provider: provider ?? null });
       setState("ok");
-      setDetail(
-        r.externalIp
-          ? t("Прокси работает: ответ за {latency} мс, внешний IP {ip}", { latency: r.latencyMs, ip: r.externalIp })
-          : t("Прокси работает: ответ за {latency} мс", { latency: r.latencyMs }),
-      );
+      const base = r.externalIp
+        ? t("Прокси работает: ответ за {latency} мс, внешний IP {ip}", { latency: r.latencyMs, ip: r.externalIp })
+        : t("Прокси работает: ответ за {latency} мс", { latency: r.latencyMs });
+      setDetail(r.providerStatus ? base + t("; хост провайдера доступен") : base);
     } catch (e) {
       setState("fail");
       setDetail(String(e));

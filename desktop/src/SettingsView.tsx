@@ -592,7 +592,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             placeholder="http://host:8080"
                             className="flex-1"
                           />
-                          <ProxyTestButton proxyUrl={current?.proxyUrl ?? ""} />
+                          <ProxyTestButton proxyUrl={current?.proxyUrl ?? ""} provider={key} />
                         </>
                       )}
                     </div>

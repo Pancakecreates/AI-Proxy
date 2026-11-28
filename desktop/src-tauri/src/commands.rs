@@ -1352,10 +1352,14 @@ pub async fn test_external_provider(
 pub struct ProxyTestResult {
     pub latency_ms: u64,
     pub external_ip: Option<String>,
+    #[serde(default)]
+    pub provider_status: Option<u16>,
+    #[serde(default)]
+    pub geo_blocked: Option<bool>,
 }
 
 #[tauri::command]
-pub async fn test_proxy_connection(proxy_url: String) -> Result<ProxyTestResult, String> {
+pub async fn test_proxy_connection(proxy_url: String, provider: Option<String>) -> Result<ProxyTestResult, String> {
     let client = crate::net::build_client(
         Some(&proxy_url),
         Some(std::time::Duration::from_secs(15)),
@@ -1371,9 +1375,44 @@ pub async fn test_proxy_connection(proxy_url: String) -> Result<ProxyTestResult,
     }
     let body = resp.text().await.unwrap_or_default();
     let ip = body.trim().chars().take(64).collect::<String>();
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    // When a provider is given, also probe its API host through the proxy:
+    // a working proxy is useless for the user if the provider still answers
+    // with a location block.
+    let mut provider_status = None;
+    let mut geo_blocked = None;
+    if let Some(key) = provider.as_deref() {
+        if let Some(url) = crate::net::provider_probe_url(key) {
+            match client.get(url).send().await {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    let blocked = crate::net::is_geo_block_error(&body);
+                    geo_blocked = Some(blocked);
+                    // Any response at all proves reachability; 5xx means the
+                    // host itself struggled, which is still not a proxy failure.
+                    provider_status = Some(status);
+                    if blocked {
+                        return Err(format!(
+                            "Прокси работает, но провайдер всё равно отвечает региональной блокировкой — выберите прокси другой страны"
+                        ));
+                    }
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Прокси работает, но хост провайдера через него недоступен: {e}"
+                    ));
+                }
+            }
+        }
+    }
+
     Ok(ProxyTestResult {
-        latency_ms: started.elapsed().as_millis() as u64,
+        latency_ms,
         external_ip: if ip.is_empty() { None } else { Some(ip) },
+        provider_status,
+        geo_blocked,
     })
 }
 

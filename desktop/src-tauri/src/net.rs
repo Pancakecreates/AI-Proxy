@@ -83,6 +83,37 @@ pub fn resolve_provider_proxy<'a>(
     }
 }
 
+/// Detects provider geo-block signatures in upstream error text. These are
+/// the exact phrases Google and OpenAI return when the account region or the
+/// request IP is not served (the common case for RU users without a proxy).
+pub fn is_geo_block_error(message: &str) -> bool {
+    let m = message.to_lowercase();
+    (m.contains("user location is not supported") && m.contains("api use"))
+        || m.contains("unsupported_country_region_territory")
+        || (m.contains("failed_precondition") && m.contains("location"))
+        || m.contains("unsupported country, region, or territory")
+        || m.contains("country, region, or territory not supported")
+        || m.contains("service is not available in your region")
+}
+
+/// Provider hosts worth probing when validating a proxy for a specific
+/// provider. Reachability is what matters: any non-5xx response proves the
+/// host is reachable through the proxy, and a geo-block body is detected
+/// explicitly even when the status is 200/4xx.
+pub fn provider_probe_url(provider_key: &str) -> Option<&'static str> {
+    let key = provider_key.split(':').next().unwrap_or(provider_key);
+    match key {
+        "antigravity" | "gemini" => Some("https://cloudcode-pa.googleapis.com/"),
+        "codex" | "openai" => Some("https://api.openai.com/v1/models"),
+        "claude" | "anthropic" => Some("https://api.anthropic.com/v1/models"),
+        "grok" | "xai" => Some("https://api.x.ai/v1/models"),
+        "copilot" | "github" => Some("https://api.github.com/"),
+        "kimi" => Some("https://api.kimi.com/"),
+        "mistral" => Some("https://api.mistral.ai/"),
+        _ => None,
+    }
+}
+
 /// Проставляет HTTP(S)_PROXY дочернему процессу, если задан глобальный прокси
 /// и пользователь не переопределил эти переменные явно в конфиге бэкенда.
 /// Локальные адреса всегда идут напрямую через NO_PROXY.
@@ -111,6 +142,25 @@ pub fn apply_proxy_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geo_block_signatures_detected() {
+        assert!(is_geo_block_error("FAILED_PRECONDITION (code 400): User location is not supported for the API use."));
+        assert!(is_geo_block_error(r##"{"error":{"code":"unsupported_country_region_territory"}}"##));
+        assert!(is_geo_block_error("You are accessing the API from an unsupported country, region, or territory"));
+        assert!(!is_geo_block_error("rate limit exceeded"));
+        assert!(!is_geo_block_error("individual quota reached"));
+        assert!(!is_geo_block_error(""));
+    }
+
+    #[test]
+    fn provider_probe_urls_cover_geo_blocked_providers() {
+        assert_eq!(provider_probe_url("antigravity"), Some("https://cloudcode-pa.googleapis.com/"));
+        assert_eq!(provider_probe_url("codex"), Some("https://api.openai.com/v1/models"));
+        // account-suffixed keys fall back to the provider part
+        assert_eq!(provider_probe_url("antigravity:abc123"), Some("https://cloudcode-pa.googleapis.com/"));
+        assert!(provider_probe_url("devin").is_none());
+    }
 
     #[test]
     fn normalizes_base_urls() {
