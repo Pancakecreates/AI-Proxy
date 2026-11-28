@@ -63,7 +63,13 @@ const ACP_PRESETS = [
     id: "claude-agent",
     name: "Claude Agent (ACP)",
     command: "npx",
-    args: "-y @zed-industries/claude-code-acp",
+    args: "-y @zed-industries/claude-agent-acp",
+  },
+  {
+    id: "codex-acp",
+    name: "Codex (ACP adapter)",
+    command: "npx",
+    args: "-y @zed-industries/codex-acp",
   },
   {
     id: "gemini-cli",
@@ -374,7 +380,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                         </Button>
                         <Button
                           variant="secondary"
-                          size="icon"
+                          size="icon-xs"
                           onClick={() => handleRemoveOrLogout("antigravity", acc.id, acc.managed)}
                           disabled={busyKey !== null}
                           title={t("Удалить аккаунт")}
@@ -606,7 +612,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     {exe && p.loginable && (
                       <Button
                         variant="secondary"
-                        size="icon"
+                        size="icon-xs"
                         onClick={() => handleAddAccount(p.key)}
                         disabled={busyKey !== null}
                         title={t("Добавить аккаунт")}
@@ -620,7 +626,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     {exe && ["devin", "grok", "codex"].includes(p.key) && accountsForProvider(p.key).length === 0 && (
                       <Button
                         variant="secondary"
-                        size="icon"
+                        size="icon-xs"
                         onClick={() => handleRemoveOrLogout(p.key)}
                         disabled={busyKey !== null}
                         title={t("Выйти из аккаунта")}
@@ -668,7 +674,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                         </Button>
                         <Button
                           variant="secondary"
-                          size="icon"
+                          size="icon-xs"
                           onClick={() => handleRemoveOrLogout(p.key, acc.id, acc.managed)}
                           disabled={busyKey !== null}
                           title={t("Удалить аккаунт")}
@@ -710,7 +716,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   </div>
                   <Button
                     variant="secondary"
-                    size="icon"
+                    size="icon-xs"
                     onClick={() => handleDeleteCustomAcp(c.id)}
                     aria-label={t("Удалить агента")}
                     className="text-[var(--danger)]"

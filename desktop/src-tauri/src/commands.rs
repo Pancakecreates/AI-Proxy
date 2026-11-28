@@ -370,20 +370,63 @@ fn account_login_envs(acc: Option<&crate::types::ProviderAccountConfig>, provide
         .collect()
 }
 
-fn account_profile_signed_in(provider: &str, acc: &crate::types::ProviderAccountConfig) -> bool {
-    let dir = Path::new(&acc.profile_dir);
+/// Checks known auth artifacts inside a provider profile dir. File names come
+/// from what each CLI really writes (`~/.codex/auth.json`, `~/.grok/auth.json`,
+/// `~/.copilot/config.json`, `~/.vibe/config.toml`, `~/.kimi-code/credentials/`).
+/// A generic "directory not empty" test is useless here because
+/// `prepare_profile_dirs` pre-creates subdirectories in every profile, so it
+/// would always report signed-in.
+fn file_nonempty(path: &Path) -> bool {
+    std::fs::metadata(path).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
+}
+
+fn dir_has_files(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|mut it| {
+            it.any(|e| e.map(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false)).unwrap_or(false))
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn provider_signed_in_at(provider: &str, dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
     match provider {
-        "antigravity" => {
-            let app_data = acc.app_data_dir.clone().unwrap_or_else(|| "antigravity-acp".into());
-            dir.join(app_data).join("antigravity-oauth-token").is_file()
+        "codex" | "grok" => file_nonempty(&dir.join("auth.json")),
+        "copilot" => file_nonempty(&dir.join("config.json")),
+        "mistral" => file_nonempty(&dir.join("config.toml")) || file_nonempty(&dir.join(".env")),
+        "kimi" => dir_has_files(&dir.join("credentials")) || file_nonempty(&dir.join("server.token")),
+        "opencode" => {
+            file_nonempty(&dir.join("xdg-data").join("opencode").join("auth.json"))
+                || file_nonempty(&dir.join("xdg-data").join("opencode").join("account.json"))
+                || file_nonempty(&dir.join("auth.json"))
         }
-        "codex" => dir.join("auth.json").is_file(),
-        "opencode" => dir.join("opencode.db").is_file(),
-        _ => std::fs::read_dir(dir).map(|mut it| it.next().is_some()).unwrap_or(false),
+        _ => {
+            // Fallback: any regular file at the top level. `prepare_profile_dirs`
+            // only creates directories, so a file can only appear from real CLI activity.
+            std::fs::read_dir(dir)
+                .map(|mut it| {
+                    it.any(|e| {
+                        e.map(|e| {
+                            e.file_type().map(|t| t.is_file()).unwrap_or(false)
+                                && !e.file_name().to_string_lossy().starts_with('.')
+                        })
+                        .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false)
+        }
     }
+}
+
+fn account_profile_signed_in(provider: &str, acc: &crate::types::ProviderAccountConfig) -> bool {
+    if provider == "antigravity" {
+        let dir = Path::new(&acc.profile_dir);
+        let app_data = acc.app_data_dir.clone().unwrap_or_else(|| "antigravity-acp".into());
+        return dir.join(app_data).join("antigravity-oauth-token").is_file();
+    }
+    provider_signed_in_at(provider, Path::new(&acc.profile_dir))
 }
 
 #[tauri::command]
@@ -733,6 +776,44 @@ pub async fn add_provider_account(
     Ok(acc)
 }
 
+
+/// Builds the sign-in verification closure for interactive terminal logins.
+/// Account logins must check the account profile dir — the CLI writes auth
+/// files where its `*_HOME` env points, not into the default home, so checking
+/// the default location here used to wait the full 3 minutes and then report
+/// failure even when the login had actually succeeded.
+fn login_verify<'a>(
+    s: &'a AppSettings,
+    provider: &'a str,
+    acc: Option<crate::types::ProviderAccountConfig>,
+) -> impl Fn() -> bool + 'a {
+    move || {
+        if let Some(a) = &acc {
+            return account_profile_signed_in(provider, a);
+        }
+        match provider {
+            "codex" | "grok" | "copilot" => check_simple_auth_status(s)
+                .get(provider)
+                .copied()
+                .unwrap_or(false),
+            "opencode" => {
+                let home = dirs::home_dir().unwrap_or_default();
+                let data = home.join(".local").join("share").join("opencode");
+                file_nonempty(&data.join("auth.json")) || file_nonempty(&data.join("account.json"))
+            }
+            "kimi" => {
+                let home = dirs::home_dir().unwrap_or_default();
+                provider_signed_in_at("kimi", &home.join(".kimi-code"))
+            }
+            "hermes" => {
+                let home = dirs::home_dir().unwrap_or_default();
+                provider_signed_in_at("hermes", &home.join(".hermes"))
+            }
+            _ => false,
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn login_provider_account(
     app: AppHandle,
@@ -786,9 +867,7 @@ pub async fn login_provider_account(
         }
         "codex" => {
             let exe = resolve_provider_exe(&s, "codex").ok_or("Codex CLI не установлен")?;
-            run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), || {
-                check_simple_auth_status(&s).get("codex").copied().unwrap_or(false)
-            }).await?
+            run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "codex", acc.clone())).await?
         }
         "grok" => {
             let exe = resolve_provider_exe(&s, "grok").ok_or("Grok CLI не установлен")?;
@@ -796,27 +875,25 @@ pub async fn login_provider_account(
                 &exe,
                 &["--no-auto-update".into(), "login".into()],
                 &with_extra(&[("GROK_OAUTH2_REFERRER", "openbot")], &extra_refs),
-                || check_simple_auth_status(&s).get("grok").copied().unwrap_or(false),
+                login_verify(&s, "grok", acc.clone()),
             )
             .await?
         }
         "copilot" => {
             let exe = resolve_provider_exe(&s, "copilot").ok_or("Copilot CLI не установлен")?;
-            run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), || {
-                check_simple_auth_status(&s).get("copilot").copied().unwrap_or(false)
-            }).await?
+            run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "copilot", acc.clone())).await?
         }
         "opencode" => {
             let exe = resolve_provider_exe(&s, "opencode").ok_or("OpenCode CLI не установлен")?;
-            run_cli_login_command(&exe, &["auth".into(), "login".into()], &with_extra(&[], &extra_refs)).await?
+            run_cli_login_interactive(&exe, &["auth".into(), "login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "opencode", acc.clone())).await?
         }
         "kimi" => {
             let exe = resolve_provider_exe(&s, "kimi").ok_or("Kimi CLI не установлен")?;
-            run_cli_login_command(&exe, &["login".into()], &with_extra(&[], &extra_refs)).await?
+            run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "kimi", acc.clone())).await?
         }
         "hermes" => {
             let exe = resolve_provider_exe(&s, "hermes").ok_or("Hermes CLI не установлен")?;
-            run_cli_login_command(&exe, &["auth".into(), "add".into(), "nous".into(), "--type".into(), "oauth".into()], &with_extra(&[], &extra_refs)).await?
+            run_cli_login_interactive(&exe, &["auth".into(), "add".into(), "nous".into(), "--type".into(), "oauth".into()], &with_extra(&[], &extra_refs), login_verify(&s, "hermes", acc.clone())).await?
         }
         other => return Err(format!("Вход для \"{other}\" не поддерживается")),
     };

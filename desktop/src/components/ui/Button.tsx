@@ -7,7 +7,7 @@ export function cn(...inputs: Array<string | false | null | undefined>) {
 }
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-export type ButtonSize = "xs" | "sm" | "md" | "icon";
+export type ButtonSize = "xs" | "sm" | "md" | "icon" | "icon-xs";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -30,6 +30,7 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
   sm: "h-7.5 px-2.5 text-[12px] gap-1.5 rounded-[6px]",
   md: "h-9 px-3 text-[12.5px] gap-2 rounded-[7px]",
   icon: "size-7.5 p-0 justify-center rounded-[6px]",
+  "icon-xs": "size-6.5 p-0 justify-center rounded-[5px]",
 };
 
 export const Button: React.FC<ButtonProps> = ({

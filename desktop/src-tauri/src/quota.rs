@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 const CODE_ASSIST_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal";
@@ -407,6 +407,40 @@ pub async fn fetch_codex_quota(settings: &AppSettings) -> AccountQuotaReport {
     report
 }
 
+/// Drains a child stderr pipe into a bounded tail buffer. If stderr is piped
+/// but never read, a chatty CLI fills the OS pipe buffer and blocks on write,
+/// which deadlocks the whole login handshake.
+fn drain_stderr(mut stderr: tokio::process::ChildStderr) -> tokio::task::JoinHandle<Vec<u8>> {
+    tokio::spawn(async move {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > 8192 {
+                        let cut = buf.len() - 8192;
+                        buf.drain(..cut);
+                    }
+                }
+            }
+        }
+        buf
+    })
+}
+
+fn stderr_tail(buf: &[u8]) -> String {
+    let text = String::from_utf8_lossy(buf);
+    let tail: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let start = tail.len().saturating_sub(4);
+    tail[start..].join(" | ")
+}
+
 pub async fn run_acp_authenticate(
     exe: &str,
     args: &[String],
@@ -417,6 +451,7 @@ pub async fn run_acp_authenticate(
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().ok_or("No stdin")?;
     let stdout = child.stdout.take().ok_or("No stdout")?;
+    let stderr_task = child.stderr.take().map(drain_stderr);
     let mut reader = BufReader::new(stdout).lines();
 
     let init_line = format!(
@@ -436,10 +471,25 @@ pub async fn run_acp_authenticate(
 
     let mut auth_sent = false;
     let res = tokio::time::timeout(std::time::Duration::from_secs(180), async {
-        while let Ok(Some(line)) = reader.next_line().await {
+        // Fast-fail when the CLI never answers `initialize`: wrong binary,
+        // wrong args, or a CLI that prints usage instead of speaking ACP.
+        let init_deadline = tokio::time::sleep(std::time::Duration::from_secs(20));
+        tokio::pin!(init_deadline);
+        let mut init_answered = false;
+        loop {
+            let line = tokio::select! {
+                line = reader.next_line() => line,
+                _ = &mut init_deadline, if !init_answered => {
+                    return Err("CLI не ответил на initialize за 20с — проверьте установку".to_string());
+                }
+            };
+            let Ok(Some(line)) = line else {
+                return Err("Процесс авторизации завершился до подтверждения".to_string());
+            };
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 let id = v.get("id").and_then(|x| x.as_u64());
                 if id == Some(1) && !auth_sent {
+                    init_answered = true;
                     auth_sent = true;
                     let auth_line = format!(
                         "{}\n",
@@ -460,14 +510,27 @@ pub async fn run_acp_authenticate(
                 }
             }
         }
-        Err("Процесс авторизации завершился до подтверждения".to_string())
     })
     .await;
 
     let _ = child.kill().await;
+    let stderr_buf = if let Some(task) = stderr_task {
+        task.await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let with_tail = |msg: String| {
+        let tail = stderr_tail(&stderr_buf);
+        if tail.is_empty() {
+            msg
+        } else {
+            format!("{msg}. stderr: {tail}")
+        }
+    };
     match res {
+        Ok(Err(msg)) => Err(with_tail(msg)),
         Ok(inner) => inner,
-        Err(_) => Err("Время ожидания входа истекло (180с)".to_string()),
+        Err(_) => Err(with_tail("Время ожидания входа истекло (180с)".to_string())),
     }
 }
 

@@ -290,11 +290,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {updateInfo?.releaseUrl && (
                 <Button
                   variant="secondary"
-                  size="icon"
+                  size="icon-xs"
                   onClick={() => openUrl(updateInfo.releaseUrl).catch(() => {})}
                   title={t("Открыть на GitHub")}
                   aria-label={t("Открыть на GitHub")}
-                  className="size-7"
                 >
                   <ExternalLink className="size-3" />
                 </Button>
@@ -415,7 +414,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) => setDraft({ ...draft, cwd: e.target.value })}
                     className="flex-1"
                   />
-                  <Button variant="secondary" size="icon" onClick={pickCwd} aria-label={t("Выбрать директорию")}>
+                  <Button variant="secondary" size="icon-xs" onClick={pickCwd} aria-label={t("Выбрать директорию")}>
                     <FolderOpen className="size-3.5" />
                   </Button>
                 </div>
@@ -606,7 +605,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {dirty && (
-        <div className="animate-savebar sticky bottom-3 z-20 mx-auto flex w-fit max-w-[calc(100%-2rem)] items-center gap-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-2 shadow-[var(--shadow-popover)]">
+        <div className="animate-savebar sticky bottom-3 z-20 mx-auto flex w-fit max-w-[calc(100%-2rem)] items-center gap-2.5 rounded-[10px] bg-[var(--bg-elevated)] px-3.5 py-2 shadow-[var(--shadow-popover)]">
           <span className="text-[12px] text-[var(--fg-muted)]">{t("Есть несохранённые изменения")}</span>
           <Button variant="ghost" size="xs" onClick={() => setDraft(settings)} disabled={saving}>
             {t("Сбросить")}

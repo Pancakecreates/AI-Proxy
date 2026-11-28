@@ -120,12 +120,6 @@ pub fn prepare_profile_dirs(provider: &str, account: &ProviderAccountConfig) -> 
     Ok(())
 }
 
-pub fn env_as_slices(env: &HashMap<String, Option<String>>) -> Vec<(&str, &str)> {
-    env.iter()
-        .filter_map(|(k, v)| v.as_deref().map(|value| (k.as_str(), value)))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
