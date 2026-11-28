@@ -275,7 +275,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="min-w-0">
               <PanelTitle>{t("Обновления приложения")}</PanelTitle>
               <PanelDescription>
-                {t("Установщик скачивается в фоне. Кнопка перезапуска появится рядом со «Стоп», когда всё будет готово. Токен, аккаунты и настройки сохраняются.")}
+                {t("Обновление скачивается в фоне. После перезапуска новая версия откроется автоматически. Токен, аккаунты и настройки сохраняются.")}
               </PanelDescription>
             </div>
             <div className="flex items-center gap-1.5">

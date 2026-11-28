@@ -6,38 +6,105 @@
   <title>Установка AI Proxy</title>
   <style>
     :root {
-      --bg: oklch(0.145 0.005 260);
-      --bg-elevated: oklch(0.178 0.005 260);
-      --bg-subtle: oklch(0.218 0.006 260);
-      --border: oklch(0.275 0.006 260);
-      --border-strong: oklch(0.345 0.008 260);
-      --fg: oklch(0.955 0.003 260);
-      --fg-muted: oklch(0.715 0.008 260);
-      --fg-subtle: oklch(0.55 0.008 260);
-      --accent: oklch(0.665 0.155 42);
-      --accent-fg: oklch(0.99 0.002 42);
-      --accent-soft: oklch(0.665 0.155 42 / 0.14);
-      --success: oklch(0.71 0.165 152);
-      --success-soft: oklch(0.71 0.165 152 / 0.14);
-      --danger: oklch(0.67 0.195 25);
-      --danger-soft: oklch(0.67 0.195 25 / 0.14);
+      --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      --bg: #fafafa;
+      --sidebar-bg: #fafafa;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #f4f4f5;
+      --bg-hover: #e9e9eb;
+      --border: #e8e8ea;
+      --border-strong: #d4d4d8;
+      --fg: #18181b;
+      --fg-muted: #52525b;
+      --fg-subtle: #71717a;
+      --accent: oklch(0.568 0.152 41);
+      --accent-fg: oklch(0.99 0.002 40);
+      --accent-soft: oklch(0.568 0.152 41 / 0.1);
+      --ring: oklch(0.568 0.152 41 / 0.32);
+      --success: oklch(0.53 0.14 150);
+      --success-soft: oklch(0.53 0.14 150 / 0.1);
+      --danger: oklch(0.56 0.19 25);
+      --danger-soft: oklch(0.56 0.19 25 / 0.09);
+      color-scheme: light;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #000000;
+        --sidebar-bg: #050505;
+        --bg-elevated: #101010;
+        --bg-subtle: rgb(255 255 255 / 0.045);
+        --bg-hover: rgb(255 255 255 / 0.08);
+        --border: rgb(255 255 255 / 0.075);
+        --border-strong: rgb(255 255 255 / 0.15);
+        --fg: #f4f4f5;
+        --fg-muted: #a3a3a3;
+        --fg-subtle: #737373;
+        --accent: oklch(0.66 0.14 43);
+        --accent-fg: oklch(0.17 0.02 42);
+        --accent-soft: oklch(0.66 0.14 43 / 0.14);
+        --ring: oklch(0.66 0.14 43 / 0.4);
+        --success: oklch(0.72 0.15 152);
+        --success-soft: oklch(0.72 0.15 152 / 0.13);
+        --danger: oklch(0.68 0.19 25);
+        --danger-soft: oklch(0.68 0.19 25 / 0.13);
+        color-scheme: dark;
+      }
     }
 
     * {
       box-sizing: border-box;
-      user-select: none;
     }
 
-    html, body {
-      margin: 0;
-      padding: 0;
+    html,
+    body {
       width: 100%;
       height: 100%;
+      margin: 0;
+      padding: 0;
       overflow: hidden;
       background: var(--bg);
       color: var(--fg);
-      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      caret-color: var(--accent);
       -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    ::selection {
+      background: var(--accent-soft);
+      color: var(--fg);
+    }
+
+    :where(button, [role="switch"]):focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--bg), 0 0 0 3px var(--ring);
+    }
+
+    button {
+      transition-property: color, background-color, border-color, opacity, filter, box-shadow, transform;
+      transition-duration: 120ms;
+      transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+      transform-origin: center;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      button:not(:disabled):active {
+        transform: scale(0.97);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
     }
 
     .shell {
@@ -45,71 +112,60 @@
       height: 100%;
       display: flex;
       flex-direction: column;
-      background: var(--bg);
       overflow: hidden;
+      background: var(--bg);
+      user-select: none;
     }
 
     .titlebar {
-      height: 40px;
+      height: 44px;
+      flex: 0 0 auto;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 6px 0 14px;
+      padding-left: 14px;
       border-bottom: 1px solid var(--border);
-      background: var(--bg-elevated);
-      cursor: default;
+      background: var(--sidebar-bg);
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 9px;
-      font-size: 12.5px;
-      font-weight: 600;
-      letter-spacing: -0.015em;
+      gap: 8px;
+      min-width: 0;
       pointer-events: none;
     }
 
-    .brand-mark {
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
-      background: var(--bg-subtle);
-      border: 1px solid var(--border-strong);
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .brand-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--fg);
     }
 
-    .ver-pill {
-      font-family: inherit;
-      font-size: 10.5px;
-      font-weight: 500;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid oklch(0.665 0.155 42 / 0.3);
+    .version {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-subtle);
     }
 
     .win-controls {
       display: flex;
-      align-items: center;
-      gap: 2px;
+      align-items: stretch;
+      align-self: stretch;
+      border-left: 1px solid var(--border);
     }
 
     .win-btn {
-      width: 30px;
-      height: 28px;
-      border: none;
-      border-radius: 7px;
+      width: 46px;
+      border: 0;
+      border-radius: 0;
       background: transparent;
       color: var(--fg-muted);
-      display: flex;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: background-color 0.12s, color 0.12s;
     }
 
     .win-btn:hover {
@@ -118,182 +174,162 @@
     }
 
     .win-btn.close:hover {
-      background: #e81123;
-      color: #fff;
+      background: #c42b1c;
+      color: #ffffff;
     }
 
     .body {
       flex: 1;
-      padding: 22px 24px 20px;
+      min-height: 0;
+      padding: 20px 22px 18px;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
-      gap: 16px;
+    }
+
+    .screen {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
     }
 
     .hero h1 {
       margin: 0;
-      font-size: 20px;
+      font-size: 17px;
       font-weight: 600;
-      letter-spacing: -0.025em;
-      line-height: 1.25;
+      line-height: 1.3;
+      letter-spacing: -0.011em;
+      color: var(--fg);
     }
 
     .hero p {
-      margin: 6px 0 0;
-      font-size: 12.5px;
-      line-height: 1.5;
+      margin: 3px 0 0;
+      max-width: 58ch;
+      font-size: 12px;
+      line-height: 1.45;
       color: var(--fg-muted);
+      text-wrap: pretty;
     }
 
-    .info-card {
+    .panel {
+      overflow: hidden;
       border: 1px solid var(--border);
+      border-radius: 8px;
       background: var(--bg-elevated);
-      border-radius: 10px;
-      padding: 12px 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
     }
 
     .info-row {
+      min-height: 32px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 14px;
+      padding: 0 10px;
       font-size: 12px;
     }
 
+    .info-row + .info-row {
+      border-top: 1px solid var(--border);
+    }
+
     .info-label {
+      flex: 0 0 auto;
       color: var(--fg-muted);
     }
 
     .info-val {
-      font-family: inherit;
-      font-size: 11px;
-      color: var(--fg);
+      min-width: 0;
       overflow: hidden;
+      color: var(--fg);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 290px;
     }
 
     .upgrade-note {
-      font-size: 11.5px;
-      color: var(--success);
-      background: var(--success-soft);
-      border: 1px solid oklch(0.71 0.165 152 / 0.25);
-      border-radius: 8px;
-      padding: 8px 11px;
+      margin-top: -4px;
+      padding: 0 2px;
+      font-size: 11px;
       line-height: 1.4;
+      color: var(--fg-subtle);
     }
 
-    .checks {
+    .options {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 2px;
     }
 
-    .check-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 6px 8px;
-      border-radius: 8px;
-      cursor: pointer;
-      transition: background-color 0.12s;
-      font-size: 12.5px;
-      color: var(--fg);
-    }
-
-    .check-row:hover {
-      background: var(--bg-elevated);
-    }
-
-    .check-box {
-      width: 16px;
-      height: 16px;
-      border-radius: 5px;
-      border: 1px solid var(--border-strong);
-      background: var(--bg-elevated);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      transition: all 0.12s;
-    }
-
-    .check-row[data-checked="true"] .check-box {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: var(--accent-fg);
-    }
-
-    .progress-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      margin: auto 0;
-    }
-
-    .progress-head {
+    .switch-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 12.5px;
-    }
-
-    .progress-msg {
-      color: var(--fg);
-      font-weight: 500;
-    }
-
-    .progress-pct {
-      color: var(--fg-muted);
-      font-variant-numeric: tabular-nums;
-      font-family: inherit;
-      font-size: 11.5px;
-    }
-
-    .track {
-      height: 8px;
-      width: 100%;
-      border-radius: 999px;
-      background: var(--bg-subtle);
-      overflow: hidden;
-      border: 1px solid var(--border);
-    }
-
-    .fill {
-      height: 100%;
-      width: 0%;
-      background: var(--accent);
-      border-radius: 999px;
-      transition: width 0.25s ease;
-    }
-
-    .error-box {
-      border: 1px solid oklch(0.67 0.195 25 / 0.35);
-      background: var(--danger-soft);
-      color: var(--danger);
-      border-radius: 9px;
-      padding: 10px 12px;
+      gap: 14px;
+      min-height: 30px;
+      padding: 3px 8px;
+      border-radius: 6px;
       font-size: 12px;
-      line-height: 1.45;
-      word-break: break-word;
+      font-weight: 500;
+      color: var(--fg);
+      cursor: pointer;
+      transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    .switch-row:hover {
+      background: var(--bg-subtle);
+    }
+
+    .switch {
+      position: relative;
+      width: 30px;
+      height: 18px;
+      flex: 0 0 auto;
+      padding: 0;
+      border: 0;
+      border-radius: 999px;
+      background: var(--border-strong);
+      cursor: pointer;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+      transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    .switch[aria-checked="true"] {
+      background: var(--accent);
+    }
+
+    .switch[aria-checked="true"]::after {
+      transform: translateX(12px);
     }
 
     .footer {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding-top: 4px;
+      gap: 12px;
+      margin-top: auto;
+      padding-top: 8px;
     }
 
     .footer-hint {
+      min-width: 0;
+      overflow: hidden;
       font-size: 11px;
       color: var(--fg-subtle);
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .btn-row {
@@ -304,35 +340,33 @@
     }
 
     .btn {
-      height: 34px;
-      padding: 0 16px;
-      border-radius: 8px;
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
+      height: 36px;
+      padding: 0 13px;
+      border: 1px solid transparent;
+      border-radius: 7px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 7px;
-      border: 1px solid transparent;
-      transition: filter 0.12s, background-color 0.12s, opacity 0.12s;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
     }
 
     .btn:disabled {
-      opacity: 0.5;
+      opacity: 0.4;
       cursor: default;
     }
 
     .btn-secondary {
-      background: var(--bg-elevated);
-      border-color: var(--border);
+      background: var(--bg-subtle);
       color: var(--fg);
     }
 
     .btn-secondary:hover:not(:disabled) {
-      background: var(--bg-subtle);
-      border-color: var(--border-strong);
+      background: var(--bg-hover);
     }
 
     .btn-primary {
@@ -341,7 +375,67 @@
     }
 
     .btn-primary:hover:not(:disabled) {
-      filter: brightness(1.08);
+      filter: brightness(1.07);
+    }
+
+    .progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin: auto 0;
+      padding: 24px 0;
+    }
+
+    .progress-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+    }
+
+    .progress-msg {
+      min-width: 0;
+      overflow: hidden;
+      color: var(--fg);
+      font-weight: 500;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .progress-pct {
+      flex: 0 0 auto;
+      color: var(--fg-muted);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .track {
+      width: 100%;
+      height: 3px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: var(--bg-hover);
+    }
+
+    .fill {
+      width: 0%;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--accent);
+      transition: width 200ms ease;
+    }
+
+    .error-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--danger-soft);
+      color: var(--danger);
+      padding: 9px 10px;
+      font-size: 12px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+      user-select: text;
     }
 
     .hidden {
@@ -353,24 +447,22 @@
   <div class="shell">
     <div class="titlebar" id="drag-bar">
       <div class="brand">
-        <div class="brand-mark">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
-            <path d="M6 7L18 12L6 17" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
-            <circle cx="6" cy="7" r="2.3" fill="var(--fg)" />
-            <circle cx="6" cy="17" r="2.3" fill="var(--fg)" />
-            <circle cx="18" cy="12" r="2.6" fill="var(--accent)" />
-          </svg>
-        </div>
-        <span>AI Proxy</span>
-        <span class="ver-pill" id="ver-pill">v0.2.1</span>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M5.5 7.5L18 12L5.5 16.5" stroke="var(--accent)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="5.5" cy="7.5" r="2.1" fill="var(--fg-muted)" />
+          <circle cx="5.5" cy="16.5" r="2.1" fill="var(--fg-muted)" />
+          <circle cx="18" cy="12" r="2.4" fill="var(--accent)" />
+        </svg>
+        <span class="brand-name">AI Proxy</span>
+        <span class="version" id="ver-pill">v0.5.0</span>
       </div>
       <div class="win-controls">
-        <button class="win-btn" id="btn-min" title="Свернуть" aria-label="Свернуть">
+        <button class="win-btn" id="btn-min" title="Свернуть" aria-label="Свернуть" data-press="none">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M5 12h14" />
           </svg>
         </button>
-        <button class="win-btn close" id="btn-close" title="Закрыть" aria-label="Закрыть">
+        <button class="win-btn close" id="btn-close" title="Закрыть" aria-label="Закрыть" data-press="none">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M18 6L6 18M6 6l12 12" />
           </svg>
@@ -379,13 +471,13 @@
     </div>
 
     <div class="body">
-      <div id="screen-ready" style="display:flex;flex-direction:column;gap:14px;flex:1;">
+      <div id="screen-ready" class="screen">
         <div class="hero">
           <h1 id="hero-title">Установка AI Proxy</h1>
-          <p id="hero-desc">Локальный прокси-шлюз Anthropic и OpenAI поверх локальных AI CLI.</p>
+          <p id="hero-desc">Локальный шлюз Anthropic и OpenAI поверх установленных AI CLI.</p>
         </div>
 
-        <div class="info-card">
+        <div class="panel">
           <div class="info-row">
             <span class="info-label">Папка установки</span>
             <span class="info-val" id="install-dir">...</span>
@@ -397,31 +489,22 @@
         </div>
 
         <div class="upgrade-note hidden" id="upgrade-note">
-          Обновление установится поверх текущей версии. Ваши аккаунты, история, настройки и API-токен сохранятся.
+          Аккаунты, история, настройки и API-токен сохранятся.
         </div>
 
-        <div class="checks">
-          <div class="check-row" id="opt-launch" data-checked="true" tabindex="0" role="checkbox" aria-checked="true">
-            <span class="check-box">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            </span>
+        <div class="options">
+          <div class="switch-row" id="row-launch">
             <span>Запустить AI Proxy после завершения</span>
+            <button class="switch" id="opt-launch" type="button" role="switch" aria-checked="true" aria-label="Запустить AI Proxy после завершения"></button>
           </div>
-
-          <div class="check-row" id="opt-desktop" data-checked="true" tabindex="0" role="checkbox" aria-checked="true">
-            <span class="check-box">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            </span>
+          <div class="switch-row" id="row-desktop">
             <span>Создать ярлык на рабочем столе</span>
+            <button class="switch" id="opt-desktop" type="button" role="switch" aria-checked="true" aria-label="Создать ярлык на рабочем столе"></button>
           </div>
         </div>
 
         <div class="footer">
-          <span class="footer-hint">Windows x64 · Без прав администратора</span>
+          <span class="footer-hint">Windows x64 — без прав администратора</span>
           <div class="btn-row">
             <button class="btn btn-secondary" id="btn-cancel">Отмена</button>
             <button class="btn btn-primary" id="btn-install">Установить</button>
@@ -429,15 +512,15 @@
         </div>
       </div>
 
-      <div id="screen-progress" class="hidden" style="display:flex;flex-direction:column;gap:14px;flex:1;">
+      <div id="screen-progress" class="screen hidden">
         <div class="hero">
-          <h1 id="prog-title">Идёт установка...</h1>
-          <p id="prog-sub">Пожалуйста, не закрывайте окно до завершения копирования файлов.</p>
+          <h1 id="prog-title">Идёт установка…</h1>
+          <p id="prog-sub">Не закрывайте окно до завершения копирования файлов.</p>
         </div>
 
         <div class="progress-wrap">
           <div class="progress-head">
-            <span class="progress-msg" id="prog-msg">Подготовка...</span>
+            <span class="progress-msg" id="prog-msg" aria-live="polite">Подготовка…</span>
             <span class="progress-pct" id="prog-pct">0%</span>
           </div>
           <div class="track">
@@ -445,10 +528,10 @@
           </div>
         </div>
 
-        <div class="error-box hidden" id="err-box"></div>
+        <div class="error-box hidden" id="err-box" role="alert"></div>
 
         <div class="footer">
-          <span class="footer-hint" id="prog-hint">Обновление выполняется автоматически</span>
+          <span class="footer-hint" id="prog-hint">Установка в профиль пользователя</span>
           <div class="btn-row">
             <button class="btn btn-secondary hidden" id="btn-retry">Повторить</button>
             <button class="btn btn-primary hidden" id="btn-finish">Запустить AI Proxy</button>
@@ -472,24 +555,21 @@
     $("btn-close").addEventListener("click", () => post({ cmd: "close" }));
     $("btn-cancel").addEventListener("click", () => post({ cmd: "close" }));
 
-    const toggleCheck = (el) => {
-      const next = el.getAttribute("data-checked") !== "true";
-      el.setAttribute("data-checked", String(next));
-      el.setAttribute("aria-checked", String(next));
-      const box = el.querySelector(".check-box svg");
-      if (box) box.style.opacity = next ? "1" : "0";
+    const toggleSwitch = (el) => {
+      el.setAttribute("aria-checked", el.getAttribute("aria-checked") !== "true" ? "true" : "false");
     };
 
-    for (const id of ["opt-launch", "opt-desktop"]) {
-      const el = $(id);
-      el.addEventListener("click", () => toggleCheck(el));
-      el.addEventListener("keydown", (e) => {
-        if (e.key === " " || e.key === "Enter") {
-          e.preventDefault();
-          toggleCheck(el);
-        }
+    for (const [rowId, switchId] of [["row-launch", "opt-launch"], ["row-desktop", "opt-desktop"]]) {
+      const row = $(rowId);
+      const control = $(switchId);
+      row.addEventListener("click", () => toggleSwitch(control));
+      control.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleSwitch(control);
       });
     }
+
+    const state = { isUpgrade: false };
 
     const startInstall = () => {
       $("screen-ready").classList.add("hidden");
@@ -497,14 +577,15 @@
       $("err-box").classList.add("hidden");
       $("btn-retry").classList.add("hidden");
       $("btn-finish").classList.add("hidden");
-      $("prog-title").textContent = state.isUpgrade ? "Идёт обновление..." : "Идёт установка...";
+      $("prog-title").textContent = state.isUpgrade ? "Идёт обновление…" : "Идёт установка…";
+      $("prog-sub").textContent = "Не закрывайте окно до завершения копирования файлов.";
       $("prog-fill").style.width = "8%";
       $("prog-pct").textContent = "8%";
-      $("prog-msg").textContent = "Подготовка установки...";
+      $("prog-msg").textContent = "Подготовка установки…";
       post({
         cmd: "install",
-        launchAfter: $("opt-launch").getAttribute("data-checked") === "true",
-        desktopShortcut: $("opt-desktop").getAttribute("data-checked") === "true",
+        launchAfter: $("opt-launch").getAttribute("aria-checked") === "true",
+        desktopShortcut: $("opt-desktop").getAttribute("aria-checked") === "true",
       });
     };
 
@@ -512,11 +593,10 @@
     $("btn-retry").addEventListener("click", startInstall);
     $("btn-finish").addEventListener("click", () => post({ cmd: "launch_and_close" }));
 
-    const state = { isUpgrade: false };
-
     window.__SETUP_INIT__ = (info) => {
       $("ver-pill").textContent = "v" + info.version;
       $("install-dir").textContent = info.installDir;
+      $("install-dir").title = info.installDir;
       state.isUpgrade = Boolean(info.existingVersion);
       if (info.existingVersion) {
         $("existing-ver").textContent = "v" + info.existingVersion;
@@ -542,9 +622,10 @@
       $("prog-pct").textContent = "100%";
       $("prog-title").textContent = state.isUpgrade ? "AI Proxy обновлён" : "AI Proxy установлен";
       $("prog-sub").textContent = autoLaunched
-        ? "Приложение запускается..."
+        ? "Приложение запускается…"
         : "Всё готово к работе. Настройки и токен сохранены.";
       $("prog-msg").textContent = "Завершено успешно";
+      $("prog-hint").textContent = "Можно закрыть установщик";
       $("btn-finish").classList.remove("hidden");
       if (autoLaunched) {
         setTimeout(() => post({ cmd: "close" }), 900);
@@ -553,6 +634,7 @@
 
     window.__SETUP_ERROR__ = (err) => {
       $("prog-title").textContent = "Не удалось завершить установку";
+      $("prog-sub").textContent = "Проверьте сообщение ниже и повторите попытку.";
       $("prog-msg").textContent = "Ошибка";
       $("err-box").textContent = err;
       $("err-box").classList.remove("hidden");

@@ -135,8 +135,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $outExe = Join-Path (Get-Location) "AI-Proxy-Setup-$ver-x64.exe"
           Copy-Item "installer/target/release/ai-proxy-setup.exe" $outExe -Force
+          $updateExe = Join-Path (Get-Location) "AI-Proxy-Update-$ver-x64.exe"
+          Copy-Item "src-tauri/target/release/ai-proxy-desktop.exe" $updateExe -Force
+          $updateHash = (Get-FileHash $updateExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$updateExe.sha256", $updateHash)
           Pop-Location
-          gh release upload "v$ver" $outExe --clobber
+          gh release upload "v$ver" $outExe $updateExe "$updateExe.sha256" --clobber
 
   build-macos:
     needs: create-release

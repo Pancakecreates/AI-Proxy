@@ -203,6 +203,7 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
       const state = await invoke<UpdateDownloadState>("download_app_update", {
         assetUrl: info.assetUrl,
         assetName: info.assetName,
+        assetSha256Url: info.assetSha256Url,
         releaseUrl: info.releaseUrl,
         version: info.latestVersion,
       });

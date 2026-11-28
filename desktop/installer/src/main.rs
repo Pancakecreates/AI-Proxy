@@ -444,6 +444,15 @@ fn create_desktop_shortcut(exe: &Path) {
 #[cfg(not(target_os = "windows"))]
 fn create_desktop_shortcut(_exe: &Path) {}
 
+fn silent_install_args(args: &[String], force_update: bool) -> Vec<String> {
+    let mut out = args.to_vec();
+    let already_update = out.iter().any(|a| a.eq_ignore_ascii_case("/update"));
+    if !already_update && (force_update || detect_existing_version().is_some()) {
+        out.push("/UPDATE".to_string());
+    }
+    out
+}
+
 fn run_embedded_installer(silent: bool, extra_args: &[String]) -> Result<(), String> {
     if INNER_SETUP_BYTES.is_empty() {
         return Err("Внутренний пакет установки не встроен в эту dev-сборку.".to_string());
@@ -607,7 +616,8 @@ fn main() {
     match parse_run_mode(&args) {
         RunMode::Silent => {
             kill_running_app();
-            match run_embedded_installer(true, &args) {
+            let installer_args = silent_install_args(&args, false);
+            match run_embedded_installer(true, &installer_args) {
                 Ok(()) => std::process::exit(0),
                 Err(e) => {
                     eprintln!("{e}");
@@ -618,7 +628,7 @@ fn main() {
         RunMode::Update { pid, app_path } => {
             let log = UpdateLog::new();
             let ops = UpdateOps {
-                install: &|| run_embedded_installer(true, &[]),
+                install: &|| run_embedded_installer(true, &["/UPDATE".to_string()]),
                 kill_apps: &kill_running_app,
                 fallback_exe: &installed_exe_path,
             };
@@ -738,7 +748,8 @@ fn main() {
                         kill_running_app();
 
                         send_eval(&p, "window.__SETUP_PROGRESS__(42, 'Установка файлов AI Proxy...')".into());
-                        if let Err(err) = run_embedded_installer(true, &[]) {
+                        let installer_args = silent_install_args(&[], false);
+                        if let Err(err) = run_embedded_installer(true, &installer_args) {
                             let err_json = serde_json::to_string(&err).unwrap_or_else(|_| "\"Ошибка установки\"".into());
                             send_eval(&p, format!("window.__SETUP_ERROR__({err_json})"));
                             return;
@@ -1063,5 +1074,13 @@ mod tests {
         assert!(ts.ends_with('Z'));
         assert_eq!(&ts[4..5], "-");
         assert_eq!(&ts[10..11], " ");
+    }
+
+    #[test]
+    fn silent_install_args_force_update_once() {
+        let plain = silent_install_args(&args(&["/S"]), true);
+        assert!(plain.iter().any(|a| a == "/UPDATE"));
+        let already = silent_install_args(&args(&["/S", "/UPDATE"]), true);
+        assert_eq!(already.iter().filter(|a| *a == "/UPDATE").count(), 1);
     }
 }

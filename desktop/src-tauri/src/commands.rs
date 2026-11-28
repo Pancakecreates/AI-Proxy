@@ -1540,10 +1540,19 @@ pub async fn download_app_update(
     app: AppHandle,
     asset_url: Option<String>,
     asset_name: Option<String>,
+    asset_sha256_url: Option<String>,
     release_url: String,
     version: String,
 ) -> Result<crate::updater::UpdateDownloadState, String> {
-    crate::updater::download_update(&app, asset_url, asset_name, release_url, version).await
+    crate::updater::download_update(
+        &app,
+        asset_url,
+        asset_name,
+        asset_sha256_url,
+        release_url,
+        version,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1560,8 +1569,8 @@ pub async fn install_downloaded_update(
     if should_restart {
         crate::sysproxy::restore_quiet(&app);
         // Schedule the exit first: a slow or stuck proxy shutdown must never
-        // prevent the app from exiting, or the update installer will find
-        // locked files. The updater script force-kills us as a last resort.
+        // prevent the app from exiting, or the update helper will not be able
+        // to refresh the installation. The helper treats a missing exit as fatal.
         let app_h = app.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;

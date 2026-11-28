@@ -188,6 +188,7 @@ export interface AppUpdateInfo {
   assetName: string | null;
   assetUrl: string | null;
   assetSize: number | null;
+  assetSha256Url: string | null;
   publishedAt: string | null;
   checkedAt: string;
 }

@@ -1,8 +1,8 @@
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -21,6 +21,7 @@ pub struct AppUpdateInfo {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
+    pub asset_sha256_url: Option<String>,
     pub published_at: Option<String>,
     pub checked_at: String,
 }
@@ -52,6 +53,7 @@ struct DownloadedUpdate {
     version: String,
     path: PathBuf,
     asset_name: String,
+    direct_exe: bool,
 }
 
 static DOWNLOADED_UPDATE: OnceLock<tokio::sync::Mutex<Option<DownloadedUpdate>>> = OnceLock::new();
@@ -87,10 +89,23 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     cpre && !lpre
 }
 
-fn select_platform_asset<'a>(
-    assets: &'a [serde_json::Value],
-) -> Option<(&'a str, &'a str, Option<u64>)> {
-    let mut best: Option<(i32, &'a str, &'a str, Option<u64>)> = None;
+struct SelectedAsset<'a> {
+    name: &'a str,
+    url: &'a str,
+    size: Option<u64>,
+    sha256_url: Option<&'a str>,
+}
+
+fn is_direct_update_asset_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".exe")
+        && lower.contains("update")
+        && !lower.contains("setup")
+        && !lower.contains("installer")
+}
+
+fn select_platform_asset<'a>(assets: &'a [serde_json::Value]) -> Option<SelectedAsset<'a>> {
+    let mut best: Option<(i32, &'a str, &'a str, Option<u64>, bool)> = None;
 
     for asset in assets {
         let Some(name) = asset.get("name").and_then(|v| v.as_str()) else {
@@ -101,12 +116,15 @@ fn select_platform_asset<'a>(
         };
         let size = asset.get("size").and_then(|v| v.as_u64());
         let lower = name.to_lowercase();
-        if lower.ends_with(".sig") || lower.ends_with(".json") {
+        if lower.ends_with(".sig") || lower.ends_with(".json") || lower.ends_with(".sha256") {
             continue;
         }
 
+        let direct_exe = cfg!(target_os = "windows") && is_direct_update_asset_name(name);
         let score = if cfg!(target_os = "windows") {
-            if lower.contains("setup") && lower.ends_with(".exe") {
+            if direct_exe {
+                120
+            } else if lower.contains("setup") && lower.ends_with(".exe") {
                 100
             } else if lower.ends_with(".exe") {
                 90
@@ -141,11 +159,26 @@ fn select_platform_asset<'a>(
         };
 
         if score > 0 && best.map(|b| score > b.0).unwrap_or(true) {
-            best = Some((score, name, url, size));
+            best = Some((score, name, url, size, direct_exe));
         }
     }
 
-    best.map(|(_, n, u, s)| (n, u, s))
+    let (_, name, url, size, _direct_exe) = best?;
+    let sha_name = format!("{name}.sha256");
+    let sha256_url = assets.iter().find_map(|candidate| {
+        let candidate_name = candidate.get("name").and_then(|v| v.as_str())?;
+        if candidate_name.eq_ignore_ascii_case(sha_name.as_str()) {
+            candidate.get("browser_download_url").and_then(|v| v.as_str())
+        } else {
+            None
+        }
+    });
+    Some(SelectedAsset {
+        name,
+        url,
+        size,
+        sha256_url,
+    })
 }
 
 pub async fn check_for_updates() -> Result<AppUpdateInfo, String> {
@@ -202,9 +235,12 @@ pub async fn check_for_updates() -> Result<AppUpdateInfo, String> {
         latest_version,
         release_url,
         release_notes,
-        asset_name: selected.map(|(n, _, _)| n.to_string()),
-        asset_url: selected.map(|(_, u, _)| u.to_string()),
-        asset_size: selected.and_then(|(_, _, sz)| sz),
+        asset_name: selected.as_ref().map(|s| s.name.to_string()),
+        asset_url: selected.as_ref().map(|s| s.url.to_string()),
+        asset_size: selected.as_ref().and_then(|s| s.size),
+        asset_sha256_url: selected
+            .as_ref()
+            .and_then(|s| s.sha256_url.map(str::to_string)),
         published_at,
         checked_at: chrono::Utc::now().to_rfc3339(),
     })
@@ -228,13 +264,380 @@ fn emit_progress(app: &AppHandle, phase: &str, downloaded: u64, total: u64, mess
     );
 }
 
+#[cfg(target_os = "windows")]
+const APP_EXE_NAME: &str = "ai-proxy-desktop.exe";
+
+#[cfg(target_os = "windows")]
+fn update_helper_log_path() -> PathBuf {
+    std::env::temp_dir().join("ai-proxy-update-helper.log")
+}
+
+#[cfg(target_os = "windows")]
+fn update_helper_log(line: &str) {
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(update_helper_log_path())
+    {
+        let _ = writeln!(file, "{} {}", chrono::Local::now().to_rfc3339(), line);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_pid_exit(pid: u32, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if !pid_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    !pid_alive(pid)
+}
+
+fn is_version_dir_name(raw: &str) -> bool {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+#[cfg(target_os = "windows")]
+fn exe_is_inside_version_dir(exe: &Path) -> bool {
+    let Some(version_dir) = exe.parent() else {
+        return false;
+    };
+    let version_is_dir = version_dir
+        .file_name()
+        .and_then(|v| v.to_str())
+        .map(is_version_dir_name)
+        .unwrap_or(false);
+    let under_versions = version_dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|v| v.to_str())
+        .map(|v| v.eq_ignore_ascii_case("versions"))
+        .unwrap_or(false);
+    version_is_dir && under_versions
+}
+
+#[cfg(target_os = "windows")]
+fn install_root_for_exe(exe: &Path) -> PathBuf {
+    if exe_is_inside_version_dir(exe) {
+        if let Some(root) = exe
+            .parent()
+            .and_then(|version_dir| version_dir.parent())
+            .and_then(|versions_dir| versions_dir.parent())
+        {
+            return root.to_path_buf();
+        }
+    }
+    exe.parent().unwrap_or(exe).to_path_buf()
+}
+
+#[cfg(target_os = "windows")]
+fn latest_versioned_exe(install_root: &Path, current_version: &str) -> Option<(String, PathBuf)> {
+    let entries = fs::read_dir(install_root.join("versions")).ok()?;
+    let mut best: Option<(String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let version = entry.file_name().to_string_lossy().to_string();
+        if !is_version_dir_name(&version) || !is_newer_version(current_version, &version) {
+            continue;
+        }
+        let exe = entry.path().join(APP_EXE_NAME);
+        if !exe.is_file() {
+            continue;
+        }
+        let replace = match &best {
+            None => true,
+            Some((best_version, _)) => is_newer_version(best_version, &version),
+        };
+        if replace {
+            best = Some((version, exe));
+        }
+    }
+    best
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_detached_exe(exe: &Path, args: &[String]) -> Result<u32, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const DETACHED_PROCESS: u32 = 0x00000008;
+
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    cmd.spawn()
+        .map(|child| child.id())
+        .map_err(|e| format!("{}: {e}", exe.display()))
+}
+
+#[cfg(target_os = "windows")]
+pub fn delegate_to_newest_version_if_needed() -> bool {
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+    if exe_is_inside_version_dir(&current_exe) {
+        return false;
+    }
+    let install_root = install_root_for_exe(current_exe.as_path());
+    let Some((_, target)) = latest_versioned_exe(&install_root, env!("CARGO_PKG_VERSION")) else {
+        return false;
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    spawn_detached_exe(&target, &args).is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn delegate_to_newest_version_if_needed() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    let pos = args.iter().position(|arg| arg == flag)?;
+    args.get(pos + 1)
+        .filter(|value| !value.starts_with("--"))
+        .cloned()
+}
+
+#[cfg(target_os = "windows")]
+fn copy_update_binary(source: &Path, target: &Path) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку версии: {e}"))?;
+    }
+    let tmp = target.with_file_name(format!("{APP_EXE_NAME}.new"));
+    let mut last_error = "неизвестная ошибка копирования".to_string();
+    for _ in 0..40 {
+        match fs::copy(source, &tmp) {
+            Ok(_) => {
+                if target.exists() {
+                    if let Err(err) = fs::remove_file(target) {
+                        last_error = format!("Не удалось заменить файл версии: {err}");
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        continue;
+                    }
+                }
+                match fs::rename(&tmp, target) {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        last_error = format!("Не удалось сохранить файл версии: {err}");
+                    }
+                }
+            }
+            Err(err) => {
+                last_error = format!("Не удалось скопировать новый exe: {err}");
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(last_error)
+}
+
+#[cfg(target_os = "windows")]
+fn write_registry_display_version(key: &windows_registry::Key, version: &str) -> Result<(), String> {
+    key.set_string("DisplayVersion", version)
+        .map_err(|e| format!("Не удалось обновить DisplayVersion: {e}"))
+}
+
+#[cfg(target_os = "windows")]
+fn refresh_installed_version_registry(version: &str) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    let key = CURRENT_USER
+        .options()
+        .write()
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AI Proxy")
+        .map_err(|e| format!("Не удалось открыть запись установки Windows: {e}"))?;
+    write_registry_display_version(&key, version)
+}
+
+#[cfg(target_os = "windows")]
+fn cleanup_old_versions(install_root: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(install_root.join("versions")) else {
+        return;
+    };
+    let mut versions: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|entry| (entry.file_name().to_string_lossy().to_string(), entry.path()))
+        .filter(|(version, _)| is_version_dir_name(version))
+        .collect();
+    versions.sort_by(|a, b| parse_semver_tuple(&b.0).cmp(&parse_semver_tuple(&a.0)));
+    for (version, path) in versions.into_iter().skip(keep) {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => update_helper_log(&format!("removed old version {version}")),
+            Err(err) => update_helper_log(&format!(
+                "WARNING: could not remove old version {version}: {err}"
+            )),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_direct_update_helper(args: &[String]) -> i32 {
+    update_helper_log(&format!(
+        "=== direct update helper started: version={} args={args:?} ===",
+        env!("CARGO_PKG_VERSION")
+    ));
+
+    let Some(install_root) = flag_value(args, "--install-root").map(PathBuf::from) else {
+        update_helper_log("ERROR: missing --install-root");
+        return 2;
+    };
+    let Some(version) = flag_value(args, "--version") else {
+        update_helper_log("ERROR: missing --version");
+        return 2;
+    };
+    let pid = flag_value(args, "--app-pid").and_then(|v| v.parse::<u32>().ok());
+
+    if parse_semver_tuple(env!("CARGO_PKG_VERSION")) != parse_semver_tuple(&version) {
+        update_helper_log(&format!(
+            "ERROR: package version mismatch: binary={} requested={version}",
+            env!("CARGO_PKG_VERSION")
+        ));
+        return 2;
+    }
+
+    let safe_version: String = version
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    let target = install_root
+        .join("versions")
+        .join(&safe_version)
+        .join(APP_EXE_NAME);
+    let Ok(source) = std::env::current_exe() else {
+        update_helper_log("ERROR: could not resolve current exe");
+        return 2;
+    };
+
+    update_helper_log(&format!("copying {} to {}", source.display(), target.display()));
+    if let Err(err) = copy_update_binary(&source, &target) {
+        update_helper_log(&format!("ERROR: {err}"));
+        return 2;
+    }
+    update_helper_log("new version binary installed");
+
+    if let Some(pid) = pid {
+        update_helper_log(&format!("waiting for app pid {pid} to exit"));
+        if !wait_for_pid_exit(pid, std::time::Duration::from_secs(45)) {
+            update_helper_log("ERROR: app did not exit within 45 seconds");
+            return 3;
+        }
+        update_helper_log("app exited");
+    }
+
+    let root_target = install_root.join(APP_EXE_NAME);
+    if source != root_target {
+        match copy_update_binary(&source, &root_target) {
+            Ok(()) => update_helper_log("root launcher refreshed"),
+            Err(err) => update_helper_log(&format!(
+                "WARNING: root launcher was not refreshed; versioned binary remains available: {err}"
+            )),
+        }
+    }
+    match refresh_installed_version_registry(&version) {
+        Ok(()) => update_helper_log("Windows install registry version refreshed"),
+        Err(err) => update_helper_log(&format!("WARNING: {err}")),
+    }
+
+    match spawn_detached_exe(&target, &[]) {
+        Ok(child_pid) => {
+            update_helper_log(&format!(
+                "relaunched {} as pid {child_pid}; update finished",
+                target.display()
+            ));
+            cleanup_old_versions(&install_root, 2);
+            0
+        }
+        Err(err) => {
+            update_helper_log(&format!("ERROR: relaunch failed: {err}"));
+            2
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn run_update_helper_if_requested() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.iter().any(|arg| arg == "--ai-proxy-apply-update") {
+        return None;
+    }
+    Some(run_direct_update_helper(&args))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn run_update_helper_if_requested() -> Option<i32> {
+    None
+}
+
+fn file_sha256_hex(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(path).map_err(|e| format!("Не удалось прочитать файл обновления: {e}"))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+async fn download_expected_sha256(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let text = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Не удалось скачать контрольную сумму: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Не удалось скачать контрольную сумму: {e}"))?
+        .text()
+        .await
+        .map_err(|e| format!("Не удалось прочитать контрольную сумму: {e}"))?;
+    let hash = text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(hash)
+    } else {
+        Err("Файл контрольной суммы повреждён".to_string())
+    }
+}
+
 /// Hands the update over to the installer binary itself. The installer is a
-/// GUI-subsystem executable that orchestrates the whole sequence (wait for
-/// exit, kill if stuck, install, relaunch, log every step) in its `--update`
-/// mode. An earlier iteration spawned a PowerShell script instead, but a
-/// console-subsystem child of a GUI process inherits invalid stdio handles
-/// and can die before executing a single line — which is exactly what the
-/// forensic evidence showed on real machines (no log, no install, no relaunch).
+/// GUI-subsystem executable that orchestrates waiting for this process to exit,
+/// installing the embedded NSIS package in update mode, relaunching the app and
+/// logging each step. An earlier iteration spawned a PowerShell script instead;
+/// empirically, a console-subsystem child launched from this GUI process with
+/// DETACHED_PROCESS exits before running the script at all. Stdio is explicitly
+/// nulled here even though the installer itself needs no console.
 #[cfg(target_os = "windows")]
 fn spawn_windows_silent_updater(installer_path: &PathBuf) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -243,28 +646,50 @@ fn spawn_windows_silent_updater(installer_path: &PathBuf) -> Result<(), String> 
     const DETACHED_PROCESS: u32 = 0x00000008;
 
     let pid = std::process::id();
-    // current_exe() can return a verbatim \\?\ path that other tools cannot
-    // use, so normalize it before handing it over.
     let current_exe = std::env::current_exe()
-        .ok()
         .map(|p| crate::discovery::simplify_unc_path(&p))
-        .unwrap_or_default();
-
+        .unwrap_or_else(|_| APP_EXE_NAME.to_string());
     let mut cmd = std::process::Command::new(installer_path);
-    cmd.args([
-        "/S",
-        "--update",
-        "--app-pid",
-        &pid.to_string(),
-        "--app-path",
-        &current_exe,
-    ]);
+    cmd.arg("/S")
+        .arg("--update")
+        .arg("--app-pid")
+        .arg(pid.to_string())
+        .arg("--app-path")
+        .arg(&current_exe);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());
     cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     cmd.spawn()
         .map_err(|e| format!("Не удалось запустить установщик обновления: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_windows_direct_updater(package_path: &PathBuf, version: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const DETACHED_PROCESS: u32 = 0x00000008;
+
+    let current_exe = std::env::current_exe()
+        .map(|p| crate::discovery::simplify_unc_path(&p))
+        .map_err(|e| format!("Не удалось определить текущий exe: {e}"))?;
+    let install_root = install_root_for_exe(Path::new(&current_exe));
+    let mut cmd = std::process::Command::new(package_path);
+    cmd.arg("--ai-proxy-apply-update")
+        .arg("--app-pid")
+        .arg(std::process::id().to_string())
+        .arg("--install-root")
+        .arg(&install_root)
+        .arg("--version")
+        .arg(version);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
+    cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    cmd.spawn()
+        .map_err(|e| format!("Не удалось запустить пакет обновления: {e}"))?;
     Ok(())
 }
 
@@ -287,13 +712,14 @@ pub async fn get_update_download_state() -> Option<UpdateDownloadState> {
     })
 }
 
-/// Downloads the installer without touching the running app. The UI shows a
+/// Downloads the update package without touching the running app. The UI shows a
 /// restart action only once this finishes, so pressing "update" never yanks
 /// the window away mid-download.
 pub async fn download_update(
     app: &AppHandle,
     asset_url: Option<String>,
     asset_name: Option<String>,
+    asset_sha256_url: Option<String>,
     release_url: String,
     version: String,
 ) -> Result<UpdateDownloadState, String> {
@@ -326,6 +752,10 @@ pub async fn download_update(
     let filename = asset_name
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "ai-proxy-update-installer.exe".to_string());
+    let direct_exe = cfg!(target_os = "windows") && is_direct_update_asset_name(&filename);
+    if direct_exe && asset_sha256_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err("Для прямого обновления нет контрольной суммы — установка отменена".to_string());
+    }
 
     let safe_version: String = version
         .chars()
@@ -389,6 +819,15 @@ pub async fn download_update(
             ));
         }
 
+        if let Some(sha_url) = asset_sha256_url.as_deref().filter(|u| !u.trim().is_empty()) {
+            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Проверка целостности файла...");
+            let expected = download_expected_sha256(&client, sha_url).await?;
+            let actual = file_sha256_hex(&part_path)?;
+            if !actual.eq_ignore_ascii_case(&expected) {
+                return Err("Контрольная сумма скачанного обновления не совпала".to_string());
+            }
+        }
+
         if target_path.exists() {
             let _ = fs::remove_file(&target_path);
         }
@@ -426,6 +865,7 @@ pub async fn download_update(
         version: version.clone(),
         path: target_path,
         asset_name: filename,
+        direct_exe,
     };
     let state = state_from_download(
         &downloaded_update,
@@ -438,8 +878,8 @@ pub async fn download_update(
     Ok(state)
 }
 
-/// Launches the already-downloaded installer. Returns `(message, should_exit)`;
-/// the caller schedules app exit so the installer can replace locked files.
+/// Launches the already-downloaded update package. Returns `(message, should_exit)`;
+/// the caller schedules app exit so the package can stage and relaunch the new version.
 pub async fn install_downloaded_update(app: &AppHandle) -> Result<(String, bool), String> {
     let slot = downloaded_slot().lock().await;
     let Some(dl) = slot.as_ref() else {
@@ -452,6 +892,16 @@ pub async fn install_downloaded_update(app: &AppHandle) -> Result<(String, bool)
     #[cfg(target_os = "windows")]
     {
         emit_progress(app, "installing", 1, 1, "Установка обновления и перезапуск...");
+        if dl.direct_exe {
+            spawn_windows_direct_updater(&dl.path, &dl.version)?;
+            return Ok((
+                format!(
+                    "Версия {} установится в фоне и AI Proxy откроется заново…",
+                    dl.version
+                ),
+                true,
+            ));
+        }
         spawn_windows_silent_updater(&dl.path)?;
         return Ok((
             format!(
@@ -486,4 +936,93 @@ mod tests {
         assert!(!is_newer_version("0.2.0", "0.2.0"));
         assert!(!is_newer_version("0.3.0", "0.2.9"));
     }
+
+    #[test]
+    fn direct_update_asset_wins_over_setup() {
+        let assets = serde_json::json!([
+            {"name":"AI-Proxy-Setup-0.6.0-x64.exe","browser_download_url":"https://example.test/setup.exe","size":100},
+            {"name":"AI-Proxy-Update-0.6.0-x64.exe","browser_download_url":"https://example.test/update.exe","size":200},
+            {"name":"AI-Proxy-Update-0.6.0-x64.exe.sha256","browser_download_url":"https://example.test/update.exe.sha256","size":64}
+        ]);
+        let assets = assets.as_array().unwrap();
+        let selected = select_platform_asset(assets).unwrap();
+        if cfg!(target_os = "windows") {
+            assert_eq!(selected.name, "AI-Proxy-Update-0.6.0-x64.exe");
+            assert!(is_direct_update_asset_name(selected.name));
+            assert_eq!(
+                selected.sha256_url,
+                Some("https://example.test/update.exe.sha256")
+            );
+        }
+    }
+
+    #[test]
+    fn version_dir_names_are_strict() {
+        assert!(is_version_dir_name("0.6.0"));
+        assert!(is_version_dir_name("v0.6.0"));
+        assert!(!is_version_dir_name("0.6"));
+        assert!(!is_version_dir_name("latest"));
+        assert!(!is_version_dir_name("0.6.x"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn install_root_unwraps_versioned_binary() {
+        let root = Path::new(r"C:\Users\Test\AppData\Local\AI Proxy");
+        let versioned = root.join("versions").join("0.6.0").join(APP_EXE_NAME);
+        assert_eq!(install_root_for_exe(&versioned), root.to_path_buf());
+        assert!(exe_is_inside_version_dir(&versioned));
+        let plain = root.join(APP_EXE_NAME);
+        assert_eq!(install_root_for_exe(&plain), root.to_path_buf());
+        assert!(!exe_is_inside_version_dir(&plain));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn copy_update_binary_writes_target_atomically() {
+        let dir = std::env::temp_dir().join(format!("aipx-copy-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.exe");
+        let target = dir.join("versions").join("0.6.0").join(APP_EXE_NAME);
+        fs::write(&source, b"new-binary").unwrap();
+        copy_update_binary(&source, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-binary");
+        assert!(!target.with_file_name(format!("{APP_EXE_NAME}.new")).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn latest_versioned_exe_selects_newer_than_root() {
+        let dir = std::env::temp_dir().join(format!("aipx-versions-test-{}", std::process::id()));
+        let v060 = dir.join("versions").join("0.6.0");
+        let v070 = dir.join("versions").join("0.7.0");
+        fs::create_dir_all(&v060).unwrap();
+        fs::create_dir_all(&v070).unwrap();
+        fs::write(v060.join(APP_EXE_NAME), b"x").unwrap();
+        fs::write(v070.join(APP_EXE_NAME), b"x").unwrap();
+        let selected = latest_versioned_exe(&dir, "0.6.0").unwrap();
+        assert_eq!(selected.0, "0.7.0");
+        assert!(latest_versioned_exe(&dir, "0.7.0").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn registry_display_version_write_uses_writable_key() {
+        use windows_registry::CURRENT_USER;
+        let key_path = format!(r"Software\AIProxyUpdateTest-{}", std::process::id());
+        let key = CURRENT_USER
+            .options()
+            .read()
+            .write()
+            .create()
+            .open(&key_path)
+            .unwrap();
+        write_registry_display_version(&key, "0.6.0").unwrap();
+        assert_eq!(key.get_string("DisplayVersion").unwrap(), "0.6.0");
+        drop(key);
+        CURRENT_USER.remove_tree(&key_path).unwrap();
+    }
+
 }

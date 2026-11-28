@@ -328,7 +328,7 @@ export const en: Record<string, string> = {
   "Скачать обновление": "Download update",
   "Перезапустить и обновить": "Restart and update",
   "Установить v{v} и перезапустить": "Install v{v} and restart",
-  "Установщик скачивается в фоне. Кнопка перезапуска появится рядом со «Стоп», когда всё будет готово. Токен, аккаунты и настройки сохраняются.": "The installer downloads in the background. A restart button appears next to Stop when it is ready. Your token, accounts and settings are kept.",
+  "Обновление скачивается в фоне. После перезапуска новая версия откроется автоматически. Токен, аккаунты и настройки сохраняются.": "The update downloads in the background. After the restart, the new version opens automatically. Your token, accounts and settings are kept.",
   "Версия v{version} скачана. Нажмите «Перезапустить и обновить» — приложение установит её и откроется заново.": "Version v{version} is downloaded. Press Restart and update — the app will install it and open again.",
   "Системный прокси Windows": "Windows system proxy",
   "Включён AI Proxy: {server}": "Enabled by AI Proxy: {server}",
