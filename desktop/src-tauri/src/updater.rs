@@ -98,10 +98,14 @@ struct SelectedAsset<'a> {
 
 fn is_direct_update_asset_name(name: &str) -> bool {
     let lower = name.to_lowercase();
-    lower.ends_with(".exe")
+    (lower.ends_with(".exe") || lower.ends_with(".zip"))
         && lower.contains("update")
         && !lower.contains("setup")
         && !lower.contains("installer")
+}
+
+fn is_direct_update_zip_name(name: &str) -> bool {
+    is_direct_update_asset_name(name) && name.to_lowercase().ends_with(".zip")
 }
 
 fn select_platform_asset<'a>(assets: &'a [serde_json::Value]) -> Option<SelectedAsset<'a>> {
@@ -122,7 +126,9 @@ fn select_platform_asset<'a>(assets: &'a [serde_json::Value]) -> Option<Selected
 
         let direct_exe = cfg!(target_os = "windows") && is_direct_update_asset_name(name);
         let score = if cfg!(target_os = "windows") {
-            if direct_exe {
+            if direct_exe && lower.ends_with(".zip") {
+                130
+            } else if direct_exe {
                 120
             } else if lower.contains("setup") && lower.ends_with(".exe") {
                 100
@@ -631,6 +637,76 @@ async fn download_expected_sha256(client: &reqwest::Client, url: &str) -> Result
     }
 }
 
+/// Extracts the single `.exe` payload from a compressed update package. The
+/// archive itself is produced by our release workflow and contains exactly one
+/// executable; anything else — nested paths, extra executables, zip-slip
+/// entries — is rejected outright. A quick PE magic check catches truncated or
+/// corrupted payloads before they are ever executed.
+fn extract_update_exe(zip_path: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    use std::io::Read;
+
+    let file = File::open(zip_path)
+        .map_err(|e| format!("Не удалось открыть архив обновления: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Архив обновления повреждён: {e}"))?;
+
+    let mut exe_index: Option<usize> = None;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Архив обновления повреждён: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(enclosed) = entry.enclosed_name() else {
+            return Err("Архив обновления содержит небезопасный путь".to_string());
+        };
+        let is_exe = enclosed
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+        if !is_exe {
+            continue;
+        }
+        if exe_index.is_some() {
+            return Err("Архив обновления содержит несколько исполняемых файлов".to_string());
+        }
+        exe_index = Some(i);
+    }
+    let Some(index) = exe_index else {
+        return Err("В архиве обновления нет исполняемого файла".to_string());
+    };
+
+    let file_name = archive
+        .by_index(index)
+        .ok()
+        .and_then(|entry| entry.enclosed_name().map(|p| p.to_path_buf()))
+        .and_then(|p| p.file_name().map(|n| n.to_os_string()))
+        .ok_or_else(|| "Архив обновления повреждён".to_string())?;
+
+    let mut entry = archive
+        .by_index(index)
+        .map_err(|e| format!("Архив обновления повреждён: {e}"))?;
+    if entry.size() > 512 * 1024 * 1024 {
+        return Err("Исполняемый файл обновления подозрительно большой".to_string());
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Не удалось распаковать обновление: {e}"))?;
+    drop(entry);
+    drop(archive);
+
+    if bytes.len() < 2 || &bytes[..2] != b"MZ" {
+        return Err("Распакованный файл обновления не является исполняемым".to_string());
+    }
+
+    let target = target_dir.join(file_name);
+    fs::write(&target, &bytes).map_err(|e| format!("Не удалось сохранить обновление: {e}"))?;
+    Ok(target)
+}
+
 /// Hands the update over to the installer binary itself. The installer is a
 /// GUI-subsystem executable that orchestrates waiting for this process to exit,
 /// installing the embedded NSIS package in update mode, relaunching the app and
@@ -753,6 +829,7 @@ pub async fn download_update(
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "ai-proxy-update-installer.exe".to_string());
     let direct_exe = cfg!(target_os = "windows") && is_direct_update_asset_name(&filename);
+    let is_zip_package = cfg!(target_os = "windows") && is_direct_update_zip_name(&filename);
     if direct_exe && asset_sha256_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return Err("Для прямого обновления нет контрольной суммы — установка отменена".to_string());
     }
@@ -773,7 +850,7 @@ pub async fn download_update(
 
     emit_progress(app, "downloading", 0, 0, "Подключение к GitHub Releases...");
 
-    let result: Result<(), String> = async {
+    let result: Result<PathBuf, String> = async {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
             .user_agent("AI-Proxy-Desktop")
@@ -832,38 +909,50 @@ pub async fn download_update(
             let _ = fs::remove_file(&target_path);
         }
         fs::rename(&part_path, &target_path).map_err(|e| format!("Ошибка сохранения файла: {e}"))?;
-        Ok(())
+
+        if is_zip_package {
+            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Распаковка пакета обновления...");
+            let extracted = extract_update_exe(&target_path, &target_dir)?;
+            let _ = fs::remove_file(&target_path);
+            Ok(extracted)
+        } else {
+            Ok(target_path.clone())
+        }
     }
     .await;
 
-    if let Err(err) = result {
-        let _ = fs::remove_file(&part_path);
-        let _ = app.emit(
-            "app-update-progress",
-            UpdateDownloadProgress {
-                phase: "error".to_string(),
-                downloaded: 0,
-                total: 0,
-                percent: 0.0,
-                message: err.clone(),
-            },
-        );
-        return Err(err);
-    }
+    let final_path = match result {
+        Ok(path) => path,
+        Err(err) => {
+            let _ = fs::remove_file(&part_path);
+            let _ = fs::remove_file(&target_path);
+            let _ = app.emit(
+                "app-update-progress",
+                UpdateDownloadProgress {
+                    phase: "error".to_string(),
+                    downloaded: 0,
+                    total: 0,
+                    percent: 0.0,
+                    message: err.clone(),
+                },
+            );
+            return Err(err);
+        }
+    };
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(&target_path) {
+        if let Ok(meta) = fs::metadata(&final_path) {
             let mut perms = meta.permissions();
             perms.set_mode(0o755);
-            let _ = fs::set_permissions(&target_path, perms);
+            let _ = fs::set_permissions(&final_path, perms);
         }
     }
 
     let downloaded_update = DownloadedUpdate {
         version: version.clone(),
-        path: target_path,
+        path: final_path,
         asset_name: filename,
         direct_exe,
     };
@@ -954,6 +1043,77 @@ mod tests {
                 Some("https://example.test/update.exe.sha256")
             );
         }
+    }
+
+    #[test]
+    fn compressed_update_asset_wins_over_plain_exe() {
+        let assets = serde_json::json!([
+            {"name":"AI-Proxy-Setup-0.8.0-x64.exe","browser_download_url":"https://example.test/setup.exe","size":100},
+            {"name":"AI-Proxy-Update-0.8.0-x64.exe","browser_download_url":"https://example.test/update.exe","size":200},
+            {"name":"AI-Proxy-Update-0.8.0-x64.zip","browser_download_url":"https://example.test/update.zip","size":150},
+            {"name":"AI-Proxy-Update-0.8.0-x64.zip.sha256","browser_download_url":"https://example.test/update.zip.sha256","size":64}
+        ]);
+        let assets = assets.as_array().unwrap();
+        let selected = select_platform_asset(assets).unwrap();
+        if cfg!(target_os = "windows") {
+            assert_eq!(selected.name, "AI-Proxy-Update-0.8.0-x64.zip");
+            assert!(is_direct_update_zip_name(selected.name));
+            assert_eq!(
+                selected.sha256_url,
+                Some("https://example.test/update.zip.sha256")
+            );
+        }
+    }
+
+    fn write_test_zip(zip_path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write as _;
+        let file = File::create(zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn extract_update_exe_round_trips_single_executable() {
+        let dir = std::env::temp_dir().join(format!("aipx-zip-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("update.zip");
+        let payload: Vec<u8> = b"MZ\x90\x00 fake-pe-binary-contents".to_vec();
+        write_test_zip(&zip_path, &[("ai-proxy-desktop.exe", &payload)]);
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        let extracted = extract_update_exe(&zip_path, &out_dir).unwrap();
+        assert_eq!(fs::read(&extracted).unwrap(), payload);
+        assert_eq!(
+            extracted.file_name().unwrap().to_string_lossy(),
+            "ai-proxy-desktop.exe"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_update_exe_rejects_invalid_packages() {
+        let dir = std::env::temp_dir().join(format!("aipx-zip-bad-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let no_exe = dir.join("no-exe.zip");
+        write_test_zip(&no_exe, &[("readme.txt", b"hello")]);
+        assert!(extract_update_exe(&no_exe, &dir).is_err());
+
+        let two_exe = dir.join("two-exe.zip");
+        write_test_zip(&two_exe, &[("a.exe", b"MZ-one"), ("b.exe", b"MZ-two")]);
+        assert!(extract_update_exe(&two_exe, &dir).is_err());
+
+        let not_pe = dir.join("not-pe.zip");
+        write_test_zip(&not_pe, &[("ai-proxy-desktop.exe", b"not-a-pe-file")]);
+        assert!(extract_update_exe(&not_pe, &dir).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
