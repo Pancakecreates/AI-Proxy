@@ -59,6 +59,20 @@ export interface AcpRegistryAgentInfo {
   uvxArgs: string[];
 }
 
+export interface CustomAcpLoginStart {
+  kind: string;
+  verificationUrl?: string | null;
+  code?: string | null;
+  expiresIn?: number | null;
+  message?: string | null;
+}
+
+export interface CustomAcpAuthStatus {
+  signedIn: boolean | null;
+  email?: string | null;
+  isKilo: boolean;
+}
+
 export interface CustomAcpAgentConfig {
   id: string;
   name: string;

@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 
 pub struct ServerHandle {
@@ -1002,6 +1003,211 @@ pub async fn login_provider_account(
     (state.log)("info", "auth", &format!("Вход {provider}: {msg}"));
     let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
     Ok(msg)
+}
+
+// ---------- Custom ACP agent login ----------
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAcpLoginStart {
+    pub kind: String,
+    pub verification_url: Option<String>,
+    pub code: Option<String>,
+    pub expires_in: Option<u64>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAcpAuthStatus {
+    pub signed_in: Option<bool>,
+    pub email: Option<String>,
+    pub is_kilo: bool,
+}
+
+fn find_custom_acp_agent<'a>(s: &'a AppSettings, agent_id: &str) -> Option<&'a crate::types::CustomAcpAgentConfig> {
+    s.custom_acp_agents.iter().find(|a| a.id == agent_id)
+}
+
+/// Starts the login flow for a custom ACP agent. Kilo gets the native
+/// device-authorization flow (pure HTTP, browser-based, no terminal); other
+/// agents go through the ACP `authenticate` method with auto-selected method id.
+#[tauri::command]
+pub async fn custom_acp_login_start(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    agent_id: String,
+) -> Result<CustomAcpLoginStart, String> {
+    let s = state.settings.read().await.clone();
+    let agent = find_custom_acp_agent(&s, &agent_id)
+        .ok_or_else(|| "Агент не найден".to_string())?
+        .clone();
+    let global_proxy = s.proxy_url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+
+    if crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
+        let client = crate::net::build_client(global_proxy, Some(std::time::Duration::from_secs(20)), None)?;
+        let init = crate::kilo_auth::initiate_device_auth(&client).await?;
+        let _ = app.opener().open_url(&init.verification_url, None::<&str>);
+
+        // Background poller: waits for the user to authorize in the browser,
+        // then writes credentials in the exact format the Kilo CLI reads and
+        // emits the outcome. The token never leaves this process unwritten and
+        // is never logged or emitted.
+        let poll_client = client.clone();
+        let poll_code = init.code.clone();
+        let poll_agent = agent_id.clone();
+        let poll_app = app.clone();
+        let expires_in = init.expires_in;
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires_in + 30);
+            let mut consecutive_errors = 0u32;
+            let mut payload = json!({ "agentId": poll_agent, "ok": false, "error": "Время авторизации истекло — код больше не действителен" });
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                match crate::kilo_auth::poll_device_auth(&poll_client, &poll_code).await {
+                    Ok(crate::kilo_auth::DevicePollOutcome::Pending) => {
+                        consecutive_errors = 0;
+                    }
+                    Ok(crate::kilo_auth::DevicePollOutcome::Denied) => {
+                        payload["error"] = json!("Вход отклонён на странице подтверждения");
+                        break;
+                    }
+                    Ok(crate::kilo_auth::DevicePollOutcome::Expired) => {
+                        payload["error"] = json!("Код авторизации истёк — начните вход заново");
+                        break;
+                    }
+                    Ok(crate::kilo_auth::DevicePollOutcome::Approved { token, email }) => {
+                        let profile = crate::kilo_auth::fetch_profile(&poll_client, &token).await.ok();
+                        let org = profile.as_ref().and_then(|p| p.default_org_id.clone());
+                        let email = email.or_else(|| profile.as_ref().and_then(|p| p.email.clone()));
+                        match crate::kilo_auth::write_credentials(&token, org.as_deref()) {
+                            Ok(()) => {
+                                payload = json!({ "agentId": poll_agent, "ok": true, "email": email });
+                            }
+                            Err(e) => {
+                                payload["error"] = json!(format!("Вход подтверждён, но не удалось сохранить файл авторизации: {e}"));
+                            }
+                        }
+                        break;
+                    }
+                    Err(_) => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= 15 {
+                            payload["error"] = json!("Сеть недоступна — не удалось проверить авторизацию");
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = poll_app.emit("custom-acp-login-done", &payload);
+        });
+
+        return Ok(CustomAcpLoginStart {
+            kind: "device".to_string(),
+            verification_url: Some(init.verification_url),
+            // The short user-facing code, not the long polling key.
+            code: Some(init.user_code),
+            expires_in: Some(init.expires_in),
+            message: None,
+        });
+    }
+
+    // Generic path: ACP authenticate. Empty method id = auto-pick the first
+    // method the agent advertises in its initialize response.
+    let env_pairs: Vec<(&str, &str)> = agent
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let method = agent.auth_method_id.clone().unwrap_or_default();
+    let msg = run_acp_authenticate(&agent.command, &agent.args, &env_pairs, &method).await?;
+    (state.log)("info", "auth", &format!("Вход {}: {msg}", agent.name));
+    Ok(CustomAcpLoginStart {
+        kind: "acp".to_string(),
+        verification_url: None,
+        code: None,
+        expires_in: None,
+        message: Some(msg),
+    })
+}
+
+/// Auth status for a custom ACP agent. Kilo validates the stored token against
+/// the profile endpoint (cheap, no quota cost): a revoked token — the case the
+/// file alone can't see — is reported honestly as signed out. For other agents
+/// there is no portable way to know, so signed_in stays null.
+#[tauri::command]
+pub async fn custom_acp_auth_status(
+    state: State<'_, Arc<AppState>>,
+    agent_id: String,
+) -> Result<CustomAcpAuthStatus, String> {
+    let s = state.settings.read().await.clone();
+    let agent = find_custom_acp_agent(&s, &agent_id)
+        .ok_or_else(|| "Агент не найден".to_string())?
+        .clone();
+    if !crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
+        return Ok(CustomAcpAuthStatus {
+            signed_in: None,
+            email: None,
+            is_kilo: false,
+        });
+    }
+    let stored = crate::kilo_auth::read_stored_auth();
+    if !stored.present || stored.expired {
+        return Ok(CustomAcpAuthStatus {
+            signed_in: Some(false),
+            email: None,
+            is_kilo: true,
+        });
+    }
+    let global_proxy = s.proxy_url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+    let Some(token) = crate::kilo_auth::read_stored_token() else {
+        return Ok(CustomAcpAuthStatus {
+            signed_in: Some(false),
+            email: None,
+            is_kilo: true,
+        });
+    };
+    let client = crate::net::build_client(global_proxy, Some(std::time::Duration::from_secs(10)), None)?;
+    match crate::kilo_auth::fetch_profile(&client, &token).await {
+        Ok(profile) => Ok(CustomAcpAuthStatus {
+            signed_in: Some(true),
+            email: profile.email,
+            is_kilo: true,
+        }),
+        Err(e) if e.contains("недействителен") || e.contains("отозван") => Ok(CustomAcpAuthStatus {
+            signed_in: Some(false),
+            email: None,
+            is_kilo: true,
+        }),
+        // Network failure must not masquerade as signed out: the file is there
+        // and unexpired, we just couldn't reach the server.
+        Err(_) => Ok(CustomAcpAuthStatus {
+            signed_in: Some(true),
+            email: None,
+            is_kilo: true,
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn custom_acp_logout(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    agent_id: String,
+) -> Result<(), String> {
+    let s = state.settings.read().await.clone();
+    let agent = find_custom_acp_agent(&s, &agent_id)
+        .ok_or_else(|| "Агент не найден".to_string())?
+        .clone();
+    if !crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
+        return Err("Выход поддерживается только для Kilo — для остальных агентов используйте их CLI".to_string());
+    }
+    crate::kilo_auth::remove_credentials()?;
+    let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
+    Ok(())
 }
 
 #[tauri::command]

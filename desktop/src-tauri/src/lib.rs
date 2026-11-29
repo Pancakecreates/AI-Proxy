@@ -10,6 +10,7 @@ mod discovery;
 mod external_client;
 mod forward_proxy;
 mod http_server;
+mod kilo_auth;
 mod models;
 mod net;
 mod pricing;
@@ -408,6 +409,9 @@ pub fn run() {
             commands::add_antigravity_account,
             commands::add_provider_account,
             commands::login_provider_account,
+            commands::custom_acp_login_start,
+            commands::custom_acp_auth_status,
+            commands::custom_acp_logout,
             commands::remove_or_logout_account,
             commands::query_request_logs,
             commands::query_app_logs,

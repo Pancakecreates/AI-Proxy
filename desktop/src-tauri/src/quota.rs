@@ -487,6 +487,23 @@ pub async fn run_acp_authenticate(
                 let id = v.get("id").and_then(|x| x.as_u64());
                 if id == Some(1) && !auth_sent {
                     init_answered = true;
+                    // Empty method_id means auto: pick the first method the agent
+                    // advertises in its initialize response. Agents without any
+                    // auth methods (already signed in or keyless) fail fast here
+                    // instead of hanging on a meaningless authenticate call.
+                    let picked = if method_id.is_empty() {
+                        v.pointer("/result/authMethods")
+                            .and_then(|m| m.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|m| m.get("id"))
+                            .and_then(|i| i.as_str())
+                            .map(|s| s.to_string())
+                    } else {
+                        Some(method_id.to_string())
+                    };
+                    let Some(picked) = picked else {
+                        return Err("Агент не сообщил методов авторизации — войдите через его CLI вручную".to_string());
+                    };
                     auth_sent = true;
                     let auth_line = format!(
                         "{}\n",
@@ -494,7 +511,7 @@ pub async fn run_acp_authenticate(
                             "jsonrpc": "2.0",
                             "id": 2,
                             "method": "authenticate",
-                            "params": { "methodId": method_id }
+                            "params": { "methodId": picked }
                         })
                     );
                     stdin.write_all(auth_line.as_bytes()).await.map_err(|e| e.to_string())?;

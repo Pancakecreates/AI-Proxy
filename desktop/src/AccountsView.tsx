@@ -19,6 +19,8 @@ import type {
   AcpRegistryAgentInfo,
   AppSettings,
   CustomAcpAgentConfig,
+  CustomAcpAuthStatus,
+  CustomAcpLoginStart,
   DetectedRuntimes,
   RuntimeInstallProgress,
 } from "./types";
@@ -26,6 +28,7 @@ import { BrandIcon } from "./BrandIcon";
 import { readQuotaCache, refreshQuotas } from "./quotaCache";
 import {
   Button,
+  CopyButton,
   Input,
   PageHeader,
   Panel,
@@ -80,6 +83,32 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [newAcpArgs, setNewAcpArgs] = useState("acp");
   const [newAcpAuth, setNewAcpAuth] = useState("");
 
+  interface AcpLoginFlow {
+    phase: "starting" | "waiting" | "done" | "error";
+    verificationUrl?: string;
+    code?: string;
+    message?: string;
+    email?: string | null;
+  }
+  const [acpAuth, setAcpAuth] = useState<Record<string, CustomAcpAuthStatus>>({});
+  const [acpLogin, setAcpLogin] = useState<Record<string, AcpLoginFlow>>({});
+
+  const loadAcpAuthStatus = async (agentId: string) => {
+    try {
+      const status = await invoke<CustomAcpAuthStatus>("custom_acp_auth_status", { agentId });
+      setAcpAuth((prev) => ({ ...prev, [agentId]: status }));
+    } catch {
+      // Status is best-effort; the login button stays available either way.
+    }
+  };
+
+  useEffect(() => {
+    settings.customAcpAgents.forEach((a) => {
+      loadAcpAuthStatus(a.id);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.customAcpAgents.length]);
+
   const loadQuotas = async (silent = false) => {
     if (!silent) setLoadingQuotas(true);
     try {
@@ -101,9 +130,23 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
     const unlisten = listen<RuntimeInstallProgress>("runtime-install-progress", (ev) => {
       setInstallProgress((prev) => ({ ...prev, [ev.payload.provider]: ev.payload }));
     });
+    const unlistenLogin = listen<{ agentId: string; ok: boolean; email?: string | null; error?: string }>(
+      "custom-acp-login-done",
+      (ev) => {
+        const p = ev.payload;
+        setAcpLogin((prev) => ({
+          ...prev,
+          [p.agentId]: p.ok
+            ? { phase: "done", message: "", email: p.email ?? null }
+            : { phase: "error", message: p.error || t("Вход не завершён") },
+        }));
+        loadAcpAuthStatus(p.agentId);
+      },
+    );
     return () => {
       clearInterval(timer);
       unlisten.then((fn) => fn()).catch(() => {});
+      unlistenLogin.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
@@ -133,6 +176,49 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       setFeedback({ kind: "ok", text: `${provider}: ${msg}` });
       onRefreshAll();
       await loadQuotas();
+    } catch (e) {
+      setFeedback({ kind: "err", text: String(e) });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCustomAcpLogin = async (agent: CustomAcpAgentConfig) => {
+    setBusyKey(`acp-login-${agent.id}`);
+    setAcpLogin((prev) => ({ ...prev, [agent.id]: { phase: "starting" } }));
+    try {
+      const start = await invoke<CustomAcpLoginStart>("custom_acp_login_start", { agentId: agent.id });
+      if (start.kind === "device" && start.verificationUrl && start.code) {
+        setAcpLogin((prev) => ({
+          ...prev,
+          [agent.id]: { phase: "waiting", verificationUrl: start.verificationUrl!, code: start.code! },
+        }));
+      } else {
+        setAcpLogin((prev) => ({
+          ...prev,
+          [agent.id]: { phase: "done", message: start.message || t("Вход выполнен") },
+        }));
+        loadAcpAuthStatus(agent.id);
+      }
+    } catch (e) {
+      setAcpLogin((prev) => ({ ...prev, [agent.id]: { phase: "error", message: String(e) } }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCustomAcpLogout = async (agent: CustomAcpAgentConfig) => {
+    setBusyKey(`acp-logout-${agent.id}`);
+    setFeedback(null);
+    try {
+      await invoke("custom_acp_logout", { agentId: agent.id });
+      setFeedback({ kind: "ok", text: `${agent.name}: ${t("выход выполнен")}` });
+      setAcpLogin((prev) => {
+        const next = { ...prev };
+        delete next[agent.id];
+        return next;
+      });
+      loadAcpAuthStatus(agent.id);
     } catch (e) {
       setFeedback({ kind: "err", text: String(e) });
     } finally {
@@ -730,25 +816,111 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
 
           {settings.customAcpAgents.length > 0 && (
             <div className="divide-y border-b">
-              {settings.customAcpAgents.map((c) => (
-                <div key={c.id} className="flex items-center justify-between gap-3 px-4 py-2 text-[12px]">
-                  <div className="min-w-0">
-                    <div className="font-medium text-[var(--fg)]">{c.name}</div>
-                    <div className="truncate text-[11px] text-[var(--fg-subtle)]">
-                      {c.command} {c.args.join(" ")}
+              {settings.customAcpAgents.map((c) => {
+                const auth = acpAuth[c.id];
+                const flow = acpLogin[c.id];
+                const loginBusy = busyKey === `acp-login-${c.id}`;
+                const logoutBusy = busyKey === `acp-logout-${c.id}`;
+                return (
+                  <div key={c.id} className="px-4 py-2 text-[12px]">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-medium text-[var(--fg)]">
+                          {c.name}
+                          {auth?.isKilo && auth.signedIn === true && (
+                            <span className="flex items-center gap-1 text-[11px] font-normal text-[var(--success)]">
+                              <CheckCircle2 className="size-3" />
+                              {auth.email || t("вход выполнен")}
+                            </span>
+                          )}
+                          {auth?.isKilo && auth.signedIn === false && (
+                            <span className="flex items-center gap-1 text-[11px] font-normal text-[var(--fg-subtle)]">
+                              <AlertCircle className="size-3" />
+                              {t("требуется вход")}
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--fg-subtle)]">
+                          {c.command} {c.args.join(" ")}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {(!auth?.isKilo || auth.signedIn !== true) && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => handleCustomAcpLogin(c)}
+                            disabled={busyKey !== null || flow?.phase === "starting" || flow?.phase === "waiting"}
+                          >
+                            <LogIn className="size-3" />
+                            <span>{loginBusy || flow?.phase === "starting" ? t("Вход…") : t("Войти")}</span>
+                          </Button>
+                        )}
+                        {auth?.isKilo && auth.signedIn === true && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => handleCustomAcpLogout(c)}
+                            disabled={busyKey !== null}
+                          >
+                            <LogOut className="size-3" />
+                            <span>{logoutBusy ? t("Выход…") : t("Выйти")}</span>
+                          </Button>
+                        )}
+                        <Button
+                          variant="danger"
+                          size="icon-xs"
+                          onClick={() => handleDeleteCustomAcp(c.id)}
+                          aria-label={t("Удалить агента")}
+                          
+                        >
+                          <Trash2 className="size-3" />
+                        </Button>
+                      </div>
                     </div>
+                    {flow?.phase === "waiting" && flow.verificationUrl && flow.code && (
+                      <div className="mt-2 rounded-[7px] bg-[var(--bg-subtle)] px-3 py-2.5">
+                        <div className="text-[11.5px] text-[var(--fg-muted)]">
+                          {t("Откройте ссылку и введите код — браузер уже должен был открыться:")}
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <button
+                            type="button"
+                            className="truncate text-[12px] text-[var(--accent)] hover:underline"
+                            onClick={() => openUrl(flow.verificationUrl!)}
+                            title={flow.verificationUrl}
+                          >
+                            {flow.verificationUrl}
+                          </button>
+                          <CopyButton iconOnly text={flow.verificationUrl} title={t("Скопировать ссылку")} copiedLabel={t("Скопировано")} />
+                        </div>
+                        <div className="mt-2 flex items-center gap-2">
+                          <span className="rounded-[6px] bg-[var(--bg)] px-2.5 py-1 font-mono text-[15px] font-semibold tracking-[0.12em] text-[var(--fg)] select-all">
+                            {flow.code}
+                          </span>
+                          <CopyButton iconOnly text={flow.code} title={t("Скопировать код")} copiedLabel={t("Скопировано")} />
+                          <span className="ml-1 flex items-center gap-1.5 text-[11px] text-[var(--fg-subtle)]">
+                            <RefreshCw className="size-3 animate-spin" />
+                            {t("Ожидание подтверждения…")}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    {flow?.phase === "done" && (
+                      <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-[var(--success)]">
+                        <CheckCircle2 className="size-3.5" />
+                        {flow.email ? t("Вход выполнен: {email}", { email: flow.email }) : flow.message || t("Вход выполнен")}
+                      </div>
+                    )}
+                    {flow?.phase === "error" && (
+                      <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-[var(--danger)]">
+                        <AlertCircle className="size-3.5" />
+                        {flow.message}
+                      </div>
+                    )}
                   </div>
-                  <Button
-                    variant="danger"
-                    size="icon-xs"
-                    onClick={() => handleDeleteCustomAcp(c.id)}
-                    aria-label={t("Удалить агента")}
-                    
-                  >
-                    <Trash2 className="size-3" />
-                  </Button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
