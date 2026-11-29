@@ -646,7 +646,7 @@ pub fn resolve_copilot_token(copilot_home: Option<&Path>) -> Option<String> {
         }
     }
     // gh CLI как последний источник
-    if let Ok(out) = std::process::Command::new("gh")
+    if let Ok(out) = crate::procenv::hidden_std_command("gh")
         .args(["auth", "token"])
         .output()
     {

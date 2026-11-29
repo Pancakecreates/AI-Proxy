@@ -367,6 +367,7 @@ impl ExternalBackend {
                 cache_read_tokens: cache_read,
                 thinking_tokens: reasoning_tokens,
                 measured: usage_seen,
+                acu: 0.0,
             },
             assistant_text: assistant,
             thinking_text: thinking,

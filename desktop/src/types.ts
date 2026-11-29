@@ -316,6 +316,7 @@ export interface RequestLogEntry {
   usageSource: string;
   costUsd: number;
   apiEquivalentUsd: number;
+  acu: number;
   error: string | null;
   promptPreview: string | null;
   responsePreview: string | null;
@@ -337,6 +338,7 @@ export interface UsageBucket {
   outputTokens: number;
   costUsd: number;
   apiEquivalentUsd: number;
+  acu: number;
 }
 
 export interface UsageSummary {
@@ -350,6 +352,7 @@ export interface UsageSummary {
   totalThinkingTokens: number;
   totalCostUsd: number;
   totalApiEquivalentUsd: number;
+  totalAcu: number;
   measuredCount: number;
   estimatedCount: number;
   avgLatencyMs: number;

@@ -678,6 +678,10 @@ pub struct TurnUsage {
     pub cache_read_tokens: u64,
     pub thinking_tokens: u64,
     pub measured: bool,
+    /// ACU cost as reported by the backend itself (Devin `cognition.ai/acuAmount`
+    /// in ACP usage_update meta). 0 means the backend did not report it.
+    #[serde(default)]
+    pub acu: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -713,6 +717,8 @@ pub struct RequestLogEntry {
     pub usage_source: String,
     pub cost_usd: f64,
     pub api_equivalent_usd: f64,
+    #[serde(default)]
+    pub acu: f64,
     pub error: Option<String>,
     pub prompt_preview: Option<String>,
     pub response_preview: Option<String>,
@@ -738,6 +744,8 @@ pub struct UsageBucket {
     pub output_tokens: u64,
     pub cost_usd: f64,
     pub api_equivalent_usd: f64,
+    #[serde(default)]
+    pub acu: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -754,6 +762,8 @@ pub struct UsageSummary {
     pub total_thinking_tokens: u64,
     pub total_cost_usd: f64,
     pub total_api_equivalent_usd: f64,
+    #[serde(default)]
+    pub total_acu: f64,
     pub measured_count: u64,
     pub estimated_count: u64,
     pub avg_latency_ms: f64,

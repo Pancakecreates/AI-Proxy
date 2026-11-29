@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 
 #[derive(Clone)]
@@ -205,7 +205,7 @@ impl AcpBackend {
             &format!("Запуск {} {}", self.cfg.executable, self.cfg.args.join(" ")),
         );
 
-        let mut cmd = Command::new(&self.cfg.executable);
+        let mut cmd = crate::procenv::hidden_tokio_command(&self.cfg.executable);
         cmd.args(&self.cfg.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -246,14 +246,15 @@ impl AcpBackend {
                 }
             }
         }
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000);
-        }
-
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Не удалось запустить {}: {e}", self.cfg.label))?;
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("Не удалось запустить {}: {}", self.cfg.label, crate::procenv::spawn_hint(&self.cfg.executable))
+                } else {
+                    format!("Не удалось запустить {}: {e}", self.cfg.label)
+                }
+            })?;
         let stdin = child.stdin.take().ok_or("No stdin")?;
         let stdout = child.stdout.take().ok_or("No stdout")?;
         let stderr = child.stderr.take();
@@ -1056,6 +1057,7 @@ impl AcpBackend {
             let mut input_tokens = 0u64;
             let mut output_tokens = 0u64;
             let mut cache_read_tokens = 0u64;
+            let mut acu_amount = 0.0f64;
             let mut measured = false;
             let mut tool_activity = ToolActivityTracker::new();
             let mut plan_activity = PlanActivityTracker::new();
@@ -1080,10 +1082,33 @@ impl AcpBackend {
                         })
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
-                    if inp > 0 || out > 0 {
+                    let acu = meta
+                        .and_then(|m| {
+                            m.get("cognition.ai/acuAmount")
+                                .or_else(|| m.get("cognition.ai/acuCost"))
+                                .or_else(|| m.get("cognition.ai/committedAcuCost"))
+                                .or_else(|| m.get("cognition.ai/acu"))
+                                .or_else(|| {
+                                    m.as_object().and_then(|obj| {
+                                        obj.iter()
+                                            .find(|(k, _)| k.to_ascii_lowercase().contains("acu"))
+                                            .map(|(_, v)| v)
+                                    })
+                                })
+                        })
+                        .and_then(|v| {
+                            v.as_f64().or_else(|| {
+                                v.as_str().and_then(|s| s.parse::<f64>().ok())
+                            })
+                        })
+                        .unwrap_or(0.0);
+                    if inp > 0 || out > 0 || acu > 0.0 {
                         input_tokens = inp;
                         output_tokens = out;
                         cache_read_tokens = cached;
+                        if acu > 0.0 {
+                            acu_amount = acu;
+                        }
                         measured = true;
                         if let Some(s) = &sink_clone {
                             let _ = s.send(StreamEvent::Usage {
@@ -1152,6 +1177,7 @@ impl AcpBackend {
                 output_tokens,
                 cache_read_tokens,
                 measured,
+                acu_amount,
             )
         });
 
@@ -1175,7 +1201,7 @@ impl AcpBackend {
 
         self.session_sinks.lock().await.remove(&sid_clone);
         self.clear_tools(Some(&sid_clone)).await;
-        let (assistant_text, thinking_text, mut input_tokens, mut output_tokens, mut cache_read_tokens, mut measured) =
+        let (assistant_text, thinking_text, mut input_tokens, mut output_tokens, mut cache_read_tokens, mut measured, acu_amount) =
             collector.await.unwrap_or_default();
 
         match prompt_res {
@@ -1221,6 +1247,7 @@ impl AcpBackend {
                         cache_read_tokens,
                         thinking_tokens,
                         measured,
+                        acu: acu_amount,
                     },
                     assistant_text,
                     thinking_text,

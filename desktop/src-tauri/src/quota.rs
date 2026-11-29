@@ -30,17 +30,13 @@ fn antigravity_user_agent() -> String {
 }
 
 fn spawn_hidden_cmd(exe: &str, args: &[String], envs: &[(&str, &str)]) -> Command {
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::procenv::hidden_tokio_command(exe);
     cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (k, v) in envs {
         cmd.env(k, v);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x08000000);
     }
     cmd
 }

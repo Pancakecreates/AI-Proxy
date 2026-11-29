@@ -826,8 +826,15 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           size="xs"
                           onClick={() => handleAddRegistryAgent(a)}
                           disabled={busyKey !== null}
+                          title={
+                            a.hasNpx
+                              ? t("Запускается через npx: пакет скачается при первом обращении. Требуется установленный Node.js.")
+                              : a.hasUvx
+                                ? t("Запускается через uvx: пакет скачается при первом обращении. Требуется установленный Python/uv.")
+                                : t("Бинарный файл будет скачан и установлен автоматически.")
+                          }
                         >
-                          {busy ? t("Установка…") : a.hasNpx || a.hasUvx ? t("Добавить") : t("Установить")}
+                          {busy ? t("Установка…") : t("Добавить")}
                         </Button>
                       ) : (
                         <span className="shrink-0 text-[11px] text-[var(--fg-subtle)]">{t("Нет сборки")}</span>

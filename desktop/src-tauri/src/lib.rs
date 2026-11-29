@@ -13,6 +13,7 @@ mod http_server;
 mod models;
 mod net;
 mod pricing;
+mod procenv;
 mod quota;
 mod router;
 mod runtime_installer;

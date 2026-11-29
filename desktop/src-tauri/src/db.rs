@@ -101,6 +101,7 @@ impl AppDb {
 
         let _ = conn.execute("ALTER TABLE request_logs ADD COLUMN effort TEXT", []);
         let _ = conn.execute("ALTER TABLE request_logs ADD COLUMN account_label TEXT", []);
+        let _ = conn.execute("ALTER TABLE request_logs ADD COLUMN acu REAL NOT NULL DEFAULT 0", []);
         let _ = conn.execute(
             "ALTER TABLE request_logs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
             [],
@@ -187,8 +188,8 @@ impl AppDb {
                 created_at, request_id, protocol, method, path, model, resolved_model, effort,
                 backend_key, account_label, status, latency_ms, input_tokens, output_tokens, thinking_tokens,
                 usage_source, cost_usd, api_equivalent_usd, error, prompt_preview, response_preview,
-                cache_read_tokens
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                cache_read_tokens, acu
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![
                 entry.created_at,
                 entry.request_id,
@@ -212,6 +213,7 @@ impl AppDb {
                 entry.prompt_preview,
                 entry.response_preview,
                 entry.cache_read_tokens as i64,
+                entry.acu,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -231,7 +233,7 @@ impl AppDb {
             "SELECT id, created_at, request_id, protocol, method, path, model, resolved_model, effort,
                     backend_key, account_label, status, latency_ms, input_tokens, output_tokens, thinking_tokens,
                     usage_source, cost_usd, api_equivalent_usd, error, prompt_preview, response_preview,
-                    cache_read_tokens
+                    cache_read_tokens, acu
              FROM request_logs
              WHERE lower(model) LIKE ?1 OR lower(coalesce(resolved_model,'')) LIKE ?1
                 OR lower(coalesce(backend_key,'')) LIKE ?1 OR lower(coalesce(account_label,'')) LIKE ?1
@@ -242,7 +244,7 @@ impl AppDb {
             "SELECT id, created_at, request_id, protocol, method, path, model, resolved_model, effort,
                     backend_key, account_label, status, latency_ms, input_tokens, output_tokens, thinking_tokens,
                     usage_source, cost_usd, api_equivalent_usd, error, prompt_preview, response_preview,
-                    cache_read_tokens
+                    cache_read_tokens, acu
              FROM request_logs
              ORDER BY id DESC LIMIT ?1"
         };
@@ -273,6 +275,7 @@ impl AppDb {
                 prompt_preview: row.get(20)?,
                 response_preview: row.get(21)?,
                 cache_read_tokens: row.get::<_, i64>(22)? as u64,
+                acu: row.get(23)?,
             })
         };
 
@@ -377,7 +380,7 @@ impl AppDb {
             .prepare(
                 "SELECT created_at, coalesce(resolved_model, model), coalesce(backend_key, 'unknown'),
                         status, latency_ms, input_tokens, output_tokens, thinking_tokens,
-                        usage_source, cost_usd, api_equivalent_usd, cache_read_tokens
+                        usage_source, cost_usd, api_equivalent_usd, cache_read_tokens, acu
                  FROM request_logs
                  WHERE created_at >= ?1
                  ORDER BY created_at ASC",
@@ -395,6 +398,7 @@ impl AppDb {
             total_thinking_tokens: 0,
             total_cost_usd: 0.0,
             total_api_equivalent_usd: 0.0,
+            total_acu: 0.0,
             measured_count: 0,
             estimated_count: 0,
             avg_latency_ms: 0.0,
@@ -423,12 +427,13 @@ impl AppDb {
                     r.get::<_, f64>(9)?,
                     r.get::<_, f64>(10)?,
                     r.get::<_, i64>(11)? as u64,
+                    r.get::<_, f64>(12)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
 
         for row in rows {
-            let (created_at, model, backend, status, latency, in_tok, out_tok, think_tok, src, cost, eq_cost, cache_tok) =
+            let (created_at, model, backend, status, latency, in_tok, out_tok, think_tok, src, cost, eq_cost, cache_tok, acu) =
                 row.map_err(|e| e.to_string())?;
             summary.total_requests += 1;
             if (200..400).contains(&status) {
@@ -444,6 +449,7 @@ impl AppDb {
             summary.total_thinking_tokens += think_tok;
             summary.total_cost_usd += cost;
             summary.total_api_equivalent_usd += eq_cost;
+            summary.total_acu += acu;
             total_latency += latency;
             if src == "measured" {
                 summary.measured_count += 1;
@@ -465,12 +471,14 @@ impl AppDb {
                     output_tokens: 0,
                     cost_usd: 0.0,
                     api_equivalent_usd: 0.0,
+                    acu: 0.0,
                 });
                 b.requests += 1;
                 b.input_tokens += in_tok;
                 b.output_tokens += out_tok;
                 b.cost_usd += cost;
                 b.api_equivalent_usd += eq_cost;
+                b.acu += acu;
             }
         }
 

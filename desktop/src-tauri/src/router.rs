@@ -362,15 +362,74 @@ impl From<String> for RunTurnError {
 
 pub struct BackendRouter {
     backends: RwLock<Vec<BackendInstance>>,
+    /// Last known non-empty catalog per backend key. Rebuilding backends (any
+    /// settings save) constructs cold instances whose warm-up takes seconds —
+    /// without this cache the whole catalog and the API blink out for that
+    /// window. Persisted on disk so cold app starts serve models immediately.
+    model_cache: RwLock<HashMap<String, Vec<BackendModelEntry>>>,
     settings: Arc<RwLock<AppSettings>>,
     log: LogFn,
     warmup_lock: Mutex<()>,
+}
+
+fn model_cache_path() -> std::path::PathBuf {
+    crate::discovery::openbot_app_data_dir()
+        .join("OpenBot")
+        .join("model-cache.json")
+}
+
+fn load_model_cache() -> HashMap<String, Vec<BackendModelEntry>> {
+    let path = model_cache_path();
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_else(|e| {
+        eprintln!("model-cache.json повреждён, игнорирую: {e}");
+        HashMap::new()
+    })
+}
+
+fn persist_model_cache(cache: &HashMap<String, Vec<BackendModelEntry>>) {
+    let path = model_cache_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match serde_json::to_string(cache) {
+        Ok(json) => {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+/// Cheap change detector for cached catalogs: ids plus the fields that affect
+/// routing and display. Counts alone miss in-place refreshes.
+fn model_list_fingerprint(entries: &[BackendModelEntry]) -> String {
+    let mut parts: Vec<String> = entries
+        .iter()
+        .map(|m| {
+            format!(
+                "{}|{}|{}|{}|{}",
+                m.qualified_id,
+                m.native_id,
+                m.max_input_tokens,
+                m.supported_efforts.len(),
+                m.display_name
+            )
+        })
+        .collect();
+    parts.sort();
+    parts.join(";")
 }
 
 impl BackendRouter {
     pub fn new(settings: Arc<RwLock<AppSettings>>, log: LogFn) -> Arc<Self> {
         Arc::new(Self {
             backends: RwLock::new(Vec::new()),
+            model_cache: RwLock::new(load_model_cache()),
             settings,
             log,
             warmup_lock: Mutex::new(()),
@@ -782,12 +841,10 @@ impl BackendRouter {
     }
 
     pub async fn warm_up(&self, force: bool) -> Vec<BackendModelEntry> {
-        if !force {
-            let existing = self.list_models().await;
-            if !existing.is_empty() {
-                return existing;
-            }
-        }
+        // No skip-when-non-empty fast path here: it used to leave cold backends
+        // un-warmed forever whenever at least one backend already had models.
+        // Warm backends return from their own cache instantly, so iterating
+        // them all is cheap; the lock only prevents concurrent stampedes.
         let _lock = self.warmup_lock.lock().await;
         let snapshot = self.backends.read().await.clone();
         let tasks = snapshot.iter().map(|b| async move {
@@ -801,9 +858,36 @@ impl BackendRouter {
 
     pub async fn list_models(&self) -> Vec<BackendModelEntry> {
         let snapshot = self.backends.read().await.clone();
+        let cached_fallback = self.model_cache.read().await.clone();
         let mut all = Vec::new();
-        for b in snapshot {
-            all.extend(b.list_models().await);
+        let mut updates: Vec<(String, Vec<BackendModelEntry>)> = Vec::new();
+        for b in &snapshot {
+            let live = b.list_models().await;
+            if live.is_empty() {
+                if let Some(cached) = cached_fallback.get(b.key()) {
+                    all.extend(cached.clone());
+                }
+            } else {
+                updates.push((b.key().to_string(), live.clone()));
+                all.extend(live);
+            }
+        }
+        if !updates.is_empty() {
+            let mut cache = self.model_cache.write().await;
+            let mut dirty = false;
+            for (key, entries) in updates {
+                let changed = match cache.get(&key) {
+                    Some(existing) => model_list_fingerprint(existing) != model_list_fingerprint(&entries),
+                    None => true,
+                };
+                if changed {
+                    cache.insert(key, entries);
+                    dirty = true;
+                }
+            }
+            if dirty {
+                persist_model_cache(&cache);
+            }
         }
         let settings = self.settings.read().await.clone();
         if settings.flex_enabled && !all.is_empty() {

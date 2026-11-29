@@ -16,7 +16,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{oneshot, Mutex, RwLock};
 
 struct CodexInner {
@@ -165,7 +165,7 @@ impl CodexBackend {
             &format!("Запуск {} app-server --listen stdio://", self.executable),
         );
 
-        let mut cmd = Command::new(&self.executable);
+        let mut cmd = crate::procenv::hidden_tokio_command(&self.executable);
         cmd.args(["app-server", "--listen", "stdio://"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -203,14 +203,15 @@ impl CodexBackend {
                 }
             }
         }
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000);
-        }
-
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Не удалось запустить Codex: {e}"))?;
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("Не удалось запустить Codex: {}", crate::procenv::spawn_hint(&self.executable))
+                } else {
+                    format!("Не удалось запустить Codex: {e}")
+                }
+            })?;
         let stdin = child.stdin.take().ok_or("No stdin")?;
         let stdout = child.stdout.take().ok_or("No stdout")?;
         let stderr = child.stderr.take();
@@ -980,6 +981,7 @@ impl CodexBackend {
                         cache_read_tokens: st.cache_read_tokens,
                         thinking_tokens,
                         measured: st.measured,
+                        acu: 0.0,
                     },
                     assistant_text: st.assistant_text,
                     thinking_text: st.thinking_text,

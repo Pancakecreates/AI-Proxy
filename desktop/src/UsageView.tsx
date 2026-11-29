@@ -89,6 +89,13 @@ export const UsageView: React.FC<UsageViewProps> = ({
             value={`~$${(usage?.totalApiEquivalentUsd ?? 0).toFixed(4)}`}
             sub={t("Расчётный эквивалент по публичным тарифам")}
           />
+          {(usage?.totalAcu ?? 0) > 0 && (
+            <Stat
+              label={t("ACU (Devin)")}
+              value={(usage?.totalAcu ?? 0).toFixed(2)}
+              sub={t("Кредиты, о которых отчитался сам агент")}
+            />
+          )}
           <Stat
             label={t("Токены")}
             value={formatTokens(totalTokens)}
@@ -162,6 +169,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
                     <th className="text-right">{t("Запросов")}</th>
                     <th className="text-right">{t("Токенов")}</th>
                     <th className="text-right">{t("Оценка API")}</th>
+                    <th className="text-right">{t("ACU")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -189,6 +197,9 @@ export const UsageView: React.FC<UsageViewProps> = ({
                         </td>
                         <td className="text-right text-[var(--fg-subtle)]">
                           ~${b.apiEquivalentUsd.toFixed(4)}
+                        </td>
+                        <td className="text-right text-[var(--fg-subtle)]">
+                          {b.acu > 0 ? b.acu.toFixed(2) : "—"}
                         </td>
                       </tr>
                     );

@@ -104,15 +104,7 @@ pub fn resolve_runtime_executable(
     }
 
     for base in base_exe_names {
-        let lookup = if cfg!(target_os = "windows") {
-            format!("{base}.exe")
-        } else {
-            base.to_string()
-        };
-        if let Ok(p) = which::which(&lookup) {
-            return Some(p.to_string_lossy().to_string());
-        }
-        if let Ok(p) = which::which(base) {
+        if let Some(p) = crate::procenv::resolve_executable(base) {
             return Some(p.to_string_lossy().to_string());
         }
     }
