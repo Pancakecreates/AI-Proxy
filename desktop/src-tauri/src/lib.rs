@@ -41,8 +41,30 @@ use tauri::{
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::{Mutex, RwLock};
 
-const TRAY_WIDTH: f64 = 276.0;
-const TRAY_HEIGHT: f64 = 248.0;
+// WebView2 does not composite per-pixel transparency: the "transparent"
+// padding around the popup renders as opaque black. The window is therefore
+// sized to the exact popup content and the OS rounds the corners instead.
+const TRAY_WIDTH: f64 = 264.0;
+const TRAY_HEIGHT: f64 = 236.0;
+
+#[cfg(target_os = "windows")]
+fn round_window_corners(win: &WebviewWindow) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+    let Ok(hwnd) = win.hwnd() else {
+        return;
+    };
+    let preference: u32 = DWMWCP_ROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd.0 as _,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
 
 #[cfg(target_os = "windows")]
 fn position_and_show_tray_window(
@@ -201,13 +223,15 @@ pub fn run() {
             .title("AI Proxy")
             .inner_size(TRAY_WIDTH, TRAY_HEIGHT)
             .decorations(false)
-            .transparent(true)
             .resizable(false)
             .skip_taskbar(true)
             .always_on_top(true)
             .shadow(false)
             .visible(false)
             .build()?;
+
+            #[cfg(target_os = "windows")]
+            round_window_corners(&_tray_win);
 
             let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
 

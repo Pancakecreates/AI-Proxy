@@ -17,8 +17,6 @@ function applyThemeAttrs(s: AppSettings) {
       : s.theme;
   html.setAttribute("data-theme", resolved);
   html.setAttribute("data-accent", s.accent || "copper");
-  html.style.background = "transparent";
-  document.body.style.background = "transparent";
 }
 
 const TrayMenuInner: React.FC = () => {
@@ -107,8 +105,8 @@ const TrayMenuInner: React.FC = () => {
   };
 
   return (
-    <div className="h-dvh w-screen p-1.5 select-none bg-transparent">
-      <div className="h-full w-full rounded-[8px] bg-[var(--bg-elevated)] shadow-[0_0_0_1px_var(--border),0_10px_28px_rgba(0,0,0,0.42)] flex flex-col overflow-hidden">
+    <div className="h-dvh w-screen select-none bg-[var(--bg-elevated)]">
+      <div className="h-full w-full bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
         <div className="px-3 py-2 border-b bg-[var(--sidebar-bg)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
