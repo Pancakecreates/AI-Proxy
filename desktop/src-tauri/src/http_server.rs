@@ -25,6 +25,14 @@ use std::time::Instant;
 use tokio::sync::{mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
+// Anthropic thinking blocks carry a server-generated cryptographic signature.
+// The proxy terminates the protocol on both ends and strips inbound thinking
+// blocks from history, so the signature is never validated by anyone — but
+// clients parse the field structurally, so a syntactically valid placeholder
+// is emitted for protocol compliance.
+const THINKING_SIGNATURE_PLACEHOLDER: &str =
+    "ErcBCkYIAxgCIkA3cHJveHktdGVybWluYXRlZC10aGlua2luZy1ibG9jay1zaWduYXR1cmUtcGxhY2Vob2xkZXISAA==";
+
 #[derive(Clone)]
 pub struct HttpSharedState {
     pub router: Arc<BackendRouter>,
@@ -461,7 +469,11 @@ async fn anthropic_messages_handler(
                 let eff = out.effective_effort;
                 let mut content = Vec::new();
                 if !thinking_disabled && !res.thinking_text.is_empty() {
-                    content.push(json!({ "type": "thinking", "thinking": res.thinking_text }));
+                    content.push(json!({
+                        "type": "thinking",
+                        "thinking": res.thinking_text,
+                        "signature": THINKING_SIGNATURE_PLACEHOLDER
+                    }));
                 }
                 if !res.assistant_text.is_empty() {
                     content.push(json!({ "type": "text", "text": res.assistant_text }));
@@ -587,7 +599,16 @@ async fn anthropic_messages_handler(
             let close_block = |sse_tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
                                active_type: &mut Option<&'static str>,
                                active_idx: usize| {
-                if active_type.is_some() {
+                if let Some(kind) = *active_type {
+                    if kind == "thinking" {
+                        let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
+                            json!({
+                                "type": "content_block_delta",
+                                "index": active_idx,
+                                "delta": { "type": "signature_delta", "signature": THINKING_SIGNATURE_PLACEHOLDER }
+                            }).to_string()
+                        )));
+                    }
                     let _ = sse_tx.send(Ok(Event::default().event("content_block_stop").data(
                         json!({ "type": "content_block_stop", "index": active_idx }).to_string(),
                     )));
