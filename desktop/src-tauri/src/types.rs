@@ -710,6 +710,38 @@ pub struct TurnResult {
     pub thinking_text: String,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PartialUsage {
+    pub measured_input: u64,
+    pub measured_output: u64,
+    pub measured_cache: u64,
+    pub acu: f64,
+    pub streamed_out_chars: usize,
+    pub stream_activity: bool,
+}
+
+impl PartialUsage {
+    pub fn note_usage(&mut self, input_tokens: u64, output_tokens: u64, cache_read_tokens: u64, acu: f64) {
+        self.measured_input = input_tokens;
+        self.measured_output = output_tokens;
+        self.measured_cache = cache_read_tokens;
+        if acu > 0.0 {
+            self.acu = acu;
+        }
+    }
+
+    pub fn note_streamed_text(&mut self, chunk_len: usize) {
+        if chunk_len > 0 {
+            self.streamed_out_chars += chunk_len;
+            self.stream_activity = true;
+        }
+    }
+
+    pub fn has_measured(&self) -> bool {
+        self.measured_input > 0 || self.measured_output > 0 || self.acu > 0.0
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestLogEntry {

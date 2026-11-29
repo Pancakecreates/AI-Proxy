@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 pub enum StreamEvent {
     Thinking(String),
     Text(String),
-    Usage { input_tokens: u64, output_tokens: u64 },
+    Usage { input_tokens: u64, output_tokens: u64, cache_read_tokens: u64, acu: f64 },
 }
 
 pub type StreamSink = mpsc::UnboundedSender<StreamEvent>;
@@ -1119,6 +1119,8 @@ impl AcpBackend {
                             let _ = s.send(StreamEvent::Usage {
                                 input_tokens,
                                 output_tokens,
+                                cache_read_tokens,
+                                acu: acu_amount,
                             });
                         }
                     }

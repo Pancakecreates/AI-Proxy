@@ -4,10 +4,10 @@ use crate::db::AppDb;
 use crate::models::{
     format_anthropic_models_list, format_openai_models_list, normalize_effort_value,
 };
-use crate::pricing::{calculate_costs, estimate_tokens_from_chars};
+use crate::pricing::{calculate_costs, error_turn_counters, estimate_tokens_from_chars};
 use crate::router::{BackendRouter, RunTurnError, RunTurnOutput};
 use crate::types::{
-    AppSettings, ImageAttachment, NormalizedMessage, RequestLogEntry, UnifiedTurnRequest,
+    AppSettings, ImageAttachment, NormalizedMessage, PartialUsage, RequestLogEntry, UnifiedTurnRequest,
 };
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -128,7 +128,24 @@ fn record_turn_error(
     est_in_chars: usize,
     prompt_preview: Option<String>,
     err: &RunTurnError,
+    settings: &AppSettings,
+    partial: &PartialUsage,
 ) {
+    let backend_started = err.backend_key.is_some();
+    let (input_tokens, output_tokens, cache_read_tokens, acu, usage_source) =
+        error_turn_counters(backend_started, err.cancelled, partial, est_in_chars);
+    let (cost_usd, api_equivalent_usd) = err
+        .backend_kind
+        .map(|kind| {
+            calculate_costs(
+                settings,
+                kind,
+                err.resolved_model.as_deref().unwrap_or(model.as_str()),
+                input_tokens,
+                output_tokens,
+            )
+        })
+        .unwrap_or((0.0, 0.0));
     record_request_log(
         state,
         RequestLogEntry {
@@ -145,14 +162,14 @@ fn record_turn_error(
             account_label: err.backend_label.clone(),
             status: if err.cancelled { 499 } else { 502 },
             latency_ms,
-            input_tokens: estimate_tokens_from_chars(est_in_chars),
-            output_tokens: 0,
-            cache_read_tokens: 0,
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
             thinking_tokens: 0,
-            usage_source: "estimated".into(),
-            cost_usd: 0.0,
-            api_equivalent_usd: 0.0,
-            acu: 0.0,
+            usage_source: usage_source.into(),
+            cost_usd,
+            api_equivalent_usd,
+            acu,
             error: Some(err.message.clone()),
             prompt_preview,
             response_preview: None,
@@ -544,6 +561,8 @@ async fn anthropic_messages_handler(
                     est_in_chars,
                     prompt_preview,
                     &err,
+                    &s,
+                    &PartialUsage::default(),
                 );
                 anthropic_error(StatusCode::BAD_GATEWAY, "api_error", &err.message)
             }
@@ -592,6 +611,7 @@ async fn anthropic_messages_handler(
             let mut active_idx = 0usize;
             let mut latest_in = 0u64;
             let mut latest_out = 0u64;
+            let mut partial = PartialUsage::default();
             let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             keepalive.tick().await;
@@ -660,6 +680,7 @@ async fn anthropic_messages_handler(
                     ev = rx.recv(), if rx_open => {
                         match ev {
                             Some(StreamEvent::Thinking(chunk)) if !thinking_disabled && !chunk.is_empty() => {
+                                partial.note_streamed_text(chunk.len());
                                 ensure_block("thinking", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
                                 let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                                     json!({
@@ -670,6 +691,7 @@ async fn anthropic_messages_handler(
                                 )));
                             }
                             Some(StreamEvent::Text(chunk)) if !chunk.is_empty() => {
+                                partial.note_streamed_text(chunk.len());
                                 ensure_block("text", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
                                 let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                                     json!({
@@ -679,9 +701,10 @@ async fn anthropic_messages_handler(
                                     }).to_string()
                                 )));
                             }
-                            Some(StreamEvent::Usage { input_tokens, output_tokens }) => {
+                            Some(StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu }) => {
                                 latest_in = input_tokens;
                                 latest_out = output_tokens;
+                                partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                             }
                             Some(_) => {}
                             None => { rx_open = false; }
@@ -699,6 +722,7 @@ async fn anthropic_messages_handler(
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     StreamEvent::Thinking(chunk) if !thinking_disabled && !chunk.is_empty() => {
+                        partial.note_streamed_text(chunk.len());
                         ensure_block("thinking", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
                         let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                             json!({
@@ -709,6 +733,7 @@ async fn anthropic_messages_handler(
                         )));
                     }
                     StreamEvent::Text(chunk) if !chunk.is_empty() => {
+                        partial.note_streamed_text(chunk.len());
                         ensure_block("text", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
                         let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                             json!({
@@ -718,9 +743,10 @@ async fn anthropic_messages_handler(
                             }).to_string()
                         )));
                     }
-                    StreamEvent::Usage { input_tokens, output_tokens } => {
+                    StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
                         latest_in = input_tokens;
                         latest_out = output_tokens;
+                        partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                     }
                     _ => {}
                 }
@@ -807,6 +833,8 @@ async fn anthropic_messages_handler(
                         est_in_chars,
                         prompt_bg,
                         &err,
+                        &settings_bg,
+                        &partial,
                     );
                 }
             }
@@ -966,6 +994,8 @@ async fn openai_chat_handler(
                     est_in_chars,
                     prompt_preview,
                     &err,
+                    &s,
+                    &PartialUsage::default(),
                 );
                 openai_error(StatusCode::BAD_GATEWAY, "server_error", &err.message)
             }
@@ -987,6 +1017,7 @@ async fn openai_chat_handler(
             tokio::pin!(router_fut);
             let mut latest_in = 0u64;
             let mut latest_out = 0u64;
+            let mut partial = PartialUsage::default();
             let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             keepalive.tick().await;
@@ -1018,6 +1049,7 @@ async fn openai_chat_handler(
                     ev = rx.recv(), if rx_open => {
                         match ev {
                             Some(StreamEvent::Thinking(chunk)) if !chunk.is_empty() => {
+                                partial.note_streamed_text(chunk.len());
                                 let _ = sse_tx.send(Ok(Event::default().data(
                                     json!({
                                         "id": req_id_bg,
@@ -1029,6 +1061,7 @@ async fn openai_chat_handler(
                                 )));
                             }
                             Some(StreamEvent::Text(chunk)) if !chunk.is_empty() => {
+                                partial.note_streamed_text(chunk.len());
                                 let _ = sse_tx.send(Ok(Event::default().data(
                                     json!({
                                         "id": req_id_bg,
@@ -1039,9 +1072,10 @@ async fn openai_chat_handler(
                                     }).to_string()
                                 )));
                             }
-                            Some(StreamEvent::Usage { input_tokens, output_tokens }) => {
+                            Some(StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu }) => {
                                 latest_in = input_tokens;
                                 latest_out = output_tokens;
+                                partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                             }
                             Some(_) => {}
                             None => { rx_open = false; }
@@ -1054,17 +1088,26 @@ async fn openai_chat_handler(
             }
 
             while let Ok(ev) = rx.try_recv() {
-                if let StreamEvent::Text(chunk) = ev {
-                    if !chunk.is_empty() {
-                        let _ = sse_tx.send(Ok(Event::default().data(
-                            json!({
-                                "id": req_id_bg,
-                                "object": "chat.completion.chunk",
-                                "created": created,
-                                "model": model_label_bg,
-                                "choices": [{ "index": 0, "delta": { "content": chunk }, "finish_reason": null }]
-                            }).to_string()
-                        )));
+                match ev {
+                    StreamEvent::Text(chunk) => {
+                        partial.note_streamed_text(chunk.len());
+                        if !chunk.is_empty() {
+                            let _ = sse_tx.send(Ok(Event::default().data(
+                                json!({
+                                    "id": req_id_bg,
+                                    "object": "chat.completion.chunk",
+                                    "created": created,
+                                    "model": model_label_bg,
+                                    "choices": [{ "index": 0, "delta": { "content": chunk }, "finish_reason": null }]
+                                }).to_string()
+                            )));
+                        }
+                    }
+                    StreamEvent::Thinking(chunk) => partial.note_streamed_text(chunk.len()),
+                    StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
+                        latest_in = input_tokens;
+                        latest_out = output_tokens;
+                        partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                     }
                 }
             }
@@ -1138,6 +1181,8 @@ async fn openai_chat_handler(
                         est_in_chars,
                         prompt_bg,
                         &err,
+                        &settings_bg,
+                        &partial,
                     );
                 }
             }
@@ -1331,6 +1376,8 @@ async fn openai_responses_handler(
                     est_in_chars,
                     prompt_preview,
                     &err,
+                    &s,
+                    &PartialUsage::default(),
                 );
                 openai_error(StatusCode::BAD_GATEWAY, "server_error", &err.message)
             }
@@ -1374,6 +1421,7 @@ async fn openai_responses_handler(
             tokio::pin!(router_fut);
             let mut latest_in = 0u64;
             let mut latest_out = 0u64;
+            let mut partial = PartialUsage::default();
             let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             keepalive.tick().await;
@@ -1395,12 +1443,14 @@ async fn openai_responses_handler(
                     ev = rx.recv(), if rx_open => {
                         match ev {
                             Some(StreamEvent::Thinking(chunk)) if !chunk.is_empty() => {
+                                partial.note_streamed_text(chunk.len());
                                 emit("response.reasoning_summary_text.delta", json!({
                                     "type": "response.reasoning_summary_text.delta",
                                     "delta": chunk
                                 }));
                             }
                             Some(StreamEvent::Text(chunk)) if !chunk.is_empty() => {
+                                partial.note_streamed_text(chunk.len());
                                 emit("response.output_text.delta", json!({
                                     "type": "response.output_text.delta",
                                     "item_id": msg_id_bg,
@@ -1409,9 +1459,10 @@ async fn openai_responses_handler(
                                     "delta": chunk
                                 }));
                             }
-                            Some(StreamEvent::Usage { input_tokens, output_tokens }) => {
+                            Some(StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu }) => {
                                 latest_in = input_tokens;
                                 latest_out = output_tokens;
+                                partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                             }
                             Some(_) => {}
                             None => { rx_open = false; }
@@ -1424,15 +1475,24 @@ async fn openai_responses_handler(
             }
 
             while let Ok(ev) = rx.try_recv() {
-                if let StreamEvent::Text(chunk) = ev {
-                    if !chunk.is_empty() {
-                        emit("response.output_text.delta", json!({
-                            "type": "response.output_text.delta",
-                            "item_id": msg_id_bg,
-                            "output_index": 0,
-                            "content_index": 0,
-                            "delta": chunk
-                        }));
+                match ev {
+                    StreamEvent::Text(chunk) => {
+                        partial.note_streamed_text(chunk.len());
+                        if !chunk.is_empty() {
+                            emit("response.output_text.delta", json!({
+                                "type": "response.output_text.delta",
+                                "item_id": msg_id_bg,
+                                "output_index": 0,
+                                "content_index": 0,
+                                "delta": chunk
+                            }));
+                        }
+                    }
+                    StreamEvent::Thinking(chunk) => partial.note_streamed_text(chunk.len()),
+                    StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
+                        latest_in = input_tokens;
+                        latest_out = output_tokens;
+                        partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                     }
                 }
             }
@@ -1520,6 +1580,8 @@ async fn openai_responses_handler(
                         est_in_chars,
                         prompt_bg,
                         &err,
+                        &settings_bg,
+                        &partial,
                     );
                 }
             }
@@ -1920,6 +1982,14 @@ mod tests {
             entry.status, 499,
             "user-cancelled request must be logged as 499, got {} ({:?})",
             entry.status, entry.error
+        );
+        assert!(
+            entry.input_tokens > 0,
+            "cancelled in-flight request consumed input tokens and must not be logged as zero"
+        );
+        assert!(
+            entry.output_tokens > 0,
+            "the partial streamed answer was already generated and must not be logged as zero"
         );
         server.abort();
     }

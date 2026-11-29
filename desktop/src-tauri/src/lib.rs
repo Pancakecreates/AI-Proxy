@@ -6,6 +6,7 @@ mod cancel;
 mod codex_client;
 mod commands;
 mod db;
+mod devin_status;
 mod discovery;
 mod external_client;
 mod forward_proxy;

@@ -468,6 +468,8 @@ impl CodexBackend {
                         let _ = s.send(StreamEvent::Usage {
                             input_tokens: inp,
                             output_tokens: out,
+                            cache_read_tokens: cached,
+                            acu: 0.0,
                         });
                     }
                 }

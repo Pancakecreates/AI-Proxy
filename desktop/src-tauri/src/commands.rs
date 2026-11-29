@@ -4,17 +4,17 @@ use crate::db::AppDb;
 use crate::discovery::{app_managed_accounts_dir, detect_all_runtimes, read_antigravity_account_email, resolve_runtime_executable};
 use crate::http_server::{build_http_router, HttpSharedState};
 use crate::models::normalize_effort_value;
-use crate::pricing::{calculate_costs, estimate_tokens_from_chars};
+use crate::pricing::{calculate_costs, error_turn_counters, estimate_tokens_from_chars};
 use crate::quota::{
-    check_simple_auth_status, fetch_antigravity_quota, fetch_codex_quota, fetch_devin_plan,
-    run_acp_authenticate, run_cli_login_command, run_cli_login_interactive,
+    check_simple_auth_status, devin_status_windows_to_quota, fetch_antigravity_quota, fetch_codex_quota,
+    fetch_devin_plan, run_acp_authenticate, run_cli_login_command, run_cli_login_interactive,
 };
 use crate::router::BackendRouter;
 use crate::runtime_installer::install_provider_runtime;
 use crate::types::{
     AccountQuotaReport, AntigravityAccountConfig, AppLogEntry, AppSettings, BackendModelEntry,
     ProviderAccountConfig,
-    ChatMessageRecord, ChatSummary, DetectedRuntimes, NormalizedMessage, ProxyRuntimeStatus,
+    ChatMessageRecord, ChatSummary, DetectedRuntimes, NormalizedMessage, PartialUsage, ProxyRuntimeStatus,
     RequestLogEntry, UnifiedTurnRequest, UsageSummary,
 };
 use chrono::Utc;
@@ -765,6 +765,22 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
                             }
                         }
                     }
+                    "devin" => {
+                        if email.as_deref().map(str::trim).filter(|v| !v.is_empty()).is_none() {
+                            error = Some("Для чтения лимитов Devin укажите email аккаунта — кэши CLI различаются по email.".to_string());
+                        } else {
+                            let extra = [crate::devin_status::profile_cache_dir(&profile_dir)];
+                            if let Some(cache) = crate::devin_status::read_latest_status_cache(email.as_deref(), &extra) {
+                                let tier_label = cache.status.tier_label.clone();
+                                windows = devin_status_windows_to_quota(cache.status.windows);
+                                if let Some(tier) = tier_label {
+                                    label = format!("{label} · {tier}");
+                                }
+                            } else {
+                                error = Some("Кэш лимитов этого Devin-аккаунта пока не найден — запустите его CLI.".to_string());
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1430,16 +1446,21 @@ pub async fn send_chat_message(
     let (tx, mut rx) = mpsc::unbounded_channel::<StreamEvent>();
     let app_stream = app.clone();
     let cid_stream = chat_id.clone();
+    let partial = Arc::new(Mutex::new(PartialUsage::default()));
+    let partial_stream = partial.clone();
     let stream_task = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             match ev {
                 StreamEvent::Thinking(chunk) => {
+                    partial_stream.lock().await.note_streamed_text(chunk.len());
                     let _ = app_stream.emit("chat-stream", json!({ "chatId": cid_stream, "kind": "thinking", "chunk": chunk }));
                 }
                 StreamEvent::Text(chunk) => {
+                    partial_stream.lock().await.note_streamed_text(chunk.len());
                     let _ = app_stream.emit("chat-stream", json!({ "chatId": cid_stream, "kind": "text", "chunk": chunk }));
                 }
-                StreamEvent::Usage { input_tokens, output_tokens } => {
+                StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
+                    partial_stream.lock().await.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                     let _ = app_stream.emit("chat-stream", json!({ "chatId": cid_stream, "kind": "usage", "inputTokens": input_tokens, "outputTokens": output_tokens }));
                 }
             }
@@ -1449,6 +1470,7 @@ pub async fn send_chat_message(
     let turn_res = state.router.run_turn(unified, Some(tx), Some(cancel)).await;
     state.chat_cancels.lock().await.remove(&chat_id);
     let _ = stream_task.await;
+    let partial = *partial.lock().await;
 
     let s = state.settings.read().await.clone();
     match turn_res {
@@ -1511,6 +1533,21 @@ pub async fn send_chat_message(
         }
         Err(err) => {
             let latency_ms = start.elapsed().as_millis() as u64;
+            let backend_started = err.backend_key.is_some();
+            let (in_tok, out_tok, cache_tok, acu, usage_source) =
+                error_turn_counters(backend_started, err.cancelled, &partial, est_chars);
+            let (cost_usd, eq_usd) = err
+                .backend_kind
+                .map(|kind| {
+                    calculate_costs(
+                        &s,
+                        kind,
+                        err.resolved_model.as_deref().unwrap_or(model_id.as_str()),
+                        in_tok,
+                        out_tok,
+                    )
+                })
+                .unwrap_or((0.0, 0.0));
             let _ = state.db.insert_request_log(&RequestLogEntry {
                 id: 0,
                 created_at: Utc::now().to_rfc3339(),
@@ -1523,16 +1560,16 @@ pub async fn send_chat_message(
                 effort: err.effort,
                 backend_key: err.backend_key,
                 account_label: err.backend_label,
-                status: 502,
+                status: if err.cancelled { 499 } else { 502 },
                 latency_ms,
-                input_tokens: estimate_tokens_from_chars(est_chars),
-                output_tokens: 0,
-                cache_read_tokens: 0,
+                input_tokens: in_tok,
+                output_tokens: out_tok,
+                cache_read_tokens: cache_tok,
                 thinking_tokens: 0,
-                usage_source: "estimated".into(),
-                cost_usd: 0.0,
-                api_equivalent_usd: 0.0,
-                acu: 0.0,
+                usage_source: usage_source.into(),
+                cost_usd,
+                api_equivalent_usd: eq_usd,
+                acu,
                 error: Some(err.message.clone()),
                 prompt_preview: Some(content.chars().take(180).collect()),
                 response_preview: None,

@@ -66,3 +66,91 @@ pub fn estimate_tokens_from_chars(chars: usize) -> u64 {
     }
     ((chars as f64) / 3.5).ceil().max(1.0) as u64
 }
+
+pub fn error_turn_counters(
+    backend_started: bool,
+    cancelled: bool,
+    partial: &crate::types::PartialUsage,
+    est_in_chars: usize,
+) -> (u64, u64, u64, f64, &'static str) {
+    let input_tokens = if partial.measured_input > 0 {
+        partial.measured_input
+    } else if backend_started && (cancelled || partial.stream_activity) {
+        estimate_tokens_from_chars(est_in_chars)
+    } else {
+        0
+    };
+    let output_tokens = if partial.measured_output > 0 {
+        partial.measured_output
+    } else {
+        estimate_tokens_from_chars(partial.streamed_out_chars)
+    };
+    let cache_read_tokens = partial.measured_cache;
+    let acu = partial.acu;
+    let usage_source = if partial.has_measured() { "measured" } else { "estimated" };
+    (input_tokens, output_tokens, cache_read_tokens, acu, usage_source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PartialUsage;
+
+    #[test]
+    fn cancelled_in_flight_counts_estimated_input() {
+        let partial = PartialUsage::default();
+        let (inp, out, _, _, src) = error_turn_counters(true, true, &partial, 3500);
+        assert_eq!(inp, 1000);
+        assert_eq!(out, 0);
+        assert_eq!(src, "estimated");
+    }
+
+    #[test]
+    fn measured_usage_always_wins_even_on_error() {
+        let mut partial = PartialUsage::default();
+        partial.note_usage(120_000, 3400, 80_000, 1.75);
+        let (inp, out, cache, acu, src) = error_turn_counters(true, false, &partial, 100);
+        assert_eq!(inp, 120_000);
+        assert_eq!(out, 3400);
+        assert_eq!(cache, 80_000);
+        assert!((acu - 1.75).abs() < f64::EPSILON);
+        assert_eq!(src, "measured");
+    }
+
+    #[test]
+    fn error_before_backend_start_consumes_nothing() {
+        let mut partial = PartialUsage::default();
+        partial.note_streamed_text(0);
+        let (inp, out, _, acu, _) = error_turn_counters(false, false, &partial, 5000);
+        assert_eq!(inp, 0);
+        assert_eq!(out, 0);
+        assert_eq!(acu, 0.0);
+    }
+
+    #[test]
+    fn error_before_backend_start_even_if_cancelled_consumes_nothing() {
+        let partial = PartialUsage::default();
+        let (inp, out, _, _, _) = error_turn_counters(false, true, &partial, 5000);
+        assert_eq!(inp, 0);
+        assert_eq!(out, 0);
+    }
+
+    #[test]
+    fn streamed_partial_output_is_estimated_on_cancel() {
+        let mut partial = PartialUsage::default();
+        partial.note_streamed_text(700);
+        let (inp, out, _, _, _) = error_turn_counters(true, true, &partial, 3500);
+        assert_eq!(inp, 1000);
+        assert_eq!(out, 200);
+    }
+
+    #[test]
+    fn mid_stream_error_with_activity_counts_input_but_not_before_start() {
+        let mut partial = PartialUsage::default();
+        partial.note_streamed_text(70);
+        let (inp, _, _, _, _) = error_turn_counters(true, false, &partial, 3500);
+        assert_eq!(inp, 1000);
+        let (inp_none, _, _, _, _) = error_turn_counters(true, false, &PartialUsage::default(), 3500);
+        assert_eq!(inp_none, 0);
+    }
+}

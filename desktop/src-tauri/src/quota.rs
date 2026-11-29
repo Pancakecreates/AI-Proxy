@@ -206,6 +206,25 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
     report
 }
 
+pub fn devin_status_windows_to_quota(windows: Vec<crate::devin_status::DevinStatusWindow>) -> Vec<QuotaWindowInfo> {
+    windows
+        .into_iter()
+        .map(|window| {
+            let remaining = window.remaining_percent.clamp(0.0, 100.0);
+            QuotaWindowInfo {
+                label: window.label,
+                used_percent: ((100.0 - remaining) * 10.0).round() / 10.0,
+                remaining_percent: (remaining * 10.0).round() / 10.0,
+                resets_at: window.reset_at_unix.and_then(|secs| {
+                    chrono::DateTime::from_timestamp(secs as i64, 0).map(|dt| dt.to_rfc3339())
+                }),
+                window_minutes: window.window_minutes,
+                models: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
     let now = Utc::now().to_rfc3339();
     let mut report = AccountQuotaReport {
@@ -238,20 +257,24 @@ pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
     .map(str::to_string);
     crate::net::apply_proxy_env(&mut cmd, proxy.as_deref(), &std::collections::HashMap::new());
     let output = match tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => out,
-        _ => {
-            report.error = Some("Не удалось прочитать тариф Devin через CLI".to_string());
-            return report;
-        }
+        Ok(Ok(out)) if out.status.success() => Some(out),
+        _ => None,
     };
+    let auth_status_failed = output.is_none();
 
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let text = output
+        .as_ref()
+        .map(|out| {
+            format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+        .unwrap_or_default();
     let mut tier: Option<String> = None;
     let mut plan: Option<String> = None;
+    let mut email: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(value) = trimmed.strip_prefix("Tier:") {
@@ -264,6 +287,36 @@ pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
             if !value.is_empty() {
                 plan = Some(value.to_string());
             }
+        } else if let Some(value) = trimmed.strip_prefix("Email:") {
+            let value = value.trim();
+            if !value.is_empty() {
+                email = Some(value.to_string());
+            }
+        }
+    }
+    report.email = email.clone();
+
+    let cache = crate::devin_status::read_latest_status_cache(email.as_deref(), &[]);
+    if let Some(cache) = cache {
+        if report.email.is_none() {
+            report.email = cache.status.email.clone();
+        }
+        if tier.is_none() && plan.is_none() {
+            if let Some(cache_tier) = cache.status.tier_label.clone() {
+                tier = Some(cache_tier);
+            }
+        }
+        let age_secs = Utc::now().timestamp().saturating_sub(cache.fetched_at_secs as i64);
+        report.windows = devin_status_windows_to_quota(cache.status.windows);
+        if age_secs > 15 * 60 {
+            let age_text = if age_secs >= 90 * 60 {
+                format!("{} ч", age_secs / 3600)
+            } else {
+                format!("{} мин", age_secs / 60)
+            };
+            report.error = Some(format!(
+                "Лимиты Devin обновлялись {age_text} назад — запустите Devin CLI для свежих значений."
+            ));
         }
     }
 
@@ -274,9 +327,13 @@ pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
         } else {
             format!("Devin · {value}")
         };
-        report.error = Some("CLI не отдаёт остаток лимитов — показан только тариф аккаунта.".to_string());
-    } else if report.signed_in {
-        report.error = Some("CLI не отдаёт остаток лимитов.".to_string());
+    }
+    if report.windows.is_empty() && report.signed_in {
+        report.error = Some(if auth_status_failed {
+            "Не удалось прочитать статус Devin CLI, а локальный кэш лимитов не найден.".to_string()
+        } else {
+            "Локальный кэш лимитов Devin не найден — запустите Devin CLI, чтобы он обновил статус.".to_string()
+        });
     }
     report
 }

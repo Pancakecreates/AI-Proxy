@@ -349,6 +349,8 @@ impl ExternalBackend {
             let _ = s.send(StreamEvent::Usage {
                 input_tokens: usage_in,
                 output_tokens: usage_out,
+                cache_read_tokens: cache_read,
+                acu: 0.0,
             });
         }
 
