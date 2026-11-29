@@ -16,3 +16,4 @@ desktop/installer/target/
 .serena/
 .shot*.png
 .ui-shot*.png
+shots/

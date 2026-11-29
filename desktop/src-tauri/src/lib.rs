@@ -80,8 +80,18 @@ fn position_and_show_tray_window(
         .flatten()
         .map(|m| m.scale_factor())
         .unwrap_or(1.0);
-    let win_w = (TRAY_WIDTH * scale).round() as i32;
-    let win_h = (TRAY_HEIGHT * scale).round() as i32;
+    // The frontend shrinks the popup to the content size; positioning uses
+    // the real physical size, otherwise the popup would float too far from
+    // the icon.
+    let (win_w, win_h) = win
+        .inner_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or_else(|_| {
+            (
+                (TRAY_WIDTH * scale).round() as i32,
+                (TRAY_HEIGHT * scale).round() as i32,
+            )
+        });
 
     let mut x = click_pos.x.round() as i32 - win_w / 2;
     let mut y = click_pos.y.round() as i32 - win_h - (10.0 * scale).round() as i32;

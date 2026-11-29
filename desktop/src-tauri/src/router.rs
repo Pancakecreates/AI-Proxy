@@ -4,7 +4,7 @@ use crate::codex_client::CodexBackend;
 use crate::external_client::ExternalBackend;
 use crate::discovery::resolve_runtime_executable;
 use crate::models::{
-    assign_unique_display_names, decode_gateway_model_id, peel_effort_and_speed_suffixes,
+    assign_unique_display_names, decode_gateway_model_id, peel_effort_and_speed_suffixes, to_gateway_model_id,
 };
 use crate::pricing::{default_api_pricing, estimate_tokens_from_chars, uses_per_token_billing};
 use crate::types::{
@@ -109,12 +109,27 @@ fn is_flex_model_slug(slug: &str) -> bool {
     slug.eq_ignore_ascii_case(FLEX_MODEL_ID) || slug.eq_ignore_ascii_case(FLEX_ALT_MODEL_ID)
 }
 
+/// Catalog aliases with an effort/speed suffix (like the free SWE ones at
+/// `<base>-max`) keep the base native_id: when the probe matches the entry
+/// exactly but carries a suffix beyond its id, the suffix becomes a hint.
+fn implied_effort_speed_for_entry(probe: &str, m: &BackendModelEntry) -> (Option<ThoughtLevel>, Option<SpeedMode>) {
+    let probe_slug = decode_gateway_model_id(probe).unwrap_or_else(|| probe.to_string());
+    let (probe_base, probe_eff, probe_spd) = peel_effort_and_speed_suffixes(&probe_slug);
+    let implies = probe_base != probe_slug
+        && (probe_base.eq_ignore_ascii_case(&m.native_id)
+            || probe_base.eq_ignore_ascii_case(&m.qualified_id));
+    (
+        if implies { probe_eff } else { None },
+        if implies { probe_spd } else { None },
+    )
+}
+
 fn flex_catalog_entry(max_input_tokens: u64) -> BackendModelEntry {
     BackendModelEntry {
         id: FLEX_MODEL_ID.to_string(),
         name: "AI Proxy Flex".to_string(),
         display_name: "AI Proxy Flex".to_string(),
-        gateway_id: FLEX_MODEL_ID.to_string(),
+        gateway_id: to_gateway_model_id(FLEX_MODEL_ID, true),
         supports_images: true,
         description: "Cost-aware routing across enabled models".to_string(),
         backend_key: "flex".to_string(),
@@ -1108,7 +1123,8 @@ impl BackendRouter {
                     m.qualified_id.eq_ignore_ascii_case(probe) || m.gateway_id.eq_ignore_ascii_case(probe)
                 }) {
                     if let Some(b) = backends.iter().find(|b| b.key() == m.backend_key) {
-                        return Ok((b.clone(), m.native_id.clone(), None, None, m.qualified_id.clone()));
+                        let (hint_eff, hint_spd) = implied_effort_speed_for_entry(probe, m);
+                        return Ok((b.clone(), m.native_id.clone(), hint_eff, hint_spd, m.qualified_id.clone()));
                     }
                 }
             }
@@ -1364,6 +1380,38 @@ mod tests {
             supported_speeds: vec![],
             is_free: free,
         }
+    }
+
+    #[test]
+    fn flex_gateway_id_is_claude_compatible_and_decodes_to_flex() {
+        let entry = flex_catalog_entry(262_144);
+        assert_eq!(entry.gateway_id, "claude-fable-acp-flex");
+        assert!(crate::models::is_claude_desktop_compatible_id(&entry.gateway_id));
+        assert_eq!(decode_gateway_model_id(&entry.gateway_id).as_deref(), Some(FLEX_MODEL_ID));
+    }
+
+    #[test]
+    fn effort_alias_implies_hint_but_base_variant_does_not() {
+        // The SWE-max alias entry: qualified carries the suffix, native is the base.
+        let mut alias = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
+        alias.qualified_id = "swe-2-1-medium-max".into();
+        alias.id = alias.qualified_id.clone();
+        alias.gateway_id = crate::models::to_gateway_model_id("swe-2-1-medium-max", false);
+        let (eff, spd) = implied_effort_speed_for_entry(&alias.qualified_id, &alias);
+        assert_eq!(eff, Some(ThoughtLevel::Max));
+        assert_eq!(spd, None);
+        // the hint also comes through the gateway id (claude-fable-acp- prefix)
+        let (eff2, _) = implied_effort_speed_for_entry(&alias.gateway_id, &alias);
+        assert_eq!(eff2, Some(ThoughtLevel::Max));
+        // the base entry does NOT imply effort: -medium is part of the id itself
+        let base = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
+        let (eff3, spd3) = implied_effort_speed_for_entry("swe-2-1-medium", &base);
+        assert_eq!(eff3, None);
+        assert_eq!(spd3, None);
+        // and neither does a native model that already is an effort variant
+        let variant = flex_test_model("claude-sonnet-5-5-high", BackendKind::Devin, false, 200_000);
+        let (eff4, _) = implied_effort_speed_for_entry("claude-sonnet-5-5-high", &variant);
+        assert_eq!(eff4, None);
     }
 
     #[test]

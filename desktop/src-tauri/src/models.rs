@@ -117,6 +117,42 @@ pub fn is_free_opencode_model(id: &str, name: &str) -> bool {
     norm_name == "free" || norm_name.ends_with(" free")
 }
 
+/// SWE families Cognition offers at no cost: swe-2*, except the lightning
+/// speed variants, which are billed. swe-1.x and the fusion leads are billed
+/// too. Checked against `devin models list` (CLI 3000.x, 2026-11).
+pub fn is_free_devin_model_id(id: &str) -> bool {
+    let lower = id.trim().to_lowercase();
+    if lower.contains("lightning") {
+        return false;
+    }
+    lower == "swe-2" || lower.starts_with("swe-2-")
+}
+
+/// Catalog aliases `<qualified>-max` for the free Devin SWE models that
+/// support max. The alias keeps the base native_id: resolution returns the
+/// base with effort=max, applied through the ACP session thought-level
+/// config — which is how Devin receives effort. Only max gets an alias: it
+/// is the level worth pinning on free capacity, and one alias per level
+/// would triple the catalog.
+pub fn devin_free_max_aliases(entries: &[BackendModelEntry]) -> Vec<BackendModelEntry> {
+    entries
+        .iter()
+        .filter(|e| is_free_devin_model_id(&e.native_id) && e.supported_efforts.contains(&ThoughtLevel::Max))
+        .map(|e| {
+            let mut alias = e.clone();
+            alias.qualified_id = format!("{}-max", e.qualified_id);
+            alias.id = alias.qualified_id.clone();
+            alias.display_name = format!("{} Max", e.display_name);
+            alias.name = alias.display_name.clone();
+            let force_alias = e.qualified_id != e.native_id;
+            alias.gateway_id = to_gateway_model_id(&alias.qualified_id, force_alias);
+            alias.description = format!("{} (free, max effort)", e.description).chars().take(100).collect();
+            alias.supported_efforts = vec![ThoughtLevel::Max];
+            alias
+        })
+        .collect()
+}
+
 pub fn filter_opencode_models(
     models: &[RawModelEntry],
     mode: OpenCodeFilterMode,
@@ -468,6 +504,8 @@ pub fn infer_model_brand(id: &str, backend_kind: BackendKind) -> &'static str {
         "kimi"
     } else if backend_kind == BackendKind::Hermes || lower.contains("hermes") {
         "hermes"
+    } else if lower.starts_with("kilo/") {
+        "kilo"
     } else {
         "devin"
     }
@@ -850,6 +888,70 @@ mod tests {
         let supported = [ThoughtLevel::Medium, ThoughtLevel::High, ThoughtLevel::Max];
         assert_eq!(fit_supported_effort(Some(ThoughtLevel::Xhigh), &supported), Some(ThoughtLevel::Max));
         assert_eq!(fit_supported_effort(Some(ThoughtLevel::Low), &supported), Some(ThoughtLevel::Medium));
+    }
+
+    #[test]
+    fn free_devin_models_cover_only_swe2_without_lightning() {
+        for (id, expected) in [
+            ("swe-2-1-medium", true),
+            ("swe-2-1-max", true),
+            ("swe-2-high", true),
+            ("swe-2-flash-medium", true),
+            ("swe-2", true),
+            ("swe-2-1-lightning", false),
+            ("swe-2-lightning-medium", false),
+            ("swe-1-7-medium", false),
+            ("swe-1-6", false),
+            ("fusion-claude-opus-5-5-medium-sidekick-swe-2-1-medium", false),
+            ("claude-sonnet-5-5", false),
+        ] {
+            assert_eq!(is_free_devin_model_id(id), expected, "id {id}");
+        }
+    }
+
+    #[test]
+    fn devin_free_max_aliases_pin_max_and_keep_base_native() {
+        fn entry(native: &str, efforts: Vec<ThoughtLevel>) -> BackendModelEntry {
+            BackendModelEntry {
+                id: native.to_string(),
+                name: native.to_string(),
+                display_name: native.to_string(),
+                gateway_id: native.to_string(),
+                supports_images: false,
+                description: format!("Devin: {native}"),
+                backend_key: "devin".to_string(),
+                backend_kind: BackendKind::Devin,
+                backend_label: "Devin".to_string(),
+                native_id: native.to_string(),
+                qualified_id: native.to_string(),
+                brand: "devin".to_string(),
+                max_input_tokens: 262_144,
+                max_tokens: 64_000,
+                supported_efforts: efforts,
+                supported_speeds: vec![],
+                is_free: true,
+            }
+        }
+        let full = vec![ThoughtLevel::Medium, ThoughtLevel::High, ThoughtLevel::Max];
+        let entries = vec![
+            entry("swe-2-1-medium", full.clone()),
+            entry("swe-2-high", full.clone()),
+            entry("swe-2-flash-medium", vec![ThoughtLevel::Medium, ThoughtLevel::High]),
+            entry("swe-1-7-medium", full.clone()),
+            entry("claude-sonnet-5-5", full.clone()),
+        ];
+        let aliases = devin_free_max_aliases(&entries);
+        assert_eq!(aliases.len(), 2, "only the free ones with max support: {aliases:?}");
+        let a = aliases.iter().find(|a| a.qualified_id == "swe-2-1-medium-max").unwrap();
+        assert_eq!(a.native_id, "swe-2-1-medium");
+        assert_eq!(a.supported_efforts, vec![ThoughtLevel::Max]);
+        assert_eq!(a.display_name, "swe-2-1-medium Max");
+        assert_eq!(decode_gateway_model_id(&a.gateway_id).as_deref(), Some("swe-2-1-medium-max"));
+        assert!(is_claude_desktop_compatible_id(&a.gateway_id));
+        // no alias without max support, nor for billed or claude models
+        assert!(!aliases.iter().any(|a| a.qualified_id == "swe-2-flash-medium-max"));
+        assert!(!aliases.iter().any(|a| a.native_id == "swe-1-7-medium"));
+        assert!(!aliases.iter().any(|a| a.native_id == "claude-sonnet-5-5"));
     }
 
     #[test]

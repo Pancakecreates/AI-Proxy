@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { ExternalLink, Power, RotateCw } from "lucide-react";
 import { Switch } from "./components/ui/Switch";
 import { I18nProvider, useI18n } from "./i18n";
@@ -24,6 +24,31 @@ const TrayMenuInner: React.FC = () => {
   const [status, setStatus] = useState<ProxyRuntimeStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    let frame = 0;
+    const syncWindowSize = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const rect = el.getBoundingClientRect();
+        const width = Math.ceil(rect.width);
+        const height = Math.ceil(rect.height);
+        if (width > 0 && height > 0) {
+          getCurrentWindow().setSize(new LogicalSize(width, height)).catch(() => {});
+        }
+      });
+    };
+    syncWindowSize();
+    const observer = new ResizeObserver(syncWindowSize);
+    observer.observe(el);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, []);
 
   const refresh = () => {
     invoke<ProxyRuntimeStatus>("get_proxy_status").then(setStatus).catch(() => {});
@@ -105,8 +130,8 @@ const TrayMenuInner: React.FC = () => {
   };
 
   return (
-    <div className="h-dvh w-screen select-none bg-[var(--bg-elevated)]">
-      <div className="h-full w-full bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
+    <div ref={rootRef} className="w-screen select-none bg-[var(--bg-elevated)]">
+      <div className="w-full bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
         <div className="px-3 py-2 border-b bg-[var(--sidebar-bg)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
@@ -161,7 +186,7 @@ const TrayMenuInner: React.FC = () => {
           </div>
         )}
 
-        <div className="p-1.5 flex-1 flex flex-col justify-between">
+        <div className="p-1.5 flex flex-col">
           <div className="space-y-0.5">
             <button
               type="button"

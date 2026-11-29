@@ -733,10 +733,15 @@ impl AcpBackend {
                     to_gateway_model_id(&qualified_id, true)
                 };
 
-                let is_free = self.cfg.kind != BackendKind::Grok
-                    && (self.cfg.kind != BackendKind::Opencode
-                        || is_free_opencode_model(&m.id, &m.name)
-                        || m.id.to_lowercase().starts_with("opencode-go/"));
+                let is_free = match self.cfg.kind {
+                    BackendKind::Grok => false,
+                    BackendKind::Opencode => {
+                        is_free_opencode_model(&m.id, &m.name)
+                            || m.id.to_lowercase().starts_with("opencode-go/")
+                    }
+                    BackendKind::Devin => crate::models::is_free_devin_model_id(&m.id),
+                    _ => true,
+                };
 
                 BackendModelEntry {
                     id: qualified_id.clone(),
@@ -766,6 +771,7 @@ impl AcpBackend {
         let mut entries: Vec<BackendModelEntry> = entries;
         if self.cfg.kind == BackendKind::Devin {
             crate::models::apply_devin_variant_efforts(&mut entries);
+            entries.extend(crate::models::devin_free_max_aliases(&entries));
         }
         entries
     }
