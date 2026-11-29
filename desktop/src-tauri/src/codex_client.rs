@@ -192,12 +192,12 @@ impl CodexBackend {
             crate::net::apply_proxy_env(&mut cmd, proxy.as_deref(), &self.env_overrides);
             if spoof_identity {
                 if let Some(dir) = &self.identity_profile_dir {
-                    let rotated = crate::accounts::randomize_profile_identity(dir);
+                    let rotated = crate::accounts::enforce_stable_profile_identity(dir);
                     if rotated > 0 {
                         (self.log)(
                             "info",
                             "codex",
-                            &format!("Подмена идентификаторов: ротировано файлов machine-id: {rotated}"),
+                            &format!("Подмена идентификаторов: стабильный machine-id: обновлено файлов: {rotated}"),
                         );
                     }
                 }

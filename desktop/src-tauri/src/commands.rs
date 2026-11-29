@@ -1766,57 +1766,86 @@ pub struct ProxyTestResult {
     pub latency_ms: u64,
     pub external_ip: Option<String>,
     #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
     pub provider_status: Option<u16>,
     #[serde(default)]
     pub geo_blocked: Option<bool>,
+    /// false — хост провайдера по этому пути вообще недоступен (DNS/TCP/TLS).
+    #[serde(default)]
+    pub provider_reachable: Option<bool>,
 }
 
+/// Проверяет путь к провайдеру: через заданный прокси, а при пустом адресе —
+/// напрямую. Выходной IP и страну берёт с ipwho.is (одним запросом, без ключа);
+/// при его недоступности откатывается на ipify без страны. Затем пробует
+/// API-хост провайдера и распознаёт региональную блокировку по телу ответа.
 #[tauri::command]
 pub async fn test_proxy_connection(proxy_url: String, provider: Option<String>) -> Result<ProxyTestResult, String> {
+    let direct = proxy_url.trim().is_empty();
     let client = crate::net::build_client(
         Some(&proxy_url),
         Some(std::time::Duration::from_secs(15)),
         None,
     )?;
+    let path_label = if direct { "напрямую" } else { "через прокси" };
     let started = std::time::Instant::now();
-    let resp = client
-        .get("https://api.ipify.org")
-        .send()
-        .await
-        .map_err(|e| format!("Соединение через прокси не удалось: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Проверочный запрос через прокси вернул HTTP {}", resp.status()));
+
+    let mut ip = String::new();
+    let mut country: Option<String> = None;
+    let mut ip_ok = false;
+    if let Ok(resp) = client.get("https://ipwho.is/").send().await {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if json.get("success").and_then(|v| v.as_bool()).unwrap_or(true) {
+                    if let Some(v) = json.get("ip").and_then(|v| v.as_str()) {
+                        ip = v.chars().take(64).collect();
+                        ip_ok = true;
+                    }
+                    if let Some(c) = json.get("country_code").and_then(|v| v.as_str()) {
+                        country = Some(c.chars().take(8).collect());
+                    }
+                }
+            }
+        }
     }
-    let body = resp.text().await.unwrap_or_default();
-    let ip = body.trim().chars().take(64).collect::<String>();
+    if !ip_ok {
+        // Фолбэк без страны: главное — вообще доказать связность пути.
+        let resp = client
+            .get("https://api.ipify.org")
+            .send()
+            .await
+            .map_err(|e| format!("Соединение {path_label} не удалось: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Проверочный запрос {path_label} вернул HTTP {}", resp.status()));
+        }
+        let body = resp.text().await.unwrap_or_default();
+        ip = body.trim().chars().take(64).collect();
+    }
     let latency_ms = started.elapsed().as_millis() as u64;
 
     // When a provider is given, also probe its API host through the proxy:
     // a working proxy is useless for the user if the provider still answers
-    // with a location block.
+    // with a location block. Geo-block and host-unreachable come back as
+    // structured fields rather than errors so the UI can render per-state
+    // badges without parsing message text.
     let mut provider_status = None;
     let mut geo_blocked = None;
+    let mut provider_reachable = None;
     if let Some(key) = provider.as_deref() {
         if let Some(url) = crate::net::provider_probe_url(key) {
             match client.get(url).send().await {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
-                    let blocked = crate::net::is_geo_block_error(&body);
-                    geo_blocked = Some(blocked);
+                    geo_blocked = Some(crate::net::is_geo_block_error(&body));
                     // Any response at all proves reachability; 5xx means the
                     // host itself struggled, which is still not a proxy failure.
                     provider_status = Some(status);
-                    if blocked {
-                        return Err(format!(
-                            "Прокси работает, но провайдер всё равно отвечает региональной блокировкой — выберите прокси другой страны"
-                        ));
-                    }
+                    provider_reachable = Some(true);
                 }
-                Err(e) => {
-                    return Err(format!(
-                        "Прокси работает, но хост провайдера через него недоступен: {e}"
-                    ));
+                Err(_) => {
+                    provider_reachable = Some(false);
                 }
             }
         }
@@ -1825,8 +1854,10 @@ pub async fn test_proxy_connection(proxy_url: String, provider: Option<String>) 
     Ok(ProxyTestResult {
         latency_ms,
         external_ip: if ip.is_empty() { None } else { Some(ip) },
+        country,
         provider_status,
         geo_blocked,
+        provider_reachable,
     })
 }
 

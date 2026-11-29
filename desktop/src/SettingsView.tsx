@@ -31,7 +31,7 @@ import {
   Switch,
 } from "./components/ui";
 import { useI18n } from "./i18n";
-import { ProxySettingsPanel, ProxyTestButton, SystemProxyPanel } from "./ExternalProvidersPanel";
+import { ProviderPathProbe, ProxySettingsPanel, SystemProxyPanel } from "./ExternalProvidersPanel";
 import { RouterProxyPanel, defaultRouterRules } from "./RouterProxyPanel";
 import { AppProxyPanel } from "./AppProxyPanel";
 
@@ -614,6 +614,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     const current = draft.providerProxies?.[rowKey];
                     const mode = current?.mode ?? "inherit";
                     const identity: IdentityMode = current?.identityMode ?? "inherit";
+                    // Эффективный путь строки по цепочке аккаунт → провайдер → глобальный,
+                    // как в net::resolve_provider_proxy на бэкенде.
+                    const levelAnswer = (cfg: { mode: ProxyMode; proxyUrl: string | null } | undefined): string | undefined => {
+                      if (!cfg) return undefined;
+                      if (cfg.mode === "disabled") return "";
+                      if (cfg.mode === "custom" && cfg.proxyUrl?.trim()) return cfg.proxyUrl.trim();
+                      return undefined;
+                    };
+                    const providerPart = rowKey.split(":")[0] ?? rowKey;
+                    const accountScoped = providerPart.length !== rowKey.length;
+                    let effectiveProxy: string | undefined;
+                    if (accountScoped) effectiveProxy = levelAnswer(draft.providerProxies?.[rowKey]);
+                    if (effectiveProxy === undefined) effectiveProxy = levelAnswer(draft.providerProxies?.[providerPart]);
+                    if (effectiveProxy === undefined) effectiveProxy = draft.proxyUrl?.trim() || "";
+                    // Строка аккаунта без своего переопределения наследует путь провайдера —
+                    // её бейдж продублировал бы провайдерский, поэтому показываем пробу
+                    // на аккаунтах только с собственным ответом (custom/disabled).
+                    const accountHasOwnAnswer = isAccount && levelAnswer(draft.providerProxies?.[rowKey]) !== undefined;
+                    const showProbe = !isAccount || accountHasOwnAnswer;
                     const setEntry = (patch: Partial<{ mode: ProxyMode; proxyUrl: string | null; identityMode: IdentityMode }>) => {
                       const next = { ...(draft.providerProxies ?? {}) };
                       const merged = {
@@ -677,8 +696,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               placeholder="http://host:8080"
                               className="min-w-36 flex-1"
                             />
-                            <ProxyTestButton proxyUrl={current?.proxyUrl ?? ""} provider={rowKey} />
                           </>
+                        )}
+                        {showProbe && (
+                          <ProviderPathProbe providerKey={rowKey} proxyUrl={effectiveProxy} />
                         )}
                         <span className="ml-auto flex items-center gap-1">
                           <Shield className="size-3 text-[var(--fg-subtle)]" />

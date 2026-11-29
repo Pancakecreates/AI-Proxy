@@ -542,7 +542,7 @@ async fn anthropic_messages_handler(
                     "id": req_id,
                     "type": "message",
                     "role": "assistant",
-                    "model": res.model_id,
+                    "model": model_label,
                     "content": content,
                     "stop_reason": res.stop_reason,
                     "stop_sequence": null,
@@ -921,7 +921,6 @@ async fn openai_chat_handler(
                 let bkey = out.backend_key;
                 let blabel = out.backend_label;
                 let bkind = out.backend_kind;
-                let resolved_qid = out.resolved_qid;
                 let eff = out.effective_effort;
                 let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else { estimate_tokens_from_chars(est_in_chars) };
                 let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
@@ -936,7 +935,7 @@ async fn openai_chat_handler(
                         protocol: "openai-chat".into(),
                         method: "POST".into(),
                         path: path_str,
-                        model: model_label,
+                        model: model_label.clone(),
                         resolved_model: Some(res.model_id.clone()),
                         effort: eff.clone(),
                         backend_key: Some(bkey),
@@ -969,7 +968,7 @@ async fn openai_chat_handler(
                     "id": req_id,
                     "object": "chat.completion",
                     "created": created,
-                    "model": resolved_qid,
+                    "model": model_label,
                     "choices": [{
                         "index": 0,
                         "message": msg_obj,
@@ -1118,8 +1117,7 @@ async fn openai_chat_handler(
                     let bkey = out.backend_key;
                     let blabel = out.backend_label;
                     let bkind = out.backend_kind;
-                    let resolved_qid = out.resolved_qid;
-                    let eff = out.effective_effort;
+                        let eff = out.effective_effort;
                     let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else if latest_in > 0 { latest_in } else { estimate_tokens_from_chars(est_in_chars) };
                     let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else if latest_out > 0 { latest_out } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
                     let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok);
@@ -1129,7 +1127,7 @@ async fn openai_chat_handler(
                             "id": req_id_bg,
                             "object": "chat.completion.chunk",
                             "created": created,
-                            "model": resolved_qid,
+                            "model": model_label_bg,
                             "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
                             "usage": { "prompt_tokens": in_tok, "completion_tokens": out_tok, "total_tokens": in_tok + out_tok }
                         }).to_string()
@@ -1292,7 +1290,6 @@ async fn openai_responses_handler(
                 let bkey = out.backend_key;
                 let blabel = out.backend_label;
                 let bkind = out.backend_kind;
-                let resolved_qid = out.resolved_qid;
                 let eff = out.effective_effort;
                 let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else { estimate_tokens_from_chars(est_in_chars) };
                 let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
@@ -1307,7 +1304,7 @@ async fn openai_responses_handler(
                         protocol: "openai-responses".into(),
                         method: "POST".into(),
                         path: path_str,
-                        model: model_label,
+                        model: model_label.clone(),
                         resolved_model: Some(res.model_id.clone()),
                         effort: eff.clone(),
                         backend_key: Some(bkey),
@@ -1354,7 +1351,7 @@ async fn openai_responses_handler(
                     "object": "response",
                     "created_at": created_at,
                     "status": "completed",
-                    "model": resolved_qid,
+                    "model": model_label,
                     "output": output,
                     "output_text": res.assistant_text,
                     "usage": {
@@ -1503,8 +1500,7 @@ async fn openai_responses_handler(
                     let bkey = out.backend_key;
                     let blabel = out.backend_label;
                     let bkind = out.backend_kind;
-                    let resolved_qid = out.resolved_qid;
-                    let eff = out.effective_effort;
+                        let eff = out.effective_effort;
                     let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else if latest_in > 0 { latest_in } else { estimate_tokens_from_chars(est_in_chars) };
                     let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else if latest_out > 0 { latest_out } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
                     let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok);
@@ -1523,7 +1519,7 @@ async fn openai_responses_handler(
                             "object": "response",
                             "created_at": created_at,
                             "status": "completed",
-                            "model": resolved_qid,
+                            "model": model_label_bg,
                             "output": [{
                                 "id": msg_id_bg,
                                 "type": "message",

@@ -169,26 +169,71 @@ fn collect_identity_artifacts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) 
     }
 }
 
-/// Подмена machine-identity внутри управляемого профиля аккаунта: находит
-/// известные файлы идентификаторов, чьё содержимое уже выглядит как UUID,
-/// и перезаписывает их свежими случайными UUID. Возвращает число ротированных
-/// файлов. Никогда не трогает ничего вне переданной директории профиля —
-/// дефолтный (неизолированный) профиль пользователя сюда не передают.
-pub fn randomize_profile_identity(profile_dir: &Path) -> usize {
+/// Подмена machine-identity внутри управляемого профиля аккаунта.
+///
+/// Семантика — стабильная машина на аккаунт, а не ротация на каждый запуск:
+/// для каждого файла-артефакта один раз генерируется случайный UUID, он
+/// запоминается в `.aipx-machine-ids` внутри профиля и дальше только
+/// *восстанавливается*, если CLI его перезаписал или перевыпустил. Аккаунт
+/// выглядит одной и той же физической машиной между перезапусками (постоянная
+/// смена machine-id — сама по себе бот-сигнал), а разные аккаунты получают
+/// разные идентификаторы, так что провайдер не связывает их между собой и с
+/// основной машиной пользователя.
+///
+/// Возвращает число перезаписанных файлов. Никогда не трогает ничего вне
+/// переданной директории профиля — дефолтный (неизолированный) профиль
+/// пользователя сюда не передают.
+pub fn enforce_stable_profile_identity(profile_dir: &Path) -> usize {
+    let store_path = profile_dir.join(".aipx-machine-ids");
+    let mut assignments: Vec<(String, String)> = std::fs::read_to_string(&store_path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (k, v) = line.split_once('=')?;
+            if k.is_empty() || !looks_like_uuid(v) { None } else { Some((k.to_string(), v.to_string())) }
+        })
+        .collect();
+
     let mut artifacts = Vec::new();
     collect_identity_artifacts(profile_dir, 0, &mut artifacts);
-    let mut rotated = 0;
+    let mut rewritten = 0;
+    let mut dirty = false;
     for path in artifacts {
+        if path == store_path {
+            continue;
+        }
         let Ok(content) = std::fs::read_to_string(&path) else { continue };
         if !looks_like_uuid(&content) {
             continue;
         }
-        let fresh = uuid::Uuid::new_v4().to_string();
-        if std::fs::write(&path, fresh).is_ok() {
-            rotated += 1;
+        let rel = path
+            .strip_prefix(profile_dir)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.to_string_lossy().to_string());
+        let desired = match assignments.iter().find(|(k, _)| k == &rel) {
+            Some((_, v)) => v.clone(),
+            None => {
+                let fresh = uuid::Uuid::new_v4().to_string();
+                assignments.push((rel, fresh.clone()));
+                dirty = true;
+                fresh
+            }
+        };
+        if content.trim() != desired {
+            if std::fs::write(&path, &desired).is_ok() {
+                rewritten += 1;
+            }
         }
     }
-    rotated
+    if dirty {
+        let body = assignments
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = std::fs::write(&store_path, body);
+    }
+    rewritten
 }
 
 #[cfg(test)]
@@ -248,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn randomize_profile_identity_rotates_only_uuid_artifacts_inside_profile() {
+    fn stable_identity_rewrites_once_and_keeps_uuid_stable() {
         let root = std::env::temp_dir().join(format!("aipx-idtest-{}", uuid::Uuid::new_v4()));
         let nested = root.join("home").join(".gemini");
         std::fs::create_dir_all(&nested).unwrap();
@@ -262,27 +307,43 @@ mod tests {
         let other = nested.join("settings.json");
         std::fs::write(&other, "{}").unwrap();
 
-        let rotated = randomize_profile_identity(&root);
-        assert_eq!(rotated, 1);
+        let rewritten = enforce_stable_profile_identity(&root);
+        assert_eq!(rewritten, 1);
 
-        let after = std::fs::read_to_string(&artifact).unwrap();
-        assert_ne!(after, original, "artifact must be rotated to a fresh uuid");
-        assert!(looks_like_uuid(&after), "rotated value must remain a valid uuid");
+        let stable = std::fs::read_to_string(&artifact).unwrap();
+        assert_ne!(stable, original, "artifact must be replaced by the profile-owned uuid");
+        assert!(looks_like_uuid(&stable), "replacement must remain a valid uuid");
         assert_eq!(std::fs::read_to_string(&odd).unwrap(), "not-a-uuid-content");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
 
-        // Второй прогон снова ротирует — свежий uuid на каждый запуск.
-        let rotated2 = randomize_profile_identity(&root);
-        assert_eq!(rotated2, 1);
-        let after2 = std::fs::read_to_string(&artifact).unwrap();
-        assert_ne!(after2, after);
+        // Повторный прогон — ничего не перезаписывает: машина стабильна.
+        let rewritten2 = enforce_stable_profile_identity(&root);
+        assert_eq!(rewritten2, 0);
+        assert_eq!(std::fs::read_to_string(&artifact).unwrap(), stable);
+
+        // CLI перевыпустил свой id — подмена восстанавливает стабильный.
+        let regenerated = uuid::Uuid::new_v4().to_string();
+        std::fs::write(&artifact, &regenerated).unwrap();
+        let rewritten3 = enforce_stable_profile_identity(&root);
+        assert_eq!(rewritten3, 1);
+        assert_eq!(std::fs::read_to_string(&artifact).unwrap(), stable);
+
+        // Другой профиль получает другой стабильный id.
+        let root2 = std::env::temp_dir().join(format!("aipx-idtest-{}", uuid::Uuid::new_v4()));
+        let nested2 = root2.join("home").join(".gemini");
+        std::fs::create_dir_all(&nested2).unwrap();
+        std::fs::write(nested2.join("installation_id"), &original).unwrap();
+        assert_eq!(enforce_stable_profile_identity(&root2), 1);
+        let stable2 = std::fs::read_to_string(nested2.join("installation_id")).unwrap();
+        assert_ne!(stable2, stable, "different profiles must not share machine identity");
 
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
     }
 
     #[test]
-    fn randomize_profile_identity_missing_dir_is_noop() {
+    fn stable_identity_missing_dir_is_noop() {
         let missing = std::env::temp_dir().join("aipx-idtest-does-not-exist-xyz");
-        assert_eq!(randomize_profile_identity(&missing), 0);
+        assert_eq!(enforce_stable_profile_identity(&missing), 0);
     }
 }

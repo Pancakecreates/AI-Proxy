@@ -317,6 +317,20 @@ pub fn decode_gateway_model_id(id: &str) -> Option<String> {
     Some(body.replace("--", ""))
 }
 
+fn revision_date_suffix_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"-\d{8}$").expect("valid date suffix regex"))
+}
+
+/// Срезает хвостовую дату ревизии (`-20250929`) — клиенты вроде Claude Code
+/// шлют датированные id, а правила подмены задают по базовому имени.
+/// Возвращает None, если даты нет или без неё ничего не остаётся.
+pub fn strip_revision_date_suffix(id: &str) -> Option<&str> {
+    let m = revision_date_suffix_re().find(id)?;
+    let base = &id[..m.start()];
+    if base.is_empty() { None } else { Some(base) }
+}
+
 pub fn normalize_effort_value(raw: Option<&str>) -> Option<ThoughtLevel> {
     let norm = raw?.trim().to_lowercase().replace('-', "_");
     match norm.as_str() {
@@ -802,6 +816,18 @@ mod tests {
             assert!(!aliased.contains("-h-"), "expected readable alias for {s}, got {aliased}");
             assert_eq!(decode_gateway_model_id(&aliased).as_deref(), Some(s));
         }
+    }
+
+    #[test]
+    fn revision_date_suffix_stripped_only_when_trailing() {
+        assert_eq!(strip_revision_date_suffix("claude-sonnet-4-5-20250929"), Some("claude-sonnet-4-5"));
+        assert_eq!(strip_revision_date_suffix("claude-haiku-4-5-20251001"), Some("claude-haiku-4-5"));
+        assert_eq!(strip_revision_date_suffix("claude-sonnet-4-5"), None);
+        // дата не в конце — не ревизия
+        assert_eq!(strip_revision_date_suffix("claude-20250929-fast"), None);
+        // срезать нечего — ничего не возвращаем
+        assert_eq!(strip_revision_date_suffix("-20250929"), None);
+        assert_eq!(strip_revision_date_suffix(""), None);
     }
 
     #[test]

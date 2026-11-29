@@ -357,9 +357,13 @@ interface ProxySettingsPanelProps {
 interface ProxyTestResult {
   latencyMs: number;
   externalIp: string | null;
+  country?: string | null;
   providerStatus?: number | null;
   geoBlocked?: boolean | null;
+  providerReachable?: boolean | null;
 }
+
+export type { ProxyTestResult };
 
 export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, onChange }) => {
   const { t } = useI18n();
@@ -417,7 +421,8 @@ export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, o
           <CheckCircle2 size={14} className="mt-px shrink-0" />
           <span>
             {t("Прокси работает: ответ за {latency} мс", { latency: result.latencyMs })}
-            {result.externalIp ? t(", внешний IP {ip}", { ip: result.externalIp }) : ""}.
+            {result.externalIp ? t(", внешний IP {ip}", { ip: result.externalIp }) : ""}
+            {result.country ? t(" ({country})", { country: result.country }) : ""}.
           </span>
         </div>
       )}
@@ -456,11 +461,20 @@ export const ProxyTestButton: React.FC<{ proxyUrl: string; provider?: string }> 
     setDetail(null);
     try {
       const r = await invoke<ProxyTestResult>("test_proxy_connection", { proxyUrl: url, provider: provider ?? null });
-      setState("ok");
+      const cc = r.country ? ` (${r.country})` : "";
       const base = r.externalIp
-        ? t("Прокси работает: ответ за {latency} мс, внешний IP {ip}", { latency: r.latencyMs, ip: r.externalIp })
+        ? t("Прокси работает: ответ за {latency} мс, внешний IP {ip}", { latency: r.latencyMs, ip: r.externalIp }) + cc
         : t("Прокси работает: ответ за {latency} мс", { latency: r.latencyMs });
-      setDetail(r.providerStatus ? base + t("; хост провайдера доступен") : base);
+      if (r.geoBlocked) {
+        setState("fail");
+        setDetail(base + t(", но провайдер отвечает региональной блокировкой — нужен прокси другой страны"));
+      } else if (r.providerReachable === false) {
+        setState("fail");
+        setDetail(base + t(", но хост провайдера через него недоступен"));
+      } else {
+        setState("ok");
+        setDetail(r.providerStatus ? base + t("; хост провайдера доступен") : base);
+      }
     } catch (e) {
       setState("fail");
       setDetail(String(e));
@@ -487,6 +501,122 @@ export const ProxyTestButton: React.FC<{ proxyUrl: string; provider?: string }> 
       ) : null}
       {t("Проверить")}
     </Button>
+  );
+};
+
+type PathProbeState =
+  | { kind: "testing" }
+  | { kind: "ok"; country: string | null; latencyMs: number; ip: string | null }
+  | { kind: "geo"; country: string | null }
+  | { kind: "unreachable" }
+  | { kind: "fail"; message: string };
+
+// Автопроба пути к провайдеру: при появлении строки и после изменения
+// эффективного пути проверяет доступность хоста провайдера (через прокси
+// или напрямую) и компактно показывает страну выхода, регионную блокировку
+// или недоступность — до того как пользователь словит непрозрачную ошибку
+// на реальном запросе. Клик перезапускает пробу.
+export const ProviderPathProbe: React.FC<{ providerKey: string; proxyUrl: string }> = ({ providerKey, proxyUrl }) => {
+  const { t } = useI18n();
+  const [state, setState] = useState<PathProbeState>({ kind: "testing" });
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ kind: "testing" });
+    const timer = setTimeout(async () => {
+      try {
+        const r = await invoke<ProxyTestResult>("test_proxy_connection", {
+          proxyUrl: proxyUrl.trim(),
+          provider: providerKey,
+        });
+        if (cancelled) return;
+        if (r.geoBlocked) {
+          setState({ kind: "geo", country: r.country ?? null });
+        } else if (r.providerReachable === false) {
+          setState({ kind: "unreachable" });
+        } else {
+          setState({ kind: "ok", country: r.country ?? null, latencyMs: r.latencyMs, ip: r.externalIp ?? null });
+        }
+      } catch (e) {
+        if (!cancelled) setState({ kind: "fail", message: String(e) });
+      }
+    }, 700);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [providerKey, proxyUrl, nonce]);
+
+  const direct = proxyUrl.trim() === "";
+  const via = direct ? t("напрямую") : t("через прокси");
+  const retry = () => setNonce((n) => n + 1);
+
+  const base = "inline-flex shrink-0 cursor-default select-none items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium";
+  if (state.kind === "testing") {
+    return (
+      <span className={cn(base, "text-[var(--fg-subtle)]")} title={t("Проверяем путь {via}…", { via })}>
+        <Loader2 size={10} className="animate-spin" />
+      </span>
+    );
+  }
+  if (state.kind === "ok") {
+    return (
+      <button
+        type="button"
+        onClick={retry}
+        className={cn(base, "bg-[var(--success-soft)] text-[var(--success)]")}
+        title={t("Хост провайдера доступен {via}{country} — ответ за {latency} мс{ip}. Нажмите, чтобы перепроверить.", {
+          via,
+          country: state.country ? `, выход: ${state.country}` : "",
+          latency: state.latencyMs,
+          ip: state.ip ? `, IP ${state.ip}` : "",
+        })}
+      >
+        <CheckCircle2 size={10} />
+        {state.country ?? t("ок")}
+      </button>
+    );
+  }
+  if (state.kind === "geo") {
+    return (
+      <button
+        type="button"
+        onClick={retry}
+        className={cn(base, "bg-[var(--danger-soft)] text-[var(--danger)]")}
+        title={t("Провайдер отвечает региональной блокировкой {via}{country} — нужен прокси другой страны. Нажмите, чтобы перепроверить.", {
+          via,
+          country: state.country ? `, выход: ${state.country}` : "",
+        })}
+      >
+        <AlertCircle size={10} />
+        {t("гео-блок")}
+      </button>
+    );
+  }
+  if (state.kind === "unreachable") {
+    return (
+      <button
+        type="button"
+        onClick={retry}
+        className={cn(base, "bg-[var(--danger-soft)] text-[var(--danger)]")}
+        title={t("Хост провайдера недоступен {via}. Нажмите, чтобы перепроверить.", { via })}
+      >
+        <AlertCircle size={10} />
+        {t("недоступен")}
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={retry}
+      className={cn(base, "text-[var(--fg-subtle)]")}
+      title={state.message}
+    >
+      <AlertCircle size={10} />
+      {t("нет пути")}
+    </button>
   );
 };
 

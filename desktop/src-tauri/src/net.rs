@@ -168,7 +168,8 @@ pub fn is_geo_block_error(message: &str) -> bool {
 /// Provider hosts worth probing when validating a proxy for a specific
 /// provider. Reachability is what matters: any non-5xx response proves the
 /// host is reachable through the proxy, and a geo-block body is detected
-/// explicitly even when the status is 200/4xx.
+/// explicitly even when the status is 200/4xx. Hosts verified against vendor
+/// docs and the CLIs' own configurations (2026-11).
 pub fn provider_probe_url(provider_key: &str) -> Option<&'static str> {
     let key = provider_key.split(':').next().unwrap_or(provider_key);
     match key {
@@ -176,9 +177,15 @@ pub fn provider_probe_url(provider_key: &str) -> Option<&'static str> {
         "codex" | "openai" => Some("https://api.openai.com/v1/models"),
         "claude" | "anthropic" => Some("https://api.anthropic.com/v1/models"),
         "grok" | "xai" => Some("https://api.x.ai/v1/models"),
-        "copilot" | "github" => Some("https://api.github.com/"),
+        "copilot" | "github" => Some("https://api.githubcopilot.com/"),
         "kimi" => Some("https://api.kimi.com/"),
         "mistral" => Some("https://api.mistral.ai/"),
+        "devin" => Some("https://api.devin.ai/"),
+        "opencode" => Some("https://opencode.ai/zen/v1/models"),
+        "kilo" | "kilocode" => Some("https://api.kilo.ai/"),
+        "hermes" | "nous" => Some("https://inference-api.nousresearch.com/v1/models"),
+        "cursor" => Some("https://api2.cursor.sh/"),
+        "cline" => Some("https://api.cline.bot/"),
         _ => None,
     }
 }
@@ -228,7 +235,18 @@ mod tests {
         assert_eq!(provider_probe_url("codex"), Some("https://api.openai.com/v1/models"));
         // account-suffixed keys fall back to the provider part
         assert_eq!(provider_probe_url("antigravity:abc123"), Some("https://cloudcode-pa.googleapis.com/"));
-        assert!(provider_probe_url("devin").is_none());
+    }
+
+    #[test]
+    fn provider_probe_urls_cover_every_cli_provider() {
+        for key in [
+            "devin", "antigravity", "opencode", "grok", "codex", "copilot",
+            "cursor", "cline", "mistral", "kimi", "hermes", "kilo",
+        ] {
+            assert!(provider_probe_url(key).is_some(), "probe url missing for {key}");
+        }
+        // custom ACP — чужой неизвестный бэкенд, пробовать нечего
+        assert!(provider_probe_url("custom").is_none());
     }
 
     #[test]

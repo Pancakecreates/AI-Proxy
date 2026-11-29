@@ -4,7 +4,8 @@ use crate::codex_client::CodexBackend;
 use crate::external_client::ExternalBackend;
 use crate::discovery::resolve_runtime_executable;
 use crate::models::{
-    assign_unique_display_names, decode_gateway_model_id, peel_effort_and_speed_suffixes, to_gateway_model_id,
+    assign_unique_display_names, decode_gateway_model_id, peel_effort_and_speed_suffixes,
+    strip_revision_date_suffix, to_gateway_model_id,
 };
 use crate::pricing::{default_api_pricing, estimate_tokens_from_chars, uses_per_token_billing};
 use crate::types::{
@@ -100,6 +101,20 @@ pub fn is_model_disabled(settings: &AppSettings, m: &BackendModelEntry) -> bool 
     settings.disabled_models.iter().any(|d| {
         d.eq_ignore_ascii_case(&m.qualified_id) || d.eq_ignore_ascii_case(&m.gateway_id)
     })
+}
+
+/// Подмена входящего id по пользовательским правилам: точное совпадение,
+/// затем lowercase, затем без суффикса [1m], затем без даты ревизии.
+fn lookup_model_map<'a>(
+    map: &'a HashMap<String, String>,
+    raw: &str,
+    stripped_1m: &str,
+) -> Option<&'a str> {
+    map.get(raw)
+        .or_else(|| map.get(&raw.to_lowercase()))
+        .or_else(|| map.get(stripped_1m))
+        .or_else(|| strip_revision_date_suffix(stripped_1m).and_then(|u| map.get(u)))
+        .map(|v| v.as_str())
 }
 
 const FLEX_MODEL_ID: &str = "flex";
@@ -423,7 +438,6 @@ pub struct RunTurnOutput {
     pub backend_key: String,
     pub backend_label: String,
     pub backend_kind: BackendKind,
-    pub resolved_qid: String,
     pub effective_effort: Option<String>,
 }
 
@@ -1191,13 +1205,10 @@ impl BackendRouter {
             .cloned()
             .collect();
 
-        let mapped = s
-            .model_map
-            .get(raw)
-            .or_else(|| s.model_map.get(&raw.to_lowercase()))
-            .or_else(|| s.model_map.get(stripped_1m))
-            .map(|v| v.as_str())
-            .unwrap_or(raw);
+        // Пользовательская подмена id. Клиенты вроде Claude Code присылают
+        // датированные ревизии (`claude-sonnet-4-5-20250929`), а в правилах
+        // удобнее держать базовый id — поэтому пробуем и срезанный вариант.
+        let mapped = lookup_model_map(&s.model_map, raw, stripped_1m).unwrap_or(raw);
 
         if mapped.is_empty() {
             let b = backends
@@ -1317,7 +1328,7 @@ impl BackendRouter {
         sink: Option<StreamSink>,
         cancel: Option<Arc<CancelToken>>,
     ) -> Result<RunTurnOutput, RunTurnError> {
-        let (backend, native_id, hint_effort, hint_speed, resolved_qid) =
+        let (backend, native_id, hint_effort, hint_speed, _resolved_qid) =
             self.resolve_target_inner(req.model.as_deref(), Some(&req)).await?;
         if req.requested_effort.is_none() {
             req.requested_effort = hint_effort;
@@ -1339,7 +1350,6 @@ impl BackendRouter {
                 backend_key: bkey,
                 backend_label: blabel,
                 backend_kind: kind,
-                resolved_qid,
                 effective_effort,
             }),
             Err(message) => {
@@ -1417,6 +1427,29 @@ mod tests {
         );
         router.backends.write().await.push(BackendInstance::Acp(backend));
         router
+    }
+
+    #[test]
+    fn model_map_lookup_matches_dated_and_undated_claude_ids() {
+        let mut map = HashMap::new();
+        map.insert("claude-sonnet-4-5".to_string(), "swe-2-1-medium-max".to_string());
+        map.insert("exact-case".to_string(), "flex".to_string());
+
+        // датированная ревизия клиента матчится на базовое правило
+        assert_eq!(
+            lookup_model_map(&map, "claude-sonnet-4-5-20250929", "claude-sonnet-4-5-20250929"),
+            Some("swe-2-1-medium-max")
+        );
+        // точное совпадение и приведение регистра входа к lowercase-ключу правила
+        assert_eq!(lookup_model_map(&map, "claude-sonnet-4-5", "claude-sonnet-4-5"), Some("swe-2-1-medium-max"));
+        assert_eq!(lookup_model_map(&map, "Exact-Case", "Exact-Case"), Some("flex"));
+        // [1m] срезается до lookup — датиревизия пробуется уже без него
+        assert_eq!(
+            lookup_model_map(&map, "claude-sonnet-4-5-20250929[1m]", "claude-sonnet-4-5-20250929"),
+            Some("swe-2-1-medium-max")
+        );
+        // неизвестный id не подменяется
+        assert_eq!(lookup_model_map(&map, "claude-opus-4-6", "claude-opus-4-6"), None);
     }
 
     #[tokio::test]

@@ -232,17 +232,17 @@ impl AcpBackend {
                 )
             };
             crate::net::apply_proxy_env(&mut cmd, proxy.as_deref(), &self.cfg.env_overrides);
-            // Подмена machine-identity: ротируем installation/agent id внутри
+            // Подмена machine-identity: стабильный per-аккаунт installation/agent id внутри
             // управляемого профиля аккаунта до старта CLI. Только для managed
             // профилей — реальный home пользователя сюда никогда не попадает.
             if spoof_identity {
                 if let Some(dir) = &self.cfg.identity_profile_dir {
-                    let rotated = crate::accounts::randomize_profile_identity(dir);
+                    let rotated = crate::accounts::enforce_stable_profile_identity(dir);
                     if rotated > 0 {
                         (self.log)(
                             "info",
                             &format!("acp:{}", self.cfg.key),
-                            &format!("Подмена идентификаторов: ротировано файлов machine-id: {rotated}"),
+                            &format!("Подмена идентификаторов: стабильный machine-id: обновлено файлов: {rotated}"),
                         );
                     }
                 }
