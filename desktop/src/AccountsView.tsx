@@ -317,6 +317,19 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
     }
   };
 
+  const handleRegenerateIds = async (provider: string, accountId: string) => {
+    setBusyKey(`regen-${provider}-${accountId}`);
+    setFeedback(null);
+    try {
+      await invoke("regenerate_machine_ids", { provider, accountId });
+      setFeedback({ kind: "ok", text: t("Machine-id перегенерирован: аккаунт теперь выглядит новым устройством") });
+    } catch (e) {
+      setFeedback({ kind: "err", text: String(e) });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleToggleProvider = async (enableKey: keyof AppSettings, current: boolean) => {
     await onSaveSettings({ ...settings, [enableKey]: !current }, true);
   };
@@ -628,6 +641,18 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                             <LogIn className="size-3" />
                             <span>{busy ? t("Вход…") : quota?.signedIn ? t("Обновить") : t("Войти")}</span>
                           </Button>
+                          {acc.managed && (
+                            <Button
+                              variant="secondary"
+                              size="icon-xs"
+                              onClick={() => handleRegenerateIds(p.key, acc.id)}
+                              disabled={busyKey !== null}
+                              title={t("Перегенерировать ID машины — аккаунт будет выглядеть новым устройством")}
+                              aria-label={t("Перегенерировать ID машины")}
+                            >
+                              <RefreshCw className="size-3" />
+                            </Button>
+                          )}
                           <Button
                             variant="danger"
                             size="icon-xs"

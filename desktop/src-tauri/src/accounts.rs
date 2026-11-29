@@ -236,6 +236,17 @@ pub fn enforce_stable_profile_identity(profile_dir: &Path) -> usize {
     rewritten
 }
 
+/// Перегенерация machine-identity профиля: забывает все сохранённые UUID и
+/// выписывает свежие для существующих артефактов. Аккаунт после этого выглядит
+/// новой машиной — например, если старый идентификатор скомпрометирован или
+/// пользователь хочет чистую историю. Артефакты, которых пока нет на диске,
+/// получат свежие UUID автоматически при первом появлении — стирание хранилища
+/// уже гарантирует, что ничего старого не восстановится.
+pub fn regenerate_profile_identity(profile_dir: &Path) -> usize {
+    let _ = std::fs::remove_file(profile_dir.join(".aipx-machine-ids"));
+    enforce_stable_profile_identity(profile_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,5 +356,35 @@ mod tests {
     fn stable_identity_missing_dir_is_noop() {
         let missing = std::env::temp_dir().join("aipx-idtest-does-not-exist-xyz");
         assert_eq!(enforce_stable_profile_identity(&missing), 0);
+    }
+
+    #[test]
+    fn regenerate_identity_issues_fresh_uuids() {
+        let root = std::env::temp_dir().join(format!("aipx-idregen-{}", uuid::Uuid::new_v4()));
+        let nested = root.join("home").join(".gemini");
+        std::fs::create_dir_all(&nested).unwrap();
+        let artifact = nested.join("installation_id");
+        std::fs::write(&artifact, uuid::Uuid::new_v4().to_string()).unwrap();
+
+        assert_eq!(enforce_stable_profile_identity(&root), 1);
+        let first = std::fs::read_to_string(&artifact).unwrap();
+
+        // Перегенерация обязана выдать другой UUID, а не восстановить старый.
+        assert_eq!(regenerate_profile_identity(&root), 1);
+        let second = std::fs::read_to_string(&artifact).unwrap();
+        assert_ne!(second, first, "regeneration must not reuse the previous machine id");
+        assert!(looks_like_uuid(&second));
+
+        // После перегенерации машина снова стабильна.
+        assert_eq!(enforce_stable_profile_identity(&root), 0);
+        assert_eq!(std::fs::read_to_string(&artifact).unwrap(), second);
+
+        // Даже если CLI перевыпустит id между перегенерацией и запуском —
+        // восстановится уже новый, а не исходный.
+        std::fs::write(&artifact, uuid::Uuid::new_v4().to_string()).unwrap();
+        assert_eq!(enforce_stable_profile_identity(&root), 1);
+        assert_eq!(std::fs::read_to_string(&artifact).unwrap(), second);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

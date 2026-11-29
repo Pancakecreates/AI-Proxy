@@ -1379,6 +1379,31 @@ pub async fn remove_or_logout_account(
     Ok(())
 }
 
+/// Перегенерация machine-id управляемого аккаунта по требованию пользователя.
+/// Только managed-аккаунты: у неуправляемых профиль указывает в реальный home
+/// пользователя, и трогать там идентификаторы недопустимо.
+#[tauri::command]
+pub async fn regenerate_machine_ids(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    provider: String,
+    account_id: String,
+) -> Result<usize, String> {
+    let s = state.settings.read().await.clone();
+    let Some(acc) = find_provider_account(&s, &provider, Some(&account_id)) else {
+        return Err("Аккаунт не найден".into());
+    };
+    if !acc.managed {
+        return Err("Перегенерация machine-id доступна только для управляемых аккаунтов".into());
+    }
+    let rewritten = crate::accounts::regenerate_profile_identity(Path::new(&acc.profile_dir));
+    // Запущенные CLI держат прежний id в памяти процесса — пересобираем
+    // бэкенды, чтобы новые процессы стартовали уже со свежей машиной.
+    state.router.rebuild_backends().await;
+    let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
+    Ok(rewritten)
+}
+
 #[tauri::command]
 pub async fn query_request_logs(
     state: State<'_, Arc<AppState>>,

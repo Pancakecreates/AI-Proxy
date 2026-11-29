@@ -441,6 +441,7 @@ pub fn run() {
             commands::custom_acp_auth_status,
             commands::custom_acp_logout,
             commands::remove_or_logout_account,
+            commands::regenerate_machine_ids,
             commands::query_request_logs,
             commands::query_app_logs,
             commands::clear_logs,
