@@ -1073,6 +1073,7 @@ pub async fn custom_acp_login_start(
         let poll_code = init.code.clone();
         let poll_agent = agent_id.clone();
         let poll_app = app.clone();
+        let poll_router = state.router.clone();
         let expires_in = init.expires_in;
         tokio::spawn(async move {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires_in + 30);
@@ -1102,6 +1103,16 @@ pub async fn custom_acp_login_start(
                         match crate::kilo_auth::write_credentials(&token, org.as_deref()) {
                             Ok(()) => {
                                 payload = json!({ "agentId": poll_agent, "ok": true, "email": email });
+                                // The running agent process read its credentials at
+                                // startup and would keep failing auth with the old
+                                // token forever — cycle it so the very next message
+                                // picks up the fresh login.
+                                if poll_router.restart_custom_acp_backend(&poll_agent).await {
+                                    let warm_router = poll_router.clone();
+                                    tokio::spawn(async move {
+                                        let _ = warm_router.warm_up(false).await;
+                                    });
+                                }
                             }
                             Err(e) => {
                                 payload["error"] = json!(format!("Вход подтверждён, но не удалось сохранить файл авторизации: {e}"));
@@ -1141,6 +1152,14 @@ pub async fn custom_acp_login_start(
     let method = agent.auth_method_id.clone().unwrap_or_default();
     let msg = run_acp_authenticate(&agent.command, &agent.args, &env_pairs, &method).await?;
     (state.log)("info", "auth", &format!("Вход {}: {msg}", agent.name));
+    // Same staleness problem as the Kilo path: a running agent process keeps
+    // the credentials it started with, so cycle it after a completed login.
+    if state.router.restart_custom_acp_backend(&agent_id).await {
+        let warm_router = state.router.clone();
+        tokio::spawn(async move {
+            let _ = warm_router.warm_up(false).await;
+        });
+    }
     Ok(CustomAcpLoginStart {
         kind: "acp".to_string(),
         verification_url: None,
@@ -1222,6 +1241,15 @@ pub async fn custom_acp_logout(
         return Err("Выход поддерживается только для Kilo — для остальных агентов используйте их CLI".to_string());
     }
     crate::kilo_auth::remove_credentials()?;
+    // The running process still holds the now-deleted token in memory and
+    // would keep using it until the next full rebuild — cycle the backend so
+    // logout takes effect immediately.
+    if state.router.restart_custom_acp_backend(&agent_id).await {
+        let warm_router = state.router.clone();
+        tokio::spawn(async move {
+            let _ = warm_router.warm_up(false).await;
+        });
+    }
     let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
     Ok(())
 }

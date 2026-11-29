@@ -427,6 +427,46 @@ fn model_list_fingerprint(entries: &[BackendModelEntry]) -> String {
     parts.join(";")
 }
 
+/// Builds the backend instance for one custom ACP agent entry. Shared by the
+/// full rebuild and the single-backend restart used after login/logout.
+fn build_custom_acp_backend(
+    custom: crate::types::CustomAcpAgentConfig,
+    kilo_filter: crate::types::KiloFilterMode,
+    settings: &Arc<RwLock<AppSettings>>,
+    log: &LogFn,
+) -> BackendInstance {
+    let is_kilo = custom.id.to_lowercase().contains("kilo")
+        || custom.name.to_lowercase().contains("kilo")
+        || custom.command.to_lowercase().contains("kilo")
+        || custom.args.iter().any(|a| a.to_lowercase().contains("kilocode"));
+    let mut env = HashMap::new();
+    for (k, v) in custom.env {
+        env.insert(k, Some(v));
+    }
+    let auth = custom.auth_method_id.filter(|a| !a.trim().is_empty()).into_iter().collect();
+    BackendInstance::Acp(AcpBackend::new(
+        AcpEndpointConfig {
+            key: format!("custom:{}", custom.id),
+            kind: BackendKind::Custom,
+            label: custom.name.clone(),
+            executable: custom.command,
+            args: custom.args,
+            env_overrides: env,
+            auth_method_ids: auth,
+            supports_close_session: false,
+            close_force_meta: false,
+            qualified_prefix: format!("acp-{}.", custom.id),
+            description_prefix: custom.name,
+            opencode_filter: None,
+            kilo_filter: is_kilo.then_some(kilo_filter),
+            discovery_cwd: custom.cwd.filter(|c| !c.trim().is_empty()),
+            identity_profile_dir: None,
+        },
+        settings.clone(),
+        log.clone(),
+    ))
+}
+
 impl BackendRouter {
     pub fn new(settings: Arc<RwLock<AppSettings>>, log: LogFn) -> Arc<Self> {
         Arc::new(Self {
@@ -802,36 +842,7 @@ impl BackendRouter {
 
         let kilo_filter = s.kilo_filter;
         for custom in s.custom_acp_agents.into_iter().filter(|c| c.enabled && !c.command.trim().is_empty()) {
-            let is_kilo = custom.id.to_lowercase().contains("kilo")
-                || custom.name.to_lowercase().contains("kilo")
-                || custom.command.to_lowercase().contains("kilo")
-                || custom.args.iter().any(|a| a.to_lowercase().contains("kilocode"));
-            let mut env = HashMap::new();
-            for (k, v) in custom.env {
-                env.insert(k, Some(v));
-            }
-            let auth = custom.auth_method_id.filter(|a| !a.trim().is_empty()).into_iter().collect();
-            next.push(BackendInstance::Acp(AcpBackend::new(
-                AcpEndpointConfig {
-                    key: format!("custom:{}", custom.id),
-                    kind: BackendKind::Custom,
-                    label: custom.name.clone(),
-                    executable: custom.command,
-                    args: custom.args,
-                    env_overrides: env,
-                    auth_method_ids: auth,
-                    supports_close_session: false,
-                    close_force_meta: false,
-                    qualified_prefix: format!("acp-{}.", custom.id),
-                    description_prefix: custom.name,
-                    opencode_filter: None,
-                    kilo_filter: is_kilo.then_some(kilo_filter),
-                    discovery_cwd: custom.cwd.filter(|c| !c.trim().is_empty()),
-                    identity_profile_dir: None,
-                },
-                self.settings.clone(),
-                self.log.clone(),
-            )));
+            next.push(build_custom_acp_backend(custom, kilo_filter, &self.settings, &self.log));
         }
 
         for ext in s
@@ -847,6 +858,47 @@ impl BackendRouter {
         }
 
         *self.backends.write().await = next;
+    }
+
+    /// Restarts one custom ACP backend in place: the running agent process is
+    /// shut down and a cold replacement built from current settings takes its
+    /// slot. CLI agents read their credentials once at process start, so after
+    /// login/logout the running process keeps using whatever token (or lack of
+    /// it) it started with — the user sees a valid login in the UI while every
+    /// turn keeps failing auth. Returns true when a backend entry was cycled.
+    pub async fn restart_custom_acp_backend(&self, agent_id: &str) -> bool {
+        let key = format!("custom:{}", agent_id);
+        let (old, pos) = {
+            let mut g = self.backends.write().await;
+            let Some(pos) = g.iter().position(|b| b.key() == key) else {
+                return false;
+            };
+            (g.remove(pos), pos)
+        };
+        old.shutdown().await;
+        // The shutdown can interleave with a concurrent full rebuild, which
+        // already constructs a fresh instance for this key — don't duplicate.
+        let already_rebuilt = self.backends.read().await.iter().any(|b| b.key() == key);
+        if already_rebuilt {
+            return true;
+        }
+
+        let s = self.settings.read().await.clone();
+        let kilo_filter = s.kilo_filter;
+        if let Some(custom) = s
+            .custom_acp_agents
+            .into_iter()
+            .find(|c| c.id == agent_id && c.enabled && !c.command.trim().is_empty())
+        {
+            let fresh = build_custom_acp_backend(custom, kilo_filter, &self.settings, &self.log);
+            let mut g = self.backends.write().await;
+            let idx = pos.min(g.len());
+            g.insert(idx, fresh);
+        }
+        // The cached catalog for this key deliberately stays: the fresh
+        // backend re-fetches within seconds, and meanwhile the previous list
+        // is a far better approximation than an empty gap.
+        true
     }
 
     pub async fn warm_up(&self, force: bool) -> Vec<BackendModelEntry> {
@@ -1191,6 +1243,91 @@ mod tests {
             assert!(result.is_err(), "unavailable model {requested} was silently replaced");
             assert!(result.err().unwrap().contains(requested));
         }
+    }
+
+    fn custom_agent(id: &str) -> crate::types::CustomAcpAgentConfig {
+        crate::types::CustomAcpAgentConfig {
+            id: id.into(),
+            name: format!("Agent {id}"),
+            command: "ai-proxy-nonexistent-test-agent".into(),
+            args: vec!["acp".into()],
+            env: HashMap::new(),
+            cwd: None,
+            auth_method_id: None,
+            enabled: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_custom_acp_backend_cycles_instance_and_keeps_slot() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        settings.write().await.custom_acp_agents = vec![custom_agent("kilo-test"), custom_agent("other")];
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let router = BackendRouter::new(settings, log);
+        router.rebuild_backends().await;
+
+        async fn custom_keys(router: &BackendRouter) -> Vec<String> {
+            // Other providers may or may not build depending on machine state;
+            // only the custom entries are deterministic here.
+            router
+                .backends
+                .read()
+                .await
+                .iter()
+                .map(|b| b.key().to_string())
+                .filter(|k| k.starts_with("custom:"))
+                .collect()
+        }
+
+        let before = custom_keys(&router).await;
+        assert_eq!(before, vec!["custom:kilo-test".to_string(), "custom:other".to_string()]);
+        let first_ptr = {
+            let g = router.backends.read().await;
+            let pos = g.iter().position(|b| b.key() == "custom:kilo-test").expect("kilo backend present");
+            match &g[pos] {
+                BackendInstance::Acp(a) => Arc::as_ptr(a),
+                _ => panic!("expected acp backend"),
+            }
+        };
+
+        assert!(router.restart_custom_acp_backend("kilo-test").await);
+
+        // Slot order among the custom entries is preserved across the restart.
+        let after = custom_keys(&router).await;
+        assert_eq!(after, before);
+        let second_ptr = {
+            let g = router.backends.read().await;
+            let pos = g.iter().position(|b| b.key() == "custom:kilo-test").expect("kilo backend present");
+            match &g[pos] {
+                BackendInstance::Acp(a) => Arc::as_ptr(a),
+                _ => panic!("expected acp backend"),
+            }
+        };
+        assert_ne!(first_ptr, second_ptr, "restart must produce a fresh backend instance");
+    }
+
+    #[tokio::test]
+    async fn restart_custom_acp_backend_drops_disabled_or_removed_agent() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        settings.write().await.custom_acp_agents = vec![custom_agent("kilo-test")];
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let router = BackendRouter::new(settings.clone(), log);
+        router.rebuild_backends().await;
+        assert!(router.backends.read().await.iter().any(|b| b.key() == "custom:kilo-test"));
+
+        // Agent deleted from settings between rebuild and restart: the old
+        // process is shut down and nothing takes its place.
+        settings.write().await.custom_acp_agents.clear();
+        assert!(router.restart_custom_acp_backend("kilo-test").await);
+        assert!(!router.backends.read().await.iter().any(|b| b.key() == "custom:kilo-test"));
+    }
+
+    #[tokio::test]
+    async fn restart_custom_acp_backend_unknown_agent_is_noop() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let router = BackendRouter::new(settings, log);
+        assert!(!router.restart_custom_acp_backend("missing").await);
     }
 
 
