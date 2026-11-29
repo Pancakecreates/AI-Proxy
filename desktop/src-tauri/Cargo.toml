@@ -4,6 +4,7 @@ version = "0.5.0"
 description = "Cross-platform Anthropic & OpenAI local proxy desktop app backed by local AI CLIs"
 authors = ["Pancakecreates"]
 edition = "2021"
+license = "BUSL-1.1"
 
 [lib]
 name = "ai_proxy_desktop_lib"

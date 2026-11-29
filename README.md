@@ -163,4 +163,10 @@ npm run tauri build
 
 ## License
 
-[MIT](LICENSE)
+[Business Source License 1.1](LICENSE) (BUSL-1.1) — free for personal and
+other non-commercial use, including production use. Commercial use requires
+a separate commercial license agreement with the licensor.
+
+Each release converts to the MIT License three years after its first public
+release. Versions up to and including 0.7.6 were published under the MIT
+License and remain available under it.

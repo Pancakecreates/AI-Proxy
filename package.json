@@ -3,7 +3,7 @@
   "version": "1.4.0",
   "description": "Cross-platform Anthropic Messages & OpenAI Chat/Responses proxy (CLI + Tauri Desktop) backed by local AI CLIs.",
   "type": "module",
-  "license": "MIT",
+  "license": "BUSL-1.1",
   "private": true,
   "main": "dist/index.js",
   "bin": {

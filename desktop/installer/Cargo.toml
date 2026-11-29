@@ -2,6 +2,7 @@
 name = "ai-proxy-setup"
 version = "0.5.0"
 edition = "2021"
+license = "BUSL-1.1"
 description = "Custom setup wizard for AI Proxy Desktop"
 
 [dependencies]
