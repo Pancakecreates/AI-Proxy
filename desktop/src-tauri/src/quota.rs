@@ -613,6 +613,11 @@ fn quoted_args(exe: &str, args: &[String]) -> String {
         .join(" ")
 }
 
+#[cfg(target_os = "windows")]
+fn windows_interactive_login_tail(exe: &str, args: &[String]) -> String {
+    format!("start \"AI Proxy — вход\" cmd.exe /K \"{}\"", quoted_args(exe, args))
+}
+
 pub async fn run_cli_login_interactive<F>(
     exe: &str,
     args: &[String],
@@ -624,9 +629,12 @@ where
 {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+
         let mut cmd = std::process::Command::new("cmd.exe");
-        let line = quoted_args(exe, args);
-        cmd.args(["/C", "start", "\"AI Proxy — вход\"", "cmd.exe", "/K", &line]);
+        let line = windows_interactive_login_tail(exe, args);
+        cmd.arg("/C");
+        cmd.raw_arg(&line);
         for (k, v) in envs {
             cmd.env(k, v);
         }
@@ -714,5 +722,23 @@ pub fn check_simple_auth_status(settings: &AppSettings) -> HashMap<String, bool>
     map.insert("copilot".into(), home.join(".copilot").join("config.json").exists());
     map.insert("mistral".into(), home.join(".vibe").join(".env").exists() || home.join(".vibe").join("config.toml").exists());
     map
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interactive_login_tail_keeps_start_title_and_command_quoted() {
+        let tail = windows_interactive_login_tail(
+            r"C:\Program Files\Example CLI\agent.exe",
+            &["login".to_string(), "arg with space".to_string()],
+        );
+        assert_eq!(
+            tail,
+            "start \"AI Proxy — вход\" cmd.exe /K \"\"C:\\Program Files\\Example CLI\\agent.exe\" \"login\" \"arg with space\"\""
+        );
+        assert!(!tail.contains("\\\"AI Proxy"));
+    }
 }
 
