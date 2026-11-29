@@ -146,6 +146,24 @@ fn flex_catalog_entry(max_input_tokens: u64) -> BackendModelEntry {
     }
 }
 
+/// Provider errors do not share one shape, so quota/rate-limit exhaustion is
+/// detected by the usual markers across vendors. False positives only cost a
+/// deprioritization until the next snapshot refresh, never a hard exclusion.
+pub fn looks_like_quota_exhaustion(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.contains("429")
+        || m.contains("rate limit")
+        || m.contains("rate_limit")
+        || m.contains("ratelimit")
+        || m.contains("too many requests")
+        || m.contains("resource_exhausted")
+        || m.contains("resource exhausted")
+        || m.contains("quota")
+        || m.contains("insufficient")
+        || m.contains("limit_reached")
+        || m.contains("credits")
+}
+
 /// Мультипликатор стоимости подписки по остатку квоты. Окна без списка
 /// моделей относятся ко всем моделям аккаунта; иначе — только если имя из
 /// списка пересекается с id модели. Берётся худшее (минимальное) оставшееся
@@ -561,6 +579,62 @@ impl BackendRouter {
         for r in reports {
             cache.insert(r.account_key.clone(), r.clone());
         }
+    }
+
+    /// A hard quota/rate-limit failure is fresher than any snapshot: degrade the
+    /// cached windows of the failing account so flex stops feeding it right away
+    /// instead of rediscovering the dead account on every request until the next
+    /// background refresh (up to 10 minutes) overwrites the cache with the truth.
+    /// Only windows applicable to the failed model are degraded — a dead Claude
+    /// window says nothing about the Gemini one. The account stays selectable
+    /// as a last resort — a transient 429 is not proof of exhaustion — but it
+    /// becomes the most expensive choice.
+    pub async fn note_quota_failure(&self, backend_key: &str, native_id: &str) {
+        let mut cache = self.quota_snapshots.write().await;
+        if let Some(report) = cache.get_mut(backend_key) {
+            let native = native_id.to_lowercase();
+            let mut matched = false;
+            for w in &mut report.windows {
+                let applies = w.models.is_empty()
+                    || w.models.iter().any(|pat| {
+                        let p = pat.trim().to_lowercase();
+                        !p.is_empty() && (native.contains(&p) || p.contains(&native))
+                    });
+                if applies {
+                    w.remaining_percent = 0.0;
+                    w.used_percent = 100.0;
+                    matched = true;
+                }
+            }
+            if !matched {
+                for w in &mut report.windows {
+                    w.remaining_percent = 0.0;
+                    w.used_percent = 100.0;
+                }
+            }
+            return;
+        }
+        cache.insert(
+            backend_key.to_string(),
+            AccountQuotaReport {
+                account_key: backend_key.to_string(),
+                provider: String::new(),
+                label: String::new(),
+                email: None,
+                signed_in: true,
+                windows: vec![crate::types::QuotaWindowInfo {
+                    label: "failure signal".to_string(),
+                    used_percent: 100.0,
+                    remaining_percent: 0.0,
+                    resets_at: None,
+                    window_minutes: None,
+                    models: Vec::new(),
+                }],
+                error: None,
+                verification_url: None,
+                checked_at: String::new(),
+            },
+        );
     }
 
     pub async fn rebuild_backends(&self) {
@@ -1273,6 +1347,14 @@ impl BackendRouter {
                     .as_ref()
                     .map(|c| c.is_cancelled())
                     .unwrap_or(false);
+                if !cancelled && looks_like_quota_exhaustion(&message) {
+                    self.note_quota_failure(&bkey, &native_id).await;
+                    (self.log)(
+                        "info",
+                        "flex",
+                        &format!("Квота «{blabel}» помечена исчерпанной по ошибке запроса — flex будет обходить её до следующего обновления снапшотов"),
+                    );
+                }
                 // Geo-blocked providers fail with an opaque precondition error;
                 // tell the user exactly which knob fixes it instead of letting
                 // the raw message bubble up unexplained.
@@ -1653,5 +1735,63 @@ mod tests {
             classify_flex_task(Some(&flex_request("добавь кнопку в настройки"))),
             ThoughtLevel::Medium
         );
+    }
+
+    #[test]
+    fn quota_exhaustion_detection_covers_vendor_shapes() {
+        for msg in [
+            "HTTP 429 Too Many Requests",
+            "rate limit exceeded for model",
+            "error: resource_exhausted",
+            "Quota exceeded for quota metric 'requests'",
+            "insufficient credits on account",
+            "you have reached your usage limit_reached",
+            "RateLimitError: slow down",
+        ] {
+            assert!(looks_like_quota_exhaustion(msg), "should detect: {msg}");
+        }
+        for msg in [
+            "connection reset by peer",
+            "backend exited with code 1",
+            "authentication failed: invalid token",
+            "model not found",
+            "context length exceeded",
+        ] {
+            assert!(!looks_like_quota_exhaustion(msg), "should not detect: {msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_failure_degrades_only_matching_windows() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let router = BackendRouter::new(settings, log);
+
+        let mut report = quota_report("agy:main", 80.0, vec!["claude".into()]);
+        report.windows.push(crate::types::QuotaWindowInfo {
+            label: "gemini".into(),
+            used_percent: 10.0,
+            remaining_percent: 90.0,
+            resets_at: None,
+            window_minutes: None,
+            models: vec!["gemini".into()],
+        });
+        router.store_quota_snapshots(&[report]).await;
+
+        router.note_quota_failure("agy:main", "claude-opus-5").await;
+        let cache = router.quota_snapshots.read().await;
+        let r = cache.get("agy:main").expect("report");
+        let claude = r.windows.iter().find(|w| w.models.contains(&"claude".to_string())).unwrap();
+        let gemini = r.windows.iter().find(|w| w.models.contains(&"gemini".to_string())).unwrap();
+        assert_eq!(claude.remaining_percent, 0.0, "failed model window is exhausted");
+        assert_eq!(gemini.remaining_percent, 90.0, "other family window is untouched");
+        drop(cache);
+
+        // аккаунт без снапшота получает синтетическую запись — flex увидит его как последний выбор
+        router.note_quota_failure("devin:main", "swe-2").await;
+        let cache = router.quota_snapshots.read().await;
+        let synth = cache.get("devin:main").expect("synthetic report");
+        let (factor, _) = quota_cost_factor(synth, "swe-2").expect("factor for synthetic");
+        assert_eq!(factor, 1.2, "synthetic exhaustion is the last-resort band");
     }
 }
