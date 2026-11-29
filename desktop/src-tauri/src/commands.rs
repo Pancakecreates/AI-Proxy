@@ -583,6 +583,15 @@ fn usage_spoof_seed(settings: &crate::types::AppSettings, key: &str) -> Option<S
 #[tauri::command]
 pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<Vec<AccountQuotaReport>, String> {
     let s = state.settings.read().await.clone();
+    let reports = collect_quota_reports(&s).await;
+    state.router.store_quota_snapshots(&reports).await;
+    Ok(reports)
+}
+
+/// Собирает квоты всех провайдеров и аккаунтов. Используется и командой UI,
+/// и фоновым обновлением кэша, которым пользуется Flex при маршрутизации.
+pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
+    let s = s.clone();
     let rt = detect_all_runtimes(&s);
     let simple_auth = check_simple_auth_status(&s);
 
@@ -848,7 +857,7 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
         }
     }
 
-    Ok(reports)
+    reports
 }
 
 #[tauri::command]

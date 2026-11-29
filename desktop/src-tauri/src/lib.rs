@@ -226,6 +226,23 @@ pub fn run() {
                 });
             }
 
+            // Фоновое обновление квот: UI опрашивает их только пока открыт,
+            // а Flex читает снимки при каждой маршрутизации. Окна квот —
+            // часы/дни, поэтому десяти минут достаточно за глаза, а нагрузка —
+            // несколько чтений usage endpoint'ов, которые UI и так поллит чаще.
+            {
+                let st = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+                    loop {
+                        let s = st.settings.read().await.clone();
+                        let reports = crate::commands::collect_quota_reports(&s).await;
+                        st.router.store_quota_snapshots(&reports).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                    }
+                });
+            }
+
             #[cfg(target_os = "windows")]
             let _tray_win = WebviewWindowBuilder::new(
                 app,

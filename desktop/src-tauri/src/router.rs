@@ -8,8 +8,8 @@ use crate::models::{
 };
 use crate::pricing::{default_api_pricing, estimate_tokens_from_chars, uses_per_token_billing};
 use crate::types::{
-    AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, SpeedMode, ThoughtLevel,
-    TurnResult, UnifiedTurnRequest,
+    AccountQuotaReport, AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, SpeedMode,
+    ThoughtLevel, TurnResult, UnifiedTurnRequest,
 };
 use futures::future::join_all;
 use std::cmp::Ordering;
@@ -146,7 +146,51 @@ fn flex_catalog_entry(max_input_tokens: u64) -> BackendModelEntry {
     }
 }
 
-fn flex_costs(settings: &AppSettings, m: &BackendModelEntry) -> (f64, f64) {
+/// Мультипликатор стоимости подписки по остатку квоты. Окна без списка
+/// моделей относятся ко всем моделям аккаунта; иначе — только если имя из
+/// списка пересекается с id модели. Берётся худшее (минимальное) оставшееся
+/// окно: забитое хотя бы одно окно ограничивает аккаунт целиком.
+///
+/// Градация: при большом запасе квота почти бесплатна (уже оплачена), к
+/// исчерпанию цена растёт, а почти пустое окно делает аккаунт последним
+/// выбором — запрос в него скоро просто упадёт.
+pub fn quota_cost_factor(report: &AccountQuotaReport, native_id: &str) -> Option<(f64, f64)> {
+    if !report.signed_in || report.windows.is_empty() {
+        return None;
+    }
+    let native = native_id.to_lowercase();
+    let mut worst_remaining: Option<f64> = None;
+    for w in &report.windows {
+        let applies = w.models.is_empty()
+            || w.models.iter().any(|pat| {
+                let p = pat.trim().to_lowercase();
+                !p.is_empty() && (native.contains(&p) || p.contains(&native))
+            });
+        if applies {
+            worst_remaining = Some(match worst_remaining {
+                None => w.remaining_percent,
+                Some(x) => x.min(w.remaining_percent),
+            });
+        }
+    }
+    let remaining = worst_remaining?;
+    let factor = if remaining < 5.0 {
+        1.2
+    } else if remaining < 20.0 {
+        0.45
+    } else if remaining < 50.0 {
+        0.15
+    } else {
+        0.03
+    };
+    Some((factor, remaining))
+}
+
+fn flex_costs(
+    settings: &AppSettings,
+    m: &BackendModelEntry,
+    quotas: &HashMap<String, AccountQuotaReport>,
+) -> (f64, f64) {
     let pricing = settings
         .custom_pricing
         .get(&m.native_id)
@@ -161,7 +205,13 @@ fn flex_costs(settings: &AppSettings, m: &BackendModelEntry) -> (f64, f64) {
         0.0
     } else {
         // Subscription CLI accounts are not free capacity, but they do not bill per token.
-        api_price * 0.15
+        // With fresh quota data the factor follows the remaining headroom.
+        let factor = quotas
+            .get(&m.backend_key)
+            .and_then(|r| quota_cost_factor(r, &m.native_id))
+            .map(|(f, _)| f)
+            .unwrap_or(0.15);
+        api_price * factor
     };
     (api_price, effective_cost)
 }
@@ -255,8 +305,14 @@ fn context_bonus(m: &BackendModelEntry) -> f64 {
     (m.max_input_tokens.max(1) as f64).ln() / 20.0
 }
 
-fn flex_score(settings: &AppSettings, m: &BackendModelEntry, tier: ThoughtLevel, median_api_price: f64) -> f64 {
-    let (api_price, effective_cost) = flex_costs(settings, m);
+fn flex_score(
+    settings: &AppSettings,
+    m: &BackendModelEntry,
+    tier: ThoughtLevel,
+    median_api_price: f64,
+    quotas: &HashMap<String, AccountQuotaReport>,
+) -> f64 {
+    let (api_price, effective_cost) = flex_costs(settings, m, quotas);
     let ctx = context_bonus(m);
     match flex_tier_rank(tier) {
         0 => effective_cost * 3.0 + api_price * 0.5 - ctx * 0.2,
@@ -269,20 +325,21 @@ fn choose_flex_model(
     settings: &AppSettings,
     candidates: &[BackendModelEntry],
     tier: ThoughtLevel,
+    quotas: &HashMap<String, AccountQuotaReport>,
 ) -> Option<BackendModelEntry> {
     if candidates.is_empty() {
         return None;
     }
     let mut prices: Vec<f64> = candidates
         .iter()
-        .map(|m| flex_costs(settings, m).0)
+        .map(|m| flex_costs(settings, m, quotas).0)
         .collect();
     prices.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let median = prices.get(prices.len() / 2).copied().unwrap_or(0.0);
 
     let mut best: Option<(BackendModelEntry, f64)> = None;
     for candidate in candidates {
-        let score = flex_score(settings, candidate, tier, median);
+        let score = flex_score(settings, candidate, tier, median, quotas);
         let replace = match &best {
             None => true,
             Some((current, current_score)) => {
@@ -384,6 +441,10 @@ pub struct BackendRouter {
     /// without this cache the whole catalog and the API blink out for that
     /// window. Persisted on disk so cold app starts serve models immediately.
     model_cache: RwLock<HashMap<String, Vec<BackendModelEntry>>>,
+    /// Последние сняпшоты квот по ключу аккаунта (`provider` или
+    /// `provider:account-id` — та же схема, что и ключи бэкендов). Обновляется
+    /// UI-запросами и фоновой задачей; Flex читает их при выборе модели.
+    quota_snapshots: Arc<RwLock<HashMap<String, AccountQuotaReport>>>,
     settings: Arc<RwLock<AppSettings>>,
     log: LogFn,
     warmup_lock: Mutex<()>,
@@ -487,10 +548,19 @@ impl BackendRouter {
         Arc::new(Self {
             backends: RwLock::new(Vec::new()),
             model_cache: RwLock::new(load_model_cache()),
+            quota_snapshots: Arc::new(RwLock::new(HashMap::new())),
             settings,
             log,
             warmup_lock: Mutex::new(()),
         })
+    }
+
+    pub async fn store_quota_snapshots(&self, reports: &[AccountQuotaReport]) {
+        let mut cache = self.quota_snapshots.write().await;
+        cache.clear();
+        for r in reports {
+            cache.insert(r.account_key.clone(), r.clone());
+        }
     }
 
     pub async fn rebuild_backends(&self) {
@@ -1078,18 +1148,25 @@ impl BackendRouter {
                 .or(s.thought_level);
             let tier = explicit_tier.unwrap_or_else(|| classify_flex_task(request));
             let pool = flex_candidates(&all_models, &s, request);
-            let choice = choose_flex_model(&s, &pool, tier).ok_or_else(|| {
+            let quotas = self.quota_snapshots.read().await.clone();
+            let choice = choose_flex_model(&s, &pool, tier, &quotas).ok_or_else(|| {
                 "Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string()
             })?;
+            let quota_note = quotas
+                .get(&choice.backend_key)
+                .and_then(|r| quota_cost_factor(r, &choice.native_id))
+                .map(|(_, remaining)| format!(", квота аккаунта: {remaining:.0}% осталось"))
+                .unwrap_or_default();
             (self.log)(
                 "info",
                 "flex",
                 &format!(
-                    "Flex: задача → {}, выбрана «{}» ({}){}",
+                    "Flex: задача → {}, выбрана «{}» ({}){}{}",
                     tier.as_str(),
                     choice.display_name,
                     choice.qualified_id,
-                    if explicit_tier.is_some() { ", усилие задано клиентом" } else { ", эвристика по задаче" }
+                    if explicit_tier.is_some() { ", усилие задано клиентом" } else { ", эвристика по задаче" },
+                    quota_note,
                 ),
             );
             let backend = backends
@@ -1422,7 +1499,7 @@ mod tests {
             flex_test_model("opencode-go/kimi-k2.5", BackendKind::Opencode, true, 262_144),
             flex_test_model("expensive-api-model", BackendKind::External, false, 128_000),
         ];
-        let chosen = choose_flex_model(&settings, &candidates, ThoughtLevel::Low).expect("low choice");
+        let chosen = choose_flex_model(&settings, &candidates, ThoughtLevel::Low, &HashMap::new()).expect("low choice");
         assert_eq!(chosen.native_id, "opencode-go/kimi-k2.5");
     }
 
@@ -1434,8 +1511,107 @@ mod tests {
             flex_test_model("claude-opus-5", BackendKind::Devin, false, 1_000_000),
             flex_test_model("small-paid-api", BackendKind::External, false, 128_000),
         ];
-        let chosen = choose_flex_model(&settings, &candidates, ThoughtLevel::High).expect("high choice");
+        let chosen = choose_flex_model(&settings, &candidates, ThoughtLevel::High, &HashMap::new()).expect("high choice");
         assert_eq!(chosen.native_id, "claude-opus-5");
+    }
+
+    fn quota_report(key: &str, remaining: f64, models: Vec<String>) -> AccountQuotaReport {
+        AccountQuotaReport {
+            account_key: key.into(),
+            provider: key.into(),
+            label: key.into(),
+            email: None,
+            signed_in: true,
+            windows: vec![crate::types::QuotaWindowInfo {
+                label: "w".into(),
+                used_percent: 100.0 - remaining,
+                remaining_percent: remaining,
+                resets_at: None,
+                window_minutes: None,
+                models,
+            }],
+            error: None,
+            verification_url: None,
+            checked_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn quota_cost_factor_bands_follow_remaining_headroom() {
+        for (remaining, expected) in [(90.0, 0.03), (50.0, 0.03), (49.9, 0.15), (20.0, 0.15), (19.9, 0.45), (5.0, 0.45), (4.9, 1.2), (0.0, 1.2)] {
+            let r = quota_report("devin", remaining, Vec::new());
+            let (factor, rem) = quota_cost_factor(&r, "anything").expect("factor");
+            assert_eq!(factor, expected, "remaining {remaining}");
+            assert_eq!(rem, remaining);
+        }
+        // без входа или без окон данных нет — маршрутизация на базовом факторе
+        let mut unsigned = quota_report("devin", 90.0, Vec::new());
+        unsigned.signed_in = false;
+        assert!(quota_cost_factor(&unsigned, "x").is_none());
+        let mut empty = quota_report("devin", 90.0, Vec::new());
+        empty.windows.clear();
+        assert!(quota_cost_factor(&empty, "x").is_none());
+    }
+
+    #[test]
+    fn quota_windows_bind_to_listed_models_only() {
+        let r = quota_report("antigravity:a1", 80.0, vec!["gemini-3-pro".into()]);
+        assert!(quota_cost_factor(&r, "gemini-3-pro-high").is_some(), "window model is a substring of the native id");
+        assert!(quota_cost_factor(&r, "claude-sonnet-5-5").is_none(), "other families are not limited by this window");
+        // худшее из применимых окон побеждает
+        let mut r2 = quota_report("antigravity:a1", 90.0, Vec::new());
+        r2.windows.push(crate::types::QuotaWindowInfo {
+            label: "w2".into(),
+            used_percent: 97.0,
+            remaining_percent: 3.0,
+            resets_at: None,
+            window_minutes: None,
+            models: vec!["gemini".into()],
+        });
+        let (_, rem) = quota_cost_factor(&r2, "gemini-3-pro").expect("factor");
+        assert_eq!(rem, 3.0);
+    }
+
+    #[test]
+    fn flex_prefers_subscription_with_headroom_over_exhausted_one() {
+        let settings = AppSettings::default();
+        let mut fresh = flex_test_model("claude-opus-5", BackendKind::Antigravity, false, 1_000_000);
+        fresh.backend_key = "antigravity:fresh".into();
+        fresh.qualified_id = "agy-fresh.claude-opus-5".into();
+        let mut exhausted = flex_test_model("claude-opus-5", BackendKind::Antigravity, false, 1_000_000);
+        exhausted.backend_key = "antigravity:tired".into();
+        exhausted.qualified_id = "agy-tired.claude-opus-5".into();
+        // одинаковые модели на двух аккаунтах: без квот выбор почти произволен,
+        // со сняпшотами обязан уйти на аккаунт с запасом
+        let mut quotas = HashMap::new();
+        quotas.insert("antigravity:fresh".to_string(), quota_report("antigravity:fresh", 95.0, Vec::new()));
+        quotas.insert("antigravity:tired".to_string(), quota_report("antigravity:tired", 2.0, Vec::new()));
+        for tier in [ThoughtLevel::Low, ThoughtLevel::Medium, ThoughtLevel::High] {
+            let chosen = choose_flex_model(&settings, &[fresh.clone(), exhausted.clone()], tier, &quotas)
+                .expect("choice");
+            assert_eq!(chosen.backend_key, "antigravity:fresh", "tier {}", tier.as_str());
+        }
+    }
+
+    #[test]
+    fn flex_without_quota_data_keeps_baseline_subscription_cost() {
+        let settings = AppSettings::default();
+        let mut m = flex_test_model("claude-opus-5", BackendKind::Devin, false, 1_000_000);
+        m.backend_key = "devin".into();
+        let (_, baseline) = flex_costs(&settings, &m, &HashMap::new());
+        let mut quotas = HashMap::new();
+        quotas.insert("devin".to_string(), quota_report("devin", 100.0, Vec::new()));
+        let (_, quota_aware) = flex_costs(&settings, &m, &quotas);
+        assert!(quota_aware < baseline, "full headroom is cheaper than the baseline: {quota_aware} vs {baseline}");
+        let mut tired = HashMap::new();
+        tired.insert("devin".to_string(), quota_report("devin", 1.0, Vec::new()));
+        let (_, exhausted_cost) = flex_costs(&settings, &m, &tired);
+        assert!(exhausted_cost > baseline, "near-exhausted is pricier than the baseline: {exhausted_cost} vs {baseline}");
+        // per-token billing ignores quotas entirely: real money is real money
+        let api = flex_test_model("gpt-5", BackendKind::External, false, 400_000);
+        let (_, api_empty) = flex_costs(&settings, &api, &HashMap::new());
+        let (_, api_quota) = flex_costs(&settings, &api, &quotas);
+        assert_eq!(api_empty, api_quota);
     }
 
     fn flex_request(text: &str) -> UnifiedTurnRequest {
