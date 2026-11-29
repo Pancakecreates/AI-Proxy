@@ -77,12 +77,20 @@ fn insert_home_isolation(env: &mut HashMap<String, Option<String>>, profile_dir:
 }
 
 /// Переменные окружения, которые дают CLI отдельное домашнее состояние для аккаунта.
-/// Для провайдеров с documented profile/home override используем его; для CLI без
-/// такого override изолируем стандартные home/config/data locations процесса.
+/// Для провайдеров с documented profile/home override используем его (наличие этих
+/// переменных проверено по строкам в бинарниках: CODEX_HOME, GROK_HOME, COPILOT_HOME,
+/// VIBE_HOME, OPENCODE_DB/XDG_DATA_HOME); поверх — всегда полная изоляция стандартных
+/// home/config/data locations как страховка: если vendor-переменная в конкретной
+/// версии CLI не сработает, файлы всё равно не попадут в реальный домашний каталог
+/// пользователя и не перезапишут вход основного профиля.
 pub fn profile_env_overrides(provider: &str, account: &ProviderAccountConfig) -> HashMap<String, Option<String>> {
     let mut env = HashMap::new();
     let profile = PathBuf::from(&account.profile_dir);
     let profile_s = profile.to_string_lossy().to_string();
+
+    if provider != "antigravity" {
+        insert_home_isolation(&mut env, &profile);
+    }
 
     match provider {
         "codex" => insert_env(&mut env, "CODEX_HOME", profile_s),
@@ -93,15 +101,21 @@ pub fn profile_env_overrides(provider: &str, account: &ProviderAccountConfig) ->
         "hermes" => insert_env(&mut env, "HERMES_HOME", profile_s),
         "opencode" => {
             insert_env(&mut env, "OPENCODE_DB", profile.join("opencode.db").to_string_lossy().to_string());
-            insert_env(&mut env, "XDG_DATA_HOME", profile.join("xdg-data").to_string_lossy().to_string());
         }
-        "devin" => {
-            insert_env(&mut env, "XDG_DATA_HOME", profile.join("xdg-data").to_string_lossy().to_string());
-            #[cfg(target_os = "windows")]
-            insert_env(&mut env, "APPDATA", profile.join("appdata").to_string_lossy().to_string());
-        }
-        "cline" | "cursor" => insert_home_isolation(&mut env, &profile),
         _ => {}
+    }
+
+    // Агенты коммитят в рабочих репозиториях: без user.name/user.email git-пользователя
+    // из изолированного home коммит падает. Читаем реальный глобальный gitconfig
+    // пользователя напрямую — копия быстро устарела бы, а честной изоляции это не ломает:
+    // файл только читается, логин/пароли там не хранятся.
+    if provider != "antigravity" {
+        if let Some(real_home) = dirs::home_dir() {
+            let gitconfig = real_home.join(".gitconfig");
+            if gitconfig.is_file() {
+                insert_env(&mut env, "GIT_CONFIG_GLOBAL", gitconfig.to_string_lossy().to_string());
+            }
+        }
     }
     env
 }
@@ -205,6 +219,32 @@ mod tests {
         }
         let env = profile_env_overrides("opencode", &acc);
         assert!(env.get("OPENCODE_DB").and_then(|v| v.as_deref()).unwrap().ends_with("opencode.db"));
+    }
+
+    #[test]
+    fn full_home_isolation_applies_to_every_account_provider() {
+        let acc = ProviderAccountConfig {
+            id: "work".into(),
+            label: "Work".into(),
+            profile_dir: if cfg!(windows) { r"C:\profiles\work".into() } else { "/tmp/work".into() },
+            app_data_dir: None,
+            email: None,
+            enabled: true,
+            managed: true,
+        };
+        // Страховка против неработающих vendor-overrides: любой провайдер с
+        // managed-аккаунтами обязан получать изолированные home/data locations,
+        // иначе вход второго аккаунта перезапишет реальный логин пользователя.
+        for provider in ["codex", "grok", "copilot", "mistral", "kimi", "hermes", "opencode", "devin", "cline", "cursor"] {
+            let env = profile_env_overrides(provider, &acc);
+            for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
+                let val = env.get(key).and_then(|v| v.as_deref());
+                assert!(
+                    val.map(|v| v.starts_with(&acc.profile_dir)).unwrap_or(false),
+                    "{provider}: {key} должен указывать внутрь профиля, got {val:?}"
+                );
+            }
+        }
     }
 
     #[test]

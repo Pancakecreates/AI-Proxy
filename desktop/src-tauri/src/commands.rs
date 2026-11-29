@@ -479,20 +479,70 @@ fn dir_has_files(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Рекурсивная (с ограничением глубины) проверка, что в дереве есть хотя бы один
+/// реальный файл. Symlinks не разворачиваем — не выходим за пределы профиля.
+fn tree_has_files(path: &Path, depth: usize) -> bool {
+    if depth > 5 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else { return false };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        if meta.is_symlink() {
+            continue;
+        }
+        if meta.is_file() {
+            return true;
+        }
+        if meta.is_dir() && tree_has_files(&p, depth + 1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Auth-detection внутри изолированного профиля аккаунта. Проверяем оба layout:
+/// vendor-override (CODEX_HOME=profile → auth.json прямо в корне профиля) и
+/// home-isolation fallback (если vendor-переменная не сработала, CLI пишет в
+/// profile/home/.codex/auth.json и т.п.). Успешный вход здесь — единственное
+/// честное доказательство, что изоляция реально работает для данной версии CLI.
 pub(crate) fn provider_signed_in_at(provider: &str, dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
+    let home = dir.join("home");
     match provider {
-        "codex" | "grok" => file_nonempty(&dir.join("auth.json")),
-        "copilot" => file_nonempty(&dir.join("config.json")),
-        "mistral" => file_nonempty(&dir.join("config.toml")) || file_nonempty(&dir.join(".env")),
-        "kimi" => dir_has_files(&dir.join("credentials")) || file_nonempty(&dir.join("server.token")),
+        "codex" => file_nonempty(&dir.join("auth.json")) || file_nonempty(&home.join(".codex").join("auth.json")),
+        "grok" => file_nonempty(&dir.join("auth.json")) || file_nonempty(&home.join(".grok").join("auth.json")),
+        "copilot" => file_nonempty(&dir.join("config.json")) || file_nonempty(&home.join(".copilot").join("config.json")),
+        "mistral" => {
+            file_nonempty(&dir.join("config.toml"))
+                || file_nonempty(&dir.join(".env"))
+                || file_nonempty(&home.join(".vibe").join("config.toml"))
+                || file_nonempty(&home.join(".vibe").join(".env"))
+        }
+        "kimi" => {
+            dir_has_files(&dir.join("credentials"))
+                || file_nonempty(&dir.join("server.token"))
+                || tree_has_files(&home.join(".kimi"), 0)
+                || tree_has_files(&home.join(".kimi-code"), 0)
+        }
         "opencode" => {
             file_nonempty(&dir.join("xdg-data").join("opencode").join("auth.json"))
                 || file_nonempty(&dir.join("xdg-data").join("opencode").join("account.json"))
                 || file_nonempty(&dir.join("auth.json"))
+                || file_nonempty(&home.join(".local").join("share").join("opencode").join("auth.json"))
         }
+        "devin" => {
+            tree_has_files(&dir.join("appdata").join("devin"), 0)
+                || tree_has_files(&dir.join("xdg-data").join("devin"), 0)
+        }
+        // Для провайдеров без верифицированного vendor-override сканируем весь
+        // профиль: prepare_profile_dirs создаёт только пустые каталоги, поэтому любой
+        // файл внутри — след реальной активности CLI независимо от того, куда именно
+        // (home/appdata/xdg) он пишет в этой версии.
+        "hermes" | "cline" | "cursor" => tree_has_files(dir, 0),
         _ => {
             // Fallback: any regular file at the top level. `prepare_profile_dirs`
             // only creates directories, so a file can only appear from real CLI activity.
@@ -1862,3 +1912,56 @@ pub async fn install_downloaded_update(
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_profile(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aipx-signin-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn signed_in_detection_covers_vendor_and_home_layouts() {
+        // vendor-layout: CODEX_HOME=profile → auth.json в корне профиля
+        let dir = temp_profile("vendor");
+        std::fs::write(dir.join("auth.json"), "{}").unwrap();
+        assert!(provider_signed_in_at("codex", &dir));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // home-layout: vendor-переменная не сработала, CLI написал в изолированный HOME
+        let dir = temp_profile("home");
+        let nested = dir.join("home").join(".codex");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("auth.json"), "{}").unwrap();
+        assert!(provider_signed_in_at("codex", &dir));
+        assert!(!provider_signed_in_at("grok", &dir), "чужой layout не должен считаться входом grok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_prepared_profile_is_not_signed_in() {
+        // prepare_profile_dirs создаёт только каталоги — детект не должен
+        // срабатывать на пустую структуру даже для tree-scan провайдеров.
+        let dir = temp_profile("empty");
+        for child in ["home", "appdata", "local-appdata", "xdg-config", "xdg-data", "xdg-cache"] {
+            std::fs::create_dir_all(dir.join(child)).unwrap();
+        }
+        for provider in ["codex", "grok", "copilot", "mistral", "kimi", "opencode", "devin", "hermes", "cline", "cursor"] {
+            assert!(!provider_signed_in_at(provider, &dir), "{provider}: пустой профиль не может быть signed-in");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cline_tree_scan_detects_cli_activity_anywhere_in_profile() {
+        let dir = temp_profile("cline");
+        let nested = dir.join("appdata").join("cline").join("data");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("state.json"), "{}").unwrap();
+        assert!(provider_signed_in_at("cline", &dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

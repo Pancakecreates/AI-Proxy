@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type {
   AccountQuotaReport,
+  QuotaWindowInfo,
   AcpRegistryAgentInfo,
   AppSettings,
   CustomAcpAgentConfig,
@@ -61,6 +62,41 @@ const PROVIDERS_CATALOG = [
   { key: "hermes", name: "Hermes", brand: "hermes", enableKey: "enableHermes", pathKey: "hermesPath", downloadable: false, loginable: true },
 ] as const;
 
+
+const QuotaWindowsGrid: React.FC<{ windows: QuotaWindowInfo[] }> = ({ windows }) => {
+  const { t, lang } = useI18n();
+  return (
+    <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+      {windows.map((w, wi) => (
+        <div key={wi} className="space-y-2 rounded-[6px] bg-[var(--bg-subtle)] px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="truncate font-medium text-[var(--fg)]">{w.label}</span>
+            <span className="shrink-0 tabular-nums text-[var(--fg-muted)]">
+              {t("осталось {percent}%", { percent: w.remainingPercent.toFixed(0) })}
+            </span>
+          </div>
+          <div className="progress-track">
+            <div
+              className="progress-fill"
+              style={{ width: `${w.remainingPercent > 0 ? Math.max(2, Math.min(100, w.remainingPercent)) : 0}%` }}
+            />
+          </div>
+          {w.resetsAt && (
+            <div className="text-[11px] tabular-nums text-[var(--fg-subtle)]">
+              {t("сброс")}{" "}
+              {new Date(w.resetsAt).toLocaleString(lang === "ru" ? "ru-RU" : "en-US", {
+                day: "2-digit",
+                month: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+};
 
 export const AccountsView: React.FC<AccountsViewProps> = ({
   settings,
@@ -403,7 +439,6 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
     return map[key] ?? null;
   };
 
-  const agyAccounts = runtimes?.antigravityAccounts ?? settings.antigravityAccounts;
 
   return (
     <div className="page-scroll">
@@ -436,241 +471,10 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         )}
 
         <Panel className="overflow-hidden">
-          <PanelHeader>
-            <div className="flex items-center gap-2">
-              <BrandIcon brand="gemini" size={17} />
-              <PanelTitle>Antigravity</PanelTitle>
-            </div>
-            <span className="text-[11px] tabular-nums text-[var(--fg-subtle)]">
-              {agyAccounts.length}{" "}
-              {plural(lang, agyAccounts.length, [t("аккаунт"), t("аккаунта"), t("аккаунтов")])}
-            </span>
-          </PanelHeader>
-          <div className="divide-y">
-            {agyAccounts.length === 0 ? (
-              <div className="px-4 py-10 text-center text-[12px] text-[var(--fg-muted)]">
-                {t("Аккаунты Antigravity не найдены. Нажмите «Добавить Antigravity», чтобы войти через Google.")}
-              </div>
-            ) : (
-              agyAccounts.map((acc, idx) => {
-                const quota = quotas.find((q) => q.accountKey === `antigravity:${acc.id}`);
-                return (
-                  <div key={acc.id} className="space-y-3 px-4 py-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="w-4 shrink-0 text-[11px] tabular-nums text-[var(--fg-subtle)]">
-                          {idx + 1}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-[12.5px] font-medium text-[var(--fg)]">
-                            {quota?.email || acc.email || acc.label}
-                          </div>
-                          <div className="truncate text-[11px] text-[var(--fg-subtle)]">{acc.geminiDir}</div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {quota?.verificationUrl && (
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            onClick={() => openUrl(quota.verificationUrl!).catch(() => {})}
-                            className="text-[var(--warning)]"
-                          >
-                            <ExternalLink className="size-3" />
-                            <span>{t("Подтвердить")}</span>
-                          </Button>
-                        )}
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          onClick={() => handleLogin("antigravity", acc.id)}
-                          disabled={busyKey !== null}
-                        >
-                          <LogIn className="size-3" />
-                          <span>{t("Обновить вход")}</span>
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="icon-xs"
-                          onClick={() => handleRemoveOrLogout("antigravity", acc.id, acc.managed)}
-                          disabled={busyKey !== null}
-                          title={t("Удалить аккаунт")}
-                          aria-label={t("Удалить аккаунт")}
-                          
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                      </div>
-                    </div>
-
-                    {quota?.error && <div className="text-[11px] text-[var(--fg-muted)]">{quota.error}</div>}
-
-                    {quota && quota.windows.length > 0 && (
-                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                        {quota.windows.map((w, wi) => (
-                          <div key={wi} className="space-y-2 rounded-[6px] bg-[var(--bg-subtle)] px-3 py-2.5">
-                            <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="truncate font-medium text-[var(--fg)]">{w.label}</span>
-                              <span className="shrink-0 tabular-nums text-[var(--fg-muted)]">
-                                {t("осталось {percent}%", { percent: w.remainingPercent.toFixed(0) })}
-                              </span>
-                            </div>
-                            <div className="progress-track">
-                              <div
-                                className="progress-fill"
-                                style={{ width: `${w.remainingPercent > 0 ? Math.max(2, Math.min(100, w.remainingPercent)) : 0}%` }}
-                              />
-                            </div>
-                            {w.resetsAt && (
-                              <div className="text-[11px] tabular-nums text-[var(--fg-subtle)]">
-                                {t("сброс")} {new Date(w.resetsAt).toLocaleString(lang === "ru" ? "ru-RU" : "en-US", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </Panel>
-
-        {quotas
-          .filter((q) => q.provider === "codex")
-          .map((cq) => (
-            <Panel key={cq.accountKey} className="overflow-hidden">
-              <PanelHeader>
-                <div className="flex items-center gap-2.5">
-                  <BrandIcon brand="openai" size={17} />
-                  <div>
-                    <PanelTitle>Codex</PanelTitle>
-                    <div className="text-[11px] text-[var(--fg-subtle)]">
-                      {cq.signedIn ? cq.email || t("Авторизован") : t("Не выполнен вход")}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1">
-                  <Button variant="secondary" size="xs" onClick={() => handleLogin("codex")} disabled={busyKey !== null}>
-                    <LogIn className="size-3" />
-                    <span>{t("Войти")}</span>
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="xs"
-                    onClick={() => handleRemoveOrLogout("codex")}
-                    disabled={busyKey !== null}
-                  >
-                    <LogOut className="size-3" />
-                    <span>{t("Выйти")}</span>
-                  </Button>
-                </div>
-              </PanelHeader>
-              {cq.windows.length > 0 && (
-                <div className="grid grid-cols-1 gap-2 p-4 md:grid-cols-2">
-                  {cq.windows.map((w, i) => (
-                    <div key={i} className="space-y-2 rounded-[6px] bg-[var(--bg-subtle)] px-3 py-2.5">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="truncate font-medium text-[var(--fg)]">{w.label}</span>
-                        <span className="shrink-0 tabular-nums text-[var(--fg-muted)]">
-                          {t("осталось {percent}%", { percent: w.remainingPercent.toFixed(0) })}
-                        </span>
-                      </div>
-                      <div className="progress-track">
-                        <div
-                          className="progress-fill"
-                          style={{ width: `${w.remainingPercent > 0 ? Math.max(2, Math.min(100, w.remainingPercent)) : 0}%` }}
-                        />
-                      </div>
-                      {w.resetsAt && (
-                        <div className="text-[11px] tabular-nums text-[var(--fg-subtle)]">
-                          {t("сброс")} {new Date(w.resetsAt).toLocaleString(lang === "ru" ? "ru-RU" : "en-US", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Panel>
-          ))}
-
-        {quotas
-          .filter((q) => q.provider !== "antigravity" && q.provider !== "codex")
-          .length > 0 && (
-          <Panel className="overflow-hidden">
-            <PanelHeader className="flex-col items-start gap-0.5">
-              <PanelTitle>{t("Лимиты провайдеров")}</PanelTitle>
-              <PanelDescription>
-                {t("Показываем только то, что провайдер реально отдаёт. Если остаток квоты недоступен, честно пишем об этом, а расход токенов остаётся в разделе «Траты».")}
-              </PanelDescription>
-            </PanelHeader>
-            <div className="divide-y">
-              {quotas
-                .filter((q) => q.provider !== "antigravity" && q.provider !== "codex")
-                .map((q) => {
-                  const brand =
-                    q.provider === "devin"
-                      ? "devin"
-                      : q.provider === "grok"
-                        ? "grok"
-                        : q.provider === "copilot"
-                          ? "copilot"
-                          : q.provider === "mistral"
-                            ? "mistral"
-                            : "custom";
-                  return (
-                    <div key={q.accountKey} className="space-y-2 px-4 py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <BrandIcon brand={brand} size={17} />
-                          <div className="min-w-0">
-                            <div className="truncate text-[12px] font-medium text-[var(--fg)]">{q.label}</div>
-                            <div className="truncate text-[11px] text-[var(--fg-subtle)]">
-                              {q.signedIn ? q.email || t("Вход выполнен") : t("Вход не выполнен")}
-                            </div>
-                          </div>
-                        </div>
-                        <span className="text-[11px] text-[var(--fg-subtle)]">
-                          {q.windows.length > 0
-                            ? t("{count} окон лимита", { count: q.windows.length })
-                            : t("нет данных о квоте")}
-                        </span>
-                      </div>
-                      {q.windows.map((w, wi) => (
-                        <div key={wi} className="space-y-2 rounded-[6px] bg-[var(--bg-subtle)] px-3 py-2.5">
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="truncate font-medium text-[var(--fg)]">{w.label}</span>
-                            <span className="shrink-0 tabular-nums text-[var(--fg-muted)]">
-                              {t("осталось {percent}%", { percent: w.remainingPercent.toFixed(0) })}
-                            </span>
-                          </div>
-                          <div className="progress-track">
-                            <div
-                              className="progress-fill"
-                              style={{ width: `${w.remainingPercent > 0 ? Math.max(2, Math.min(100, w.remainingPercent)) : 0}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                      {q.error && <div className="text-[11px] text-[var(--fg-muted)]">{t(q.error)}</div>}
-                      {q.windows.length === 0 && !q.error && (
-                        <div className="text-[11px] leading-relaxed text-[var(--fg-subtle)]">
-                          {t("Провайдер не публикует остаток лимитов через CLI. Токены и стоимость запросов видны в «Тратах».")}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-            </div>
-          </Panel>
-        )}
-
-        <Panel className="overflow-hidden">
           <PanelHeader className="flex-col items-start gap-0.5">
-            <PanelTitle>{t("Провайдеры и установка CLI")}</PanelTitle>
+            <PanelTitle>{t("Провайдеры и аккаунты")}</PanelTitle>
             <PanelDescription>
-              {t("Включайте нужные движки, скачивайте отсутствующие CLI и входите в аккаунт прямо из окна.")}
+              {t("Основной профиль — вход в CLI на этом компьютере; рядом можно добавить управляемые аккаунты с изолированными лимитами. Квоты показываем только там, где провайдер их реально отдаёт.")}
             </PanelDescription>
           </PanelHeader>
           <div className="divide-y">
@@ -679,13 +483,25 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               const enabled = Boolean(settings[p.enableKey]);
               const prog = installProgress[p.key];
               const isBusy = busyKey === `dl-${p.key}` || busyKey === `login-${p.key}-`;
+              const defReport = quotas.find((q) => q.accountKey === p.key);
+              const accounts = accountsForProvider(p.key);
+              const showDefaultBlock =
+                defReport && (defReport.signedIn || defReport.windows.length > 0 || Boolean(defReport.error));
               return (
                 <div key={p.key} className="transition-colors hover:bg-[var(--bg-subtle)]">
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-[var(--density-cell-y)]">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <BrandIcon brand={p.brand} size={18} />
                     <div className="min-w-0">
-                      <div className="text-[12px] font-medium text-[var(--fg)]">{p.name}</div>
+                      <div className="flex items-baseline gap-1.5 text-[12px] font-medium text-[var(--fg)]">
+                        <span>{p.name}</span>
+                        {accounts.length > 0 && (
+                          <span className="text-[10.5px] font-normal tabular-nums text-[var(--fg-subtle)]">
+                            {accounts.length}{" "}
+                            {plural(lang, accounts.length, [t("аккаунт"), t("аккаунта"), t("аккаунтов")])}
+                          </span>
+                        )}
+                      </div>
                       <div className="max-w-md truncate text-[11px] text-[var(--fg-subtle)]">
                         {prog && prog.status !== "done"
                           ? `${prog.message} (${Math.round(prog.progressPercent)}%)`
@@ -707,7 +523,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                       </Button>
                     )}
 
-                    {exe && p.loginable && (
+                    {exe && p.loginable && p.key !== "antigravity" && (
                       <Button
                         variant="secondary"
                         size="xs"
@@ -715,7 +531,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                         disabled={busyKey !== null}
                       >
                         <LogIn className="size-3" />
-                        <span>{t("Войти")}</span>
+                        <span>{defReport?.signedIn ? t("Обновить вход") : t("Войти")}</span>
                       </Button>
                     )}
 
@@ -733,15 +549,15 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                       </Button>
                     )}
 
-                    {exe && ["devin", "grok", "codex"].includes(p.key) && accountsForProvider(p.key).length === 0 && (
+                    {exe && ["devin", "grok", "codex"].includes(p.key) && defReport?.signedIn && (
                       <Button
                         variant="danger"
                         size="icon-xs"
                         onClick={() => handleRemoveOrLogout(p.key)}
                         disabled={busyKey !== null}
-                        title={t("Выйти из аккаунта")}
-                        aria-label={t("Выйти из аккаунта")}
-                        
+                        title={t("Выйти из основного профиля")}
+                        aria-label={t("Выйти из основного профиля")}
+
                       >
                         <LogOut className="size-3" />
                       </Button>
@@ -756,44 +572,79 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   </div>
                 </div>
 
-                {accountsForProvider(p.key).map((acc, ai) => {
+                {showDefaultBlock && defReport && (
+                  <div className="space-y-2 border-t border-[var(--border)]/60 py-2.5 pl-11 pr-4">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
+                      <span className="font-medium text-[var(--fg)]">{t("Основной профиль")}</span>
+                      {defReport.email && (
+                        <span className="truncate text-[var(--fg-muted)]">{defReport.email}</span>
+                      )}
+                      <span className={defReport.signedIn ? "text-[var(--success)]" : "text-[var(--fg-subtle)]"}>
+                        {defReport.signedIn ? t("Вход выполнен") : t("Вход не выполнен")}
+                      </span>
+                    </div>
+                    {defReport.error && (
+                      <div className="text-[11px] leading-relaxed text-[var(--fg-muted)]">{defReport.error}</div>
+                    )}
+                    {defReport.windows.length > 0 && <QuotaWindowsGrid windows={defReport.windows} />}
+                  </div>
+                )}
+
+                {accounts.map((acc, ai) => {
                   const quota = quotas.find((q) => q.accountKey === `${p.key}:${acc.id}`);
                   const busy = busyKey === `login-${p.key}-${acc.id}` || busyKey === `out-${p.key}-${acc.id}`;
                   return (
-                    <div key={acc.id} className="flex items-center justify-between gap-3 border-t border-[var(--border)]/60 py-1.5 pl-11 pr-4">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="w-3.5 shrink-0 text-[10px] tabular-nums text-[var(--fg-subtle)]">{ai + 1}</span>
-                        <div className="min-w-0">
-                          <div className="truncate text-[11.5px] font-medium text-[var(--fg)]">
-                            {quota?.email || acc.email || acc.label}
-                          </div>
-                          <div className="truncate text-[10.5px] text-[var(--fg-subtle)]">
-                            {quota?.signedIn ? t("Вход выполнен") : t("Ожидает входа")}
+                    <div key={acc.id} className="space-y-2 border-t border-[var(--border)]/60 py-2 pl-11 pr-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="w-3.5 shrink-0 text-[10px] tabular-nums text-[var(--fg-subtle)]">{ai + 1}</span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[11.5px] font-medium text-[var(--fg)]">
+                              {quota?.email || acc.email || acc.label}
+                            </div>
+                            <div className="truncate text-[10.5px] text-[var(--fg-subtle)]">
+                              {quota?.signedIn ? t("Вход выполнен") : t("Ожидает входа")}
+                            </div>
                           </div>
                         </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {quota?.verificationUrl && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => openUrl(quota.verificationUrl!).catch(() => {})}
+                              className="text-[var(--warning)]"
+                            >
+                              <ExternalLink className="size-3" />
+                              <span>{t("Подтвердить")}</span>
+                            </Button>
+                          )}
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => handleLogin(p.key, acc.id)}
+                            disabled={busyKey !== null}
+                          >
+                            <LogIn className="size-3" />
+                            <span>{busy ? t("Вход…") : quota?.signedIn ? t("Обновить") : t("Войти")}</span>
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="icon-xs"
+                            onClick={() => handleRemoveOrLogout(p.key, acc.id, acc.managed)}
+                            disabled={busyKey !== null}
+                            title={t("Удалить аккаунт")}
+                            aria-label={t("Удалить аккаунт")}
+
+                          >
+                            <Trash2 className="size-3" />
+                          </Button>
+                        </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          onClick={() => handleLogin(p.key, acc.id)}
-                          disabled={busyKey !== null}
-                        >
-                          <LogIn className="size-3" />
-                          <span>{busy ? t("Вход…") : quota?.signedIn ? t("Обновить") : t("Войти")}</span>
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="icon-xs"
-                          onClick={() => handleRemoveOrLogout(p.key, acc.id, acc.managed)}
-                          disabled={busyKey !== null}
-                          title={t("Удалить аккаунт")}
-                          aria-label={t("Удалить аккаунт")}
-                          
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                      </div>
+                      {quota?.error && (
+                        <div className="text-[11px] leading-relaxed text-[var(--fg-muted)]">{quota.error}</div>
+                      )}
+                      {quota && quota.windows.length > 0 && <QuotaWindowsGrid windows={quota.windows} />}
                     </div>
                   );
                 })}
@@ -802,6 +653,44 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             })}
           </div>
         </Panel>
+
+        {quotas.filter((q) => !q.accountKey.includes(":") && !PROVIDERS_CATALOG.some((p) => p.key === q.provider)).length >
+          0 && (
+          <Panel className="overflow-hidden">
+            <PanelHeader className="flex-col items-start gap-0.5">
+              <PanelTitle>{t("Другие лимиты")}</PanelTitle>
+              <PanelDescription>
+                {t("Аккаунты вне каталога CLI — например, подписка Claude, найденная на этом компьютере.")}
+              </PanelDescription>
+            </PanelHeader>
+            <div className="divide-y">
+              {quotas
+                .filter((q) => !q.accountKey.includes(":") && !PROVIDERS_CATALOG.some((p) => p.key === q.provider))
+                .map((q) => (
+                  <div key={q.accountKey} className="space-y-2 px-4 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <BrandIcon brand="custom" size={17} />
+                        <div className="min-w-0">
+                          <div className="truncate text-[12px] font-medium text-[var(--fg)]">{q.label}</div>
+                          <div className="truncate text-[11px] text-[var(--fg-subtle)]">
+                            {q.signedIn ? q.email || t("Вход выполнен") : t("Вход не выполнен")}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-[11px] text-[var(--fg-subtle)]">
+                        {q.windows.length > 0
+                          ? t("{count} окон лимита", { count: q.windows.length })
+                          : t("нет данных о квоте")}
+                      </span>
+                    </div>
+                    {q.windows.length > 0 && <QuotaWindowsGrid windows={q.windows} />}
+                    {q.error && <div className="text-[11px] text-[var(--fg-muted)]">{t(q.error)}</div>}
+                  </div>
+                ))}
+            </div>
+          </Panel>
+        )}
 
         <Panel className="overflow-hidden">
           <PanelHeader>

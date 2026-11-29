@@ -521,13 +521,23 @@ impl BackendRouter {
             if accounts.is_empty() && base.provider == "antigravity" {
                 return;
             }
-            let variants: Vec<Option<crate::types::ProviderAccountConfig>> = if accounts.is_empty() {
-                vec![None]
-            } else {
+            // Дефолтный профиль (вход пользователя в CLI вне приложения) — тоже
+            // полноценный аккаунт: остаётся активным рядом с managed-аккаунтами,
+            // иначе добавление второго аккаунта молча отключало бы основной.
+            // У Antigravity дефолтного профиля нет — там только managed-аккаунты.
+            let variants: Vec<Option<crate::types::ProviderAccountConfig>> = if base.provider == "antigravity" {
                 accounts.into_iter().map(Some).collect()
+            } else {
+                let mut v: Vec<Option<crate::types::ProviderAccountConfig>> = vec![None];
+                v.extend(accounts.into_iter().map(Some));
+                v
             };
             let multi = variants.len() > 1;
+            let default_first = base.provider != "antigravity";
             for (i, acc) in variants.into_iter().enumerate() {
+                // Индекс среди аккаунтов (не среди variants): при активном дефолтном
+                // профиле первый managed-аккаунт всё равно должен быть «1», а не «2».
+                let acc_i = if default_first { i.saturating_sub(1) } else { i };
                 let mut env = base.env.clone();
                 let mut args = base.args.clone();
                 let mut prefix = base.prefix.to_string();
@@ -551,12 +561,12 @@ impl BackendRouter {
                 }
                 let key = crate::accounts::account_backend_key(base.provider, acc.as_ref());
                 let label = if acc.is_some() {
-                    crate::accounts::account_backend_label(base.label, i, acc.as_ref())
+                    crate::accounts::account_backend_label(base.label, acc_i, acc.as_ref())
                 } else {
                     base.label.to_string()
                 };
-                let desc = if multi {
-                    format!("{} {}", base.desc, i + 1)
+                let desc = if multi && acc.is_some() {
+                    format!("{} {}", base.desc, acc_i + 1)
                 } else {
                     base.desc.to_string()
                 };
@@ -700,12 +710,15 @@ impl BackendRouter {
                         .into_iter()
                         .filter(|a| a.enabled)
                         .collect();
-                let variants: Vec<Option<crate::types::ProviderAccountConfig>> = if accounts.is_empty() {
-                    vec![None]
-                } else {
-                    accounts.into_iter().map(Some).collect()
+                // Как и в push_acp: дефолтный профиль Codex остаётся активным
+                // рядом с managed-аккаунтами.
+                let variants: Vec<Option<crate::types::ProviderAccountConfig>> = {
+                    let mut v: Vec<Option<crate::types::ProviderAccountConfig>> = vec![None];
+                    v.extend(accounts.into_iter().map(Some));
+                    v
                 };
                 for (i, acc) in variants.into_iter().enumerate() {
+                    let acc_i = i.saturating_sub(1);
                     let env = acc
                         .as_ref()
                         .map(|a| crate::accounts::profile_env_overrides("codex", a))
@@ -714,7 +727,7 @@ impl BackendRouter {
                         exe.clone(),
                         crate::accounts::account_backend_key("codex", acc.as_ref()),
                         if acc.is_some() {
-                            crate::accounts::account_backend_label("Codex", i, acc.as_ref())
+                            crate::accounts::account_backend_label("Codex", acc_i, acc.as_ref())
                         } else {
                             "Codex".to_string()
                         },
