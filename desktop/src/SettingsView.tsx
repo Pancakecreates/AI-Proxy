@@ -7,6 +7,7 @@ import type {
   AppSettings,
   AppUpdateInfo,
   DevinMode,
+  KiloFilterMode,
   OpenCodeFilterMode,
   ProcessModel,
   ShowToolsMode,
@@ -515,6 +516,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     { value: "go-free", label: t("Go и бесплатные") },
                     { value: "all", label: t("Все модели") },
                     { value: "custom", label: t("Свой список провайдеров") },
+                  ]}
+                />
+              </Field>
+              <Field label={t("Фильтр Kilo")}>
+                <Select
+                  value={draft.kiloFilter ?? "free-only"}
+                  onChange={(v) => setDraft({ ...draft, kiloFilter: v as KiloFilterMode })}
+                  options={[
+                    { value: "free-only", label: t("Только бесплатные") },
+                    { value: "all", label: t("Все модели") },
                   ]}
                 />
               </Field>

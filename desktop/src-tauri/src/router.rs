@@ -532,6 +532,7 @@ impl BackendRouter {
                         qualified_prefix: prefix,
                         description_prefix: desc,
                         opencode_filter: base.opencode_filter.clone(),
+                        kilo_filter: None,
                         discovery_cwd: None,
                         identity_profile_dir: acc
                             .as_ref()
@@ -797,7 +798,12 @@ impl BackendRouter {
             });
         }
 
+        let kilo_filter = s.kilo_filter;
         for custom in s.custom_acp_agents.into_iter().filter(|c| c.enabled && !c.command.trim().is_empty()) {
+            let is_kilo = custom.id.to_lowercase().contains("kilo")
+                || custom.name.to_lowercase().contains("kilo")
+                || custom.command.to_lowercase().contains("kilo")
+                || custom.args.iter().any(|a| a.to_lowercase().contains("kilocode"));
             let mut env = HashMap::new();
             for (k, v) in custom.env {
                 env.insert(k, Some(v));
@@ -817,6 +823,7 @@ impl BackendRouter {
                     qualified_prefix: format!("acp-{}.", custom.id),
                     description_prefix: custom.name,
                     opencode_filter: None,
+                    kilo_filter: is_kilo.then_some(kilo_filter),
                     discovery_cwd: custom.cwd.filter(|c| !c.trim().is_empty()),
                     identity_profile_dir: None,
                 },
@@ -1158,6 +1165,7 @@ mod tests {
                 qualified_prefix: String::new(),
                 description_prefix: String::new(),
                 opencode_filter: None,
+                kilo_filter: None,
                 discovery_cwd: None,
                 identity_profile_dir: None,
             },

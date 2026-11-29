@@ -191,6 +191,19 @@ impl Default for OpenCodeFilterMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KiloFilterMode {
+    FreeOnly,
+    All,
+}
+
+impl Default for KiloFilterMode {
+    fn default() -> Self {
+        Self::FreeOnly
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -412,6 +425,8 @@ pub struct AppSettings {
     pub opencode_path: Option<String>,
     pub opencode_filter: OpenCodeFilterMode,
     pub opencode_providers: Vec<String>,
+    #[serde(default)]
+    pub kilo_filter: KiloFilterMode,
     pub enable_grok: bool,
     pub grok_path: Option<String>,
     pub xai_api_key: Option<String>,
@@ -523,6 +538,7 @@ impl Default for AppSettings {
             opencode_path: None,
             opencode_filter: OpenCodeFilterMode::GoFree,
             opencode_providers: Vec::new(),
+            kilo_filter: KiloFilterMode::FreeOnly,
             enable_grok: true,
             grok_path: None,
             xai_api_key: None,

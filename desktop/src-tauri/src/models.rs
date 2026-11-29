@@ -1,6 +1,6 @@
 use crate::types::{
-    BackendKind, BackendModelEntry, OpenCodeFilterMode, RawModelEntry, SpeedMode, ThoughtConfigId,
-    ThoughtLevel,
+    BackendKind, BackendModelEntry, KiloFilterMode, OpenCodeFilterMode, RawModelEntry, SpeedMode,
+    ThoughtConfigId, ThoughtLevel,
 };
 use regex::Regex;
 use serde_json::{json, Value};
@@ -152,6 +152,31 @@ pub fn filter_opencode_models(
                 lower.starts_with("opencode-go/")
                     || (lower.starts_with("opencode/") && is_free_opencode_model(&m.id, &m.name))
             })
+            .cloned()
+            .collect(),
+    }
+}
+
+pub fn is_free_kilo_model(id: &str, name: &str) -> bool {
+    let lower = id.trim().to_lowercase();
+    let gateway_id = lower.strip_prefix("kilo/").unwrap_or(&lower);
+    if gateway_id == "kilo-auto/free"
+        || gateway_id == "openrouter/free"
+        || gateway_id.ends_with(":free")
+        || gateway_id.ends_with("-free")
+    {
+        return true;
+    }
+    let norm_name = name.trim().to_lowercase();
+    norm_name.contains("(free)") || norm_name.ends_with(" free")
+}
+
+pub fn filter_kilo_models(models: &[RawModelEntry], mode: KiloFilterMode) -> Vec<RawModelEntry> {
+    match mode {
+        KiloFilterMode::All => models.to_vec(),
+        KiloFilterMode::FreeOnly => models
+            .iter()
+            .filter(|m| is_free_kilo_model(&m.id, &m.name))
             .cloned()
             .collect(),
     }
@@ -779,6 +804,45 @@ mod tests {
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0].id, "opencode-go/kimi-k2.5");
         assert_eq!(filtered[1].id, "opencode/big-pickle");
+    }
+
+    #[test]
+    fn kilo_free_filter_keeps_only_zero_cost_ids() {
+        // Real ids observed from the Kilo ACP catalog probe (2026-11).
+        let cases: Vec<(&str, bool)> = vec![
+            ("kilo/kilo-auto/free", true),
+            ("kilo/openrouter/free", true),
+            ("kilo/baidu/ernie-5.5-flash-preview:free", true),
+            ("kilo/nvidia/llama-3.1-nemotron-70b-instruct:free", true),
+            ("kilo/liquid/lfm-3-1.7b:free", true),
+            ("kilo/particle-ai/particle-1:free", true),
+            ("kilo/recursive/flint-v1.0:free", true),
+            ("kilo/reflection/beam-free", true),
+            ("kilo/google/gemini-3-pro-image", false),
+            ("kilo/anthropic/claude-opus-4.5", false),
+            ("kilo/openai/gpt-5.2", false),
+            ("github-copilot/claude-sonnet-4.5", false),
+        ];
+        for (id, expected) in cases.iter().copied() {
+            assert_eq!(is_free_kilo_model(id, id), expected, "id {id}");
+        }
+        let models: Vec<RawModelEntry> = cases
+            .iter()
+            .map(|(id, _)| RawModelEntry {
+                id: (*id).into(),
+                name: (*id).into(),
+                supports_images: false,
+                description: None,
+                supported_efforts: vec![],
+                effort_wire_values: HashMap::new(),
+                default_effort: None,
+                supported_speeds: vec![],
+            })
+            .collect();
+        let filtered = filter_kilo_models(&models, KiloFilterMode::FreeOnly);
+        assert!(filtered.iter().all(|m| is_free_kilo_model(&m.id, &m.name)));
+        assert_eq!(filtered.len(), 8);
+        assert_eq!(filter_kilo_models(&models, KiloFilterMode::All).len(), 12);
     }
 
     #[test]

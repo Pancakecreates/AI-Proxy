@@ -267,6 +267,8 @@ export const en: Record<string, string> = {
   "Установка…": "Installing…",
   "Установлена актуальная версия v{current}": "You're on the latest version v{current}",
   "Фильтр OpenCode": "OpenCode filter",
+  "Фильтр Kilo": "Kilo filter",
+  "Только бесплатные": "Free only",
   "Ход мыслей": "Thinking",
   "Хост": "Host",
   "Чаты": "Chats",

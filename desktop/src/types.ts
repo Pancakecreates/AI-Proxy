@@ -20,6 +20,7 @@ export type DevinMode = "bypass" | "accept-edits" | "smart" | "ask" | "plan";
 export type ShowToolsMode = "thinking" | "text" | "none";
 export type ProcessModel = "in-process" | "daemon";
 export type OpenCodeFilterMode = "go-free" | "all" | "custom";
+export type KiloFilterMode = "free-only" | "all";
 
 export interface AntigravityAccountConfig {
   id: string;
@@ -137,6 +138,7 @@ export interface AppSettings {
   opencodePath: string | null;
   opencodeFilter: OpenCodeFilterMode;
   opencodeProviders: string[];
+  kiloFilter: KiloFilterMode;
   enableGrok: boolean;
   grokPath: string | null;
   xaiApiKey: string | null;

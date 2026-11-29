@@ -1,13 +1,14 @@
 use crate::activity::{PlanActivityTracker, ToolActivityTracker};
 use crate::cancel::CancelToken;
 use crate::models::{
-    filter_opencode_models, infer_max_input_tokens, infer_model_brand, is_free_opencode_model,
-    parse_config_catalog, resolve_speed, resolve_thought_level, to_gateway_model_id,
+    filter_kilo_models, filter_opencode_models, infer_max_input_tokens, infer_model_brand,
+    is_free_opencode_model, parse_config_catalog, resolve_speed, resolve_thought_level,
+    to_gateway_model_id,
 };
 use crate::types::{
-    AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, DevinMode, OpenCodeFilterMode,
-    RawModelEntry, SpeedMode, ThoughtConfigId, ThoughtLevel, TurnResult, TurnUsage,
-    UnifiedTurnRequest,
+    AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, DevinMode, KiloFilterMode,
+    OpenCodeFilterMode, RawModelEntry, SpeedMode, ThoughtConfigId, ThoughtLevel, TurnResult,
+    TurnUsage, UnifiedTurnRequest,
 };
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -44,6 +45,7 @@ pub struct AcpEndpointConfig {
     pub qualified_prefix: String,
     pub description_prefix: String,
     pub opencode_filter: Option<(OpenCodeFilterMode, Vec<String>)>,
+    pub kilo_filter: Option<KiloFilterMode>,
     pub discovery_cwd: Option<String>,
     /// Управляемая директория профиля аккаунта (только для multi-account
     /// бэкендов). Используется для ротации machine-identity, когда включена
@@ -596,6 +598,9 @@ impl AcpBackend {
         let mut models = parsed.models.clone();
         if let Some((mode, custom)) = &self.cfg.opencode_filter {
             models = filter_opencode_models(&models, *mode, custom);
+        }
+        if let Some(mode) = self.cfg.kilo_filter {
+            models = filter_kilo_models(&models, mode);
         }
         models
     }
@@ -1354,6 +1359,7 @@ mod tests {
                 qualified_prefix: String::new(),
                 description_prefix: String::new(),
                 opencode_filter: None,
+                kilo_filter: None,
                 discovery_cwd: None,
                 identity_profile_dir: None,
             },
@@ -1534,6 +1540,7 @@ mod cancel_integration_tests {
             qualified_prefix: "fake.".into(),
             description_prefix: "Fake".into(),
             opencode_filter: None,
+            kilo_filter: None,
             discovery_cwd: None,
             identity_profile_dir: None,
         };

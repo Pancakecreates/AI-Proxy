@@ -94,6 +94,7 @@ const settings = {
   enableOpencode: true,
   opencodePath: null,
   opencodeFilter: "all",
+  kiloFilter: "free-only",
   opencodeProviders: [],
   enableGrok: true,
   grokPath: null,
