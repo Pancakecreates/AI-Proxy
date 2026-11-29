@@ -561,6 +561,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="max-w-sm"
               />
             </div>
+            <ModelMapEditor
+              value={draft.modelMap ?? {}}
+              onChange={(modelMap) => setDraft({ ...draft, modelMap })}
+            />
           </div>
         </Panel>
 
@@ -605,7 +609,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {t("Переопределения по провайдерам и аккаунтам")}
               </div>
               <div className="mb-2.5 text-[11px] leading-relaxed text-[var(--fg-subtle)]">
-                {t("Цепочка: аккаунт → провайдер → глобальный прокси → напрямую. Подмена идентификаторов ротирует machine-id в управляемых профилях аккаунтов и маскирует отпечаток запросов самого AI-Proxy к провайдеру; содержимое зашифрованного трафика самих CLI она изменить не может, но для этого и не нужны патчи — всё работает на сетевом уровне и уровне профилей.")}
+                {t("Цепочка: аккаунт → провайдер → глобальный прокси → напрямую. Подмена идентификаторов задаёт каждому профилю аккаунта собственный стабильный machine-id и маскирует отпечаток запросов самого AI-Proxy к провайдеру; содержимое зашифрованного трафика самих CLI она изменить не может, но для этого и не нужны патчи — всё работает на сетевом уровне и уровне профилей.")}
               </div>
               <div className="space-y-2.5">
                 {CLI_PROXY_PROVIDERS.map(({ key, label, brand }) => {
@@ -741,6 +745,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </Button>
         </div>
       )}
+    </div>
+  );
+};
+
+
+// Редактор подмены id моделей: одна строка — одно правило «входной-id = целевой-id».
+// Невалидные строки остаются в тексте, но в настройки не попадают.
+const ModelMapEditor: React.FC<{
+  value: Record<string, string>;
+  onChange: (next: Record<string, string>) => void;
+}> = ({ value, onChange }) => {
+  const { t } = useI18n();
+  const serialize = (map: Record<string, string>) =>
+    Object.keys(map).sort().map((k) => `${k} = ${map[k]}`).join("\n");
+  const [text, setText] = useState(() => serialize(value));
+  const [invalidCount, setInvalidCount] = useState(0);
+
+  const parse = (raw: string): { map: Record<string, string>; invalid: number } => {
+    const map: Record<string, string> = {};
+    let invalid = 0;
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) { invalid += 1; continue; }
+      const from = trimmed.slice(0, eq).trim();
+      const to = trimmed.slice(eq + 1).trim();
+      if (!from || !to) { invalid += 1; continue; }
+      map[from] = to;
+    }
+    return { map, invalid };
+  };
+
+  return (
+    <div className="border-t pt-3">
+      <div className="mb-1 text-[11px] font-medium text-[var(--fg-muted)]">
+        {t("Подмена id моделей")}
+      </div>
+      <div className="mb-2 text-[11px] leading-relaxed text-[var(--fg-subtle)]">
+        {t("Формат строки: «запрошенный-id = реальный-id». Срабатывает до маршрутизации; регистр и датированный суффикс ревизии (claude-…-20250929) не важны. Например: claude-sonnet-4-5 = opencode/big-pickle — все запросы Sonnet уйдут в бесплатную модель.")}
+      </div>
+      <textarea
+        value={text}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setText(raw);
+          const { map, invalid } = parse(raw);
+          setInvalidCount(invalid);
+          onChange(map);
+        }}
+        spellCheck={false}
+        rows={Math.max(2, Math.min(8, text.split("\n").length + 1))}
+        placeholder={"claude-sonnet-4-5 = opencode/big-pickle\nclaude-opus-4-5 = flex"}
+        className="w-full rounded-md border border-[var(--border)] bg-[var(--bg-inset,var(--bg))] px-2 py-1.5 font-mono text-[11px] leading-relaxed text-[var(--fg)] placeholder:text-[var(--fg-subtle)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+      />
+      <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--fg-subtle)]">
+        <span>{t("Активных правил: {n}", { n: Object.keys(value).length })}</span>
+        {invalidCount > 0 && (
+          <span className="text-amber-500">{t("Строк без «=»: {n} — игнорируются", { n: invalidCount })}</span>
+        )}
+      </div>
     </div>
   );
 };
