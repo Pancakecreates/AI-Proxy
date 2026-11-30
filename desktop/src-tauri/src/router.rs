@@ -15,6 +15,7 @@ use crate::types::{
 use futures::future::join_all;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
@@ -177,6 +178,103 @@ pub fn looks_like_quota_exhaustion(message: &str) -> bool {
         || m.contains("insufficient")
         || m.contains("limit_reached")
         || m.contains("credits")
+}
+
+/// Слабый бесплатный эндпоинт openrouter-пула: kilo раздаёт их под своим
+/// префиксом (`kilo/...:free`, `kilo/kilo-auto/free`, `kilo/openrouter/free`),
+/// а суффикс `:free` — общий маркер openrouter в любом бэкенде. Модели слабые,
+/// а сам транспорт по наблюдениям то работает, то нет — для настоящих задач
+/// они не нужны, максимум для приветствий в low-тире, да и там после всех
+/// остальных бесплатных. Платные/сильные kilo-модели (фильтр All) сюда не
+/// попадают: помечены не-бесплатными.
+pub fn is_weak_free_endpoint(m: &BackendModelEntry) -> bool {
+    if !m.is_free {
+        return false;
+    }
+    let id = m.native_id.to_lowercase();
+    id.starts_with("kilo/") || id.ends_with(":free")
+}
+
+/// Geo-blocked providers fail with an opaque precondition error; tell the
+/// user exactly which knob fixes it instead of letting the raw message bubble
+/// up unexplained.
+fn annotate_geo_block(message: String, backend_label: &str) -> String {
+    if crate::net::is_geo_block_error(&message) {
+        format!(
+            "{message} — похоже, провайдер недоступен из вашего региона. Настройте прокси для «{backend_label}» в Настройки → Сеть и прокси."
+        )
+    } else {
+        message
+    }
+}
+
+/// Обёртка над стрим-sink'ом для ротации flex: события пробрасываются клиенту
+/// вживую без задержек, а счётчик помечает момент коммита — первый видимый
+/// контент (текст или мысли). Пока счётчик нулевой, ошибка бэкенда невидима
+/// снаружи и безопасна для повторной попытки на другом кандидате. Usage не
+/// считается контентом: счётчики токенов финальной попытки просто перезапишут
+/// промежуточные. Без sink'а (нестриминговый клиент) счётчик остаётся нулём —
+/// любая ошибка ротируема.
+///
+/// Третий элемент — handle форвардера. Читать счётчик можно только после его
+/// дренажа: бэкенд к моменту возврата из run_turn уже отдал всё, что собирался
+/// (его collector join'ится до возврата во всех трёх клиентах), но форвардер
+/// разгребает очередь асинхронно — без ожидания гонка могла бы показать ноль
+/// при уже отправленном контенте, и ротация напечатала бы второй ответ.
+fn counting_sink(
+    sink: &Option<StreamSink>,
+) -> (Option<StreamSink>, Arc<AtomicUsize>, Option<tokio::task::JoinHandle<()>>) {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let Some(real) = sink else {
+        return (None, counter, None);
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<crate::acp_client::StreamEvent>();
+    let real = real.clone();
+    let counting = counter.clone();
+    let handle = tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            let is_content = match &ev {
+                crate::acp_client::StreamEvent::Text(t) => !t.is_empty(),
+                crate::acp_client::StreamEvent::Thinking(t) => !t.is_empty(),
+                crate::acp_client::StreamEvent::Usage { .. } => false,
+            };
+            if is_content {
+                counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            if real.send(ev).is_err() {
+                break;
+            }
+        }
+    });
+    (Some(tx), counter, Some(handle))
+}
+
+fn effort_scale_rank(level: ThoughtLevel) -> usize {
+    ThoughtLevel::SCALE.iter().position(|&v| v == level).unwrap_or(0)
+}
+
+/// На truly-free модели экономить reasoning-токены бессмысленно — маржинальная
+/// цена нулевая, а сложная задача на низком усилии заметно тупеет. Поэтому
+/// сложная задача (классификатор → High) поднимает размышление до Max, но
+/// только поднимает: явно высокое усилие не понижается, а при отключённом
+/// мышлении клиента эскалации нет вообще. Для платных и квотных моделей
+/// запрошенный уровень сохраняется — там reasoning стоит реальных ресурсов.
+fn escalate_effort_for_free_complex_task(
+    effort: Option<ThoughtLevel>,
+    classified: ThoughtLevel,
+    is_free: bool,
+    thinking_disabled: bool,
+) -> Option<ThoughtLevel> {
+    if !is_free || thinking_disabled || classified != ThoughtLevel::High {
+        return effort;
+    }
+    let current = effort.unwrap_or(ThoughtLevel::Medium);
+    // Явно выключенное размышление — более сильный сигнал, чем «даже на Low»:
+    // кто выбрал None, просил не думать вовсе, а не думать слабо.
+    if current == ThoughtLevel::None || effort_scale_rank(current) >= effort_scale_rank(ThoughtLevel::High) {
+        return effort;
+    }
+    Some(ThoughtLevel::Max)
 }
 
 /// Мультипликатор стоимости подписки по остатку квоты. Окна без списка
@@ -355,8 +453,11 @@ fn flex_score(
         // gemini-flash even though the flash burns a finite quota window while
         // the SWE burns nothing. Context size is no bonus either: candidates are
         // pre-filtered to fit the prompt, and a trivial task gains nothing from
-        // a bigger window.
-        0 => effective_cost * 3.0,
+        // a bigger window. Weak openrouter-pool free endpoints carry a small
+        // penalty: they lose to every other free model (ties at exactly zero)
+        // and to a healthy-quota cheap subscription, but still beat burning
+        // real quota — they are the greeting-grade last resort, not a target.
+        0 => effective_cost * 3.0 + if is_weak_free_endpoint(m) { 0.015 } else { 0.0 },
         1 => (api_price - median_api_price).abs() + effective_cost * 0.7 - ctx * 0.1,
         _ => -api_price + effective_cost * 1.5 - ctx * 0.2,
     }
@@ -402,6 +503,7 @@ fn flex_candidates(
     all_models: &[BackendModelEntry],
     settings: &AppSettings,
     request: Option<&UnifiedTurnRequest>,
+    tier: ThoughtLevel,
 ) -> Vec<BackendModelEntry> {
     let has_images = request
         .map(|r| r.messages.iter().any(|m| !m.images.is_empty()))
@@ -421,7 +523,7 @@ fn flex_candidates(
         0
     };
 
-    let pool: Vec<BackendModelEntry> = all_models
+    let mut pool: Vec<BackendModelEntry> = all_models
         .iter()
         .filter(|m| {
             m.backend_kind != BackendKind::Flex
@@ -430,6 +532,20 @@ fn flex_candidates(
         })
         .cloned()
         .collect();
+    // Слабые openrouter-эндпоинты kilo — не для настоящих задач: из medium и
+    // high они исключаются совсем, в low остаются запасным вариантом для
+    // приветствий. Если фильтр опустошил бы пул целиком (у пользователя только
+    // kilo), он не применяется — пустой выбор хуже слабого.
+    if flex_tier_rank(tier) > 0 {
+        let filtered: Vec<BackendModelEntry> = pool
+            .iter()
+            .filter(|m| !is_weak_free_endpoint(m))
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            pool = filtered;
+        }
+    }
     if needed_tokens == 0 {
         return pool;
     }
@@ -447,6 +563,24 @@ pub struct RunTurnOutput {
     pub backend_label: String,
     pub backend_kind: BackendKind,
     pub effective_effort: Option<String>,
+}
+
+/// Результат разрешения целевой модели. Direct — конкретный бэкенд и модель,
+/// выбранные явно; Flex — параметры автовыбора, а сама модель пересчитывается
+/// на каждой попытке ротации (квоты деградируют по ходу ошибок).
+pub enum ResolvedTarget {
+    Direct {
+        backend: BackendInstance,
+        native_id: String,
+        hint_effort: Option<ThoughtLevel>,
+        hint_speed: Option<SpeedMode>,
+    },
+    Flex {
+        tier: ThoughtLevel,
+        classified: ThoughtLevel,
+        speed: Option<SpeedMode>,
+        client_pinned_tier: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1179,14 +1313,43 @@ impl BackendRouter {
         &self,
         requested_model: Option<&str>,
     ) -> Result<(BackendInstance, String, Option<ThoughtLevel>, Option<SpeedMode>, String), String> {
-        self.resolve_target_inner(requested_model, None).await
+        match self.resolve_target_inner(requested_model, None).await? {
+            ResolvedTarget::Direct { backend, native_id, hint_effort, hint_speed } => {
+                let qid = native_id.clone();
+                Ok((backend, native_id, hint_effort, hint_speed, qid))
+            }
+            ResolvedTarget::Flex { tier, speed, .. } => {
+                // Тестовый вход без запроса: выбираем лучшего кандидата один раз,
+                // без ротации — сама ротация живёт в run_turn.
+                let s = self.settings.read().await.clone();
+                let all_models: Vec<_> = self
+                    .list_models()
+                    .await
+                    .into_iter()
+                    .filter(|m| !is_model_disabled(&s, m))
+                    .collect();
+                let pool = flex_candidates(&all_models, &s, None, tier);
+                let quotas = self.quota_snapshots.read().await.clone();
+                let choice = choose_flex_model(&s, &pool, tier, &quotas)
+                    .ok_or_else(|| "Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string())?;
+                let backend = self
+                    .backends
+                    .read()
+                    .await
+                    .iter()
+                    .find(|b| b.key() == choice.backend_key)
+                    .cloned()
+                    .ok_or_else(|| format!("Flex выбрал «{}», но его бэкенд недоступен", choice.display_name))?;
+                Ok((backend, choice.native_id.clone(), Some(tier), speed, choice.qualified_id.clone()))
+            }
+        }
     }
 
     async fn resolve_target_inner(
         &self,
         requested_model: Option<&str>,
         request: Option<&UnifiedTurnRequest>,
-    ) -> Result<(BackendInstance, String, Option<ThoughtLevel>, Option<SpeedMode>, String), String> {
+    ) -> Result<ResolvedTarget, String> {
         if self.list_models().await.is_empty() {
             self.warm_up(false).await;
         }
@@ -1225,7 +1388,12 @@ impl BackendRouter {
                 .or_else(|| backends.first())
                 .cloned()
                 .ok_or("Нет активных бэкендов")?;
-            return Ok((b, s.default_model.clone(), None, None, s.default_model));
+            return Ok(ResolvedTarget::Direct {
+                backend: b,
+                native_id: s.default_model.clone(),
+                hint_effort: None,
+                hint_speed: None,
+            });
         }
 
         let flex_slug = decode_gateway_model_id(mapped).unwrap_or_else(|| mapped.to_string());
@@ -1239,41 +1407,17 @@ impl BackendRouter {
             let explicit_tier = flex_effort
                 .or_else(|| request.and_then(|r| r.requested_effort))
                 .or(s.thought_level);
-            let tier = explicit_tier.unwrap_or_else(|| classify_flex_task(request));
-            let pool = flex_candidates(&all_models, &s, request);
-            let quotas = self.quota_snapshots.read().await.clone();
-            let choice = choose_flex_model(&s, &pool, tier, &quotas).ok_or_else(|| {
-                "Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string()
-            })?;
-            let quota_note = quotas
-                .get(&choice.backend_key)
-                .and_then(|r| quota_cost_factor(r, &choice.native_id))
-                .map(|(_, remaining)| format!(", квота аккаунта: {remaining:.0}% осталось"))
-                .unwrap_or_default();
-            (self.log)(
-                "info",
-                "flex",
-                &format!(
-                    "Flex: задача → {}, выбрана «{}» ({}){}{}",
-                    tier.as_str(),
-                    choice.display_name,
-                    choice.qualified_id,
-                    if explicit_tier.is_some() { ", усилие задано клиентом" } else { ", эвристика по задаче" },
-                    quota_note,
-                ),
-            );
-            let backend = backends
-                .iter()
-                .find(|b| b.key() == choice.backend_key)
-                .cloned()
-                .ok_or_else(|| format!("Flex выбрал «{}», но его бэкенд недоступен", choice.display_name))?;
-            return Ok((
-                backend,
-                choice.native_id.clone(),
-                Some(tier),
-                flex_speed,
-                choice.qualified_id.clone(),
-            ));
+            let classified = classify_flex_task(request);
+            let tier = explicit_tier.unwrap_or(classified);
+            if all_models.is_empty() {
+                return Err("Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string());
+            }
+            return Ok(ResolvedTarget::Flex {
+                tier,
+                classified,
+                speed: flex_speed,
+                client_pinned_tier: explicit_tier.is_some(),
+            });
         }
 
         let mut candidates = vec![mapped.to_string()];
@@ -1294,7 +1438,12 @@ impl BackendRouter {
                 }) {
                     if let Some(b) = backends.iter().find(|b| b.key() == m.backend_key) {
                         let (hint_eff, hint_spd) = implied_effort_speed_for_entry(probe, m);
-                        return Ok((b.clone(), m.native_id.clone(), hint_eff, hint_spd, m.qualified_id.clone()));
+                        return Ok(ResolvedTarget::Direct {
+                            backend: b.clone(),
+                            native_id: m.native_id.clone(),
+                            hint_effort: hint_eff,
+                            hint_speed: hint_spd,
+                        });
                     }
                 }
             }
@@ -1314,13 +1463,12 @@ impl BackendRouter {
             }) {
                 if let Some(b) = backends.iter().find(|b| b.key() == m.backend_key) {
                     let exact = probe == &eff_slug;
-                    return Ok((
-                        b.clone(),
-                        m.native_id.clone(),
-                        if exact { None } else { eff },
-                        if exact { None } else { spd },
-                        m.qualified_id.clone(),
-                    ));
+                    return Ok(ResolvedTarget::Direct {
+                        backend: b.clone(),
+                        native_id: m.native_id.clone(),
+                        hint_effort: if exact { None } else { eff },
+                        hint_speed: if exact { None } else { spd },
+                    });
                 }
             }
         }
@@ -1332,12 +1480,38 @@ impl BackendRouter {
 
     pub async fn run_turn(
         &self,
+        req: UnifiedTurnRequest,
+        sink: Option<StreamSink>,
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Result<RunTurnOutput, RunTurnError> {
+        match self.resolve_target_inner(req.model.as_deref(), Some(&req)).await? {
+            ResolvedTarget::Direct {
+                backend,
+                native_id,
+                hint_effort,
+                hint_speed,
+            } => self.run_direct_turn(backend, native_id, hint_effort, hint_speed, req, sink, cancel).await,
+            ResolvedTarget::Flex {
+                tier,
+                classified,
+                speed,
+                client_pinned_tier,
+            } => self.run_flex_turn(tier, classified, speed, client_pinned_tier, req, sink, cancel).await,
+        }
+    }
+
+    /// Явно выбранная модель: одна попытка, никакой ротации — клиент просил
+    /// конкретное, и молча подменить его выбор другим бэкендом нельзя.
+    async fn run_direct_turn(
+        &self,
+        backend: BackendInstance,
+        native_id: String,
+        hint_effort: Option<ThoughtLevel>,
+        hint_speed: Option<SpeedMode>,
         mut req: UnifiedTurnRequest,
         sink: Option<StreamSink>,
         cancel: Option<Arc<CancelToken>>,
     ) -> Result<RunTurnOutput, RunTurnError> {
-        let (backend, native_id, hint_effort, hint_speed, _resolved_qid) =
-            self.resolve_target_inner(req.model.as_deref(), Some(&req)).await?;
         if req.requested_effort.is_none() {
             req.requested_effort = hint_effort;
         }
@@ -1373,18 +1547,8 @@ impl BackendRouter {
                         &format!("Квота «{blabel}» помечена исчерпанной по ошибке запроса — flex будет обходить её до следующего обновления снапшотов"),
                     );
                 }
-                // Geo-blocked providers fail with an opaque precondition error;
-                // tell the user exactly which knob fixes it instead of letting
-                // the raw message bubble up unexplained.
-                let message = if crate::net::is_geo_block_error(&message) {
-                    format!(
-                        "{message} — похоже, провайдер недоступен из вашего региона. Настройте прокси для «{blabel}» в Настройки → Сеть и прокси."
-                    )
-                } else {
-                    message
-                };
                 Err(RunTurnError {
-                    message,
+                    message: annotate_geo_block(message, &blabel),
                     backend_key: Some(bkey),
                     backend_label: Some(blabel),
                     backend_kind: Some(kind),
@@ -1394,6 +1558,216 @@ impl BackendRouter {
                 })
             }
         }
+    }
+
+    /// Flex-режим: выбирает лучшего кандидата и при ошибке ротируется на
+    /// следующего. Ротация безопасна только до первого контента — как только
+    /// клиент увидел текст или мысли, ответ коммитится на текущий бэкенд, а
+    /// ошибка уходит наружу как есть (повторная попытка напечатала бы второй
+    /// ответ поверх первого). Подавляющее большинство отказов — auth, квота,
+    /// геоблок, мёртвый эндпоинт — случается до первого чанка, поэтому
+    /// pre-content failover покрывает их полностью, не трогая стриминг.
+    async fn run_flex_turn(
+        &self,
+        tier: ThoughtLevel,
+        classified: ThoughtLevel,
+        speed: Option<SpeedMode>,
+        client_pinned_tier: bool,
+        mut req: UnifiedTurnRequest,
+        sink: Option<StreamSink>,
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Result<RunTurnOutput, RunTurnError> {
+        // Жёсткий потолок попыток: каждая ошибка до контента стоит рукопожатие
+        // сессии, и при массовом сбое лучше вернуть ошибку за обозримое время,
+        // чем перебирать весь каталог. Реально выживших кандидатов обычно
+        // меньше потолка — цикл кончается исчерпанием пула.
+        const MAX_ATTEMPTS: usize = 4;
+
+        let s = self.settings.read().await.clone();
+        if req.requested_speed.is_none() {
+            req.requested_speed = speed;
+        }
+        let client_effort = req.requested_effort;
+        let all_models: Vec<_> = self
+            .list_models()
+            .await
+            .into_iter()
+            .filter(|m| !is_model_disabled(&s, m))
+            .collect();
+        let backends = self.backends.read().await.clone();
+
+        let mut excluded_pairs: Vec<(String, String)> = Vec::new();
+        let mut excluded_keys: Vec<String> = Vec::new();
+        let mut key_failures: HashMap<String, usize> = HashMap::new();
+        let mut last_err: Option<RunTurnError> = None;
+        let mut attempts = 0usize;
+
+        while attempts < MAX_ATTEMPTS {
+            if cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
+                break;
+            }
+            let mut pool = flex_candidates(&all_models, &s, Some(&req), tier);
+            pool.retain(|m| {
+                !excluded_keys.contains(&m.backend_key)
+                    && !excluded_pairs
+                        .iter()
+                        .any(|(k, n)| k == &m.backend_key && n.eq_ignore_ascii_case(&m.native_id))
+            });
+            // Квоты читаются заново на каждой попытке: note_quota_failure от
+            // предыдущей ошибки уже деградировал окна сбойного аккаунта, и
+            // пересчёт честно отталкивает от него всю семью моделей.
+            let quotas = self.quota_snapshots.read().await.clone();
+            let Some(choice) = choose_flex_model(&s, &pool, tier, &quotas) else {
+                break;
+            };
+            let Some(backend) = backends.iter().find(|b| b.key() == choice.backend_key).cloned() else {
+                excluded_pairs.push((choice.backend_key.clone(), choice.native_id.clone()));
+                continue;
+            };
+            attempts += 1;
+
+            // Усилие считается на кандидата: тир одинаков для всех, но эскалация
+            // до Max за сложность применяется только к truly-free моделям.
+            let base_effort = client_effort.or(Some(tier));
+            let eff = escalate_effort_for_free_complex_task(base_effort, classified, choice.is_free, req.thinking_disabled);
+            req.requested_effort = eff;
+
+            let quota_note = quotas
+                .get(&choice.backend_key)
+                .and_then(|r| quota_cost_factor(r, &choice.native_id))
+                .map(|(_, remaining)| format!(", квота аккаунта: {remaining:.0}% осталось"))
+                .unwrap_or_default();
+            let escalate_note = if eff != base_effort {
+                ", задача сложная + модель бесплатная → размышление max".to_string()
+            } else {
+                String::new()
+            };
+            (self.log)(
+                "info",
+                "flex",
+                &format!(
+                    "Flex: задача → {}, выбрана «{}» ({}){}{}{}{}",
+                    tier.as_str(),
+                    choice.display_name,
+                    choice.qualified_id,
+                    if client_pinned_tier { ", усилие задано клиентом" } else { ", эвристика по задаче" },
+                    quota_note,
+                    escalate_note,
+                    if attempts > 1 { format!(", попытка {attempts} после ротации") } else { String::new() },
+                ),
+            );
+
+            let kind = backend.kind();
+            let bkey = backend.key().to_string();
+            let blabel = backend.label().to_string();
+            let native_id = choice.native_id.clone();
+            let effective_effort = eff
+                .or(self.settings.read().await.thought_level)
+                .map(|e| e.as_str().to_string());
+            let (attempt_sink, content_events, forwarder) = counting_sink(&sink);
+            let cancel_state = cancel.clone();
+
+            match backend.run_turn(&native_id, &req, attempt_sink, cancel.clone()).await {
+                Ok(turn) => {
+                    return Ok(RunTurnOutput {
+                        turn,
+                        backend_key: bkey,
+                        backend_label: blabel,
+                        backend_kind: kind,
+                        effective_effort,
+                    });
+                }
+                Err(message) => {
+                    let cancelled = cancel_state
+                        .as_ref()
+                        .map(|c| c.is_cancelled())
+                        .unwrap_or(false);
+                    if cancelled {
+                        return Err(RunTurnError {
+                            message,
+                            backend_key: Some(bkey),
+                            backend_label: Some(blabel),
+                            backend_kind: Some(kind),
+                            resolved_model: Some(native_id),
+                            effort: effective_effort,
+                            cancelled: true,
+                        });
+                    }
+                    if looks_like_quota_exhaustion(&message) {
+                        self.note_quota_failure(&bkey, &native_id).await;
+                        (self.log)(
+                            "info",
+                            "flex",
+                            &format!("Квота «{blabel}» помечена исчерпанной по ошибке запроса — flex будет обходить её до следующего обновления снапшотов"),
+                        );
+                    }
+                    // Перед чтением счётчика форвардер дожимает очередь: все
+                    // события попытки уже отправлены бэкендом, но могли ещё не
+                    // пройти счётчик. Таймаут — страховка от бэкенда, задержавшего
+                    // клон sink'а; тогда консервативно считаем ответ коммиченным
+                    // (лучше не ротировать, чем продублировать контент).
+                    let committed = if let Some(handle) = forwarder {
+                        match tokio::time::timeout(std::time::Duration::from_millis(500), handle).await {
+                            Ok(_) => content_events.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                            Err(_) => true,
+                        }
+                    } else {
+                        false
+                    };
+                    if committed {
+                        // Ответ уже коммичен клиенту — ротация напечатала бы
+                        // второй ответ поверх первого. Ошибка уходит наружу.
+                        return Err(RunTurnError {
+                            message: annotate_geo_block(message, &blabel),
+                            backend_key: Some(bkey),
+                            backend_label: Some(blabel),
+                            backend_kind: Some(kind),
+                            resolved_model: Some(native_id),
+                            effort: effective_effort,
+                            cancelled: false,
+                        });
+                    }
+                    let short: String = message.chars().take(160).collect();
+                    (self.log)(
+                        "info",
+                        "flex",
+                        &format!("Flex: «{}» ({blabel}) упал до начала ответа — исключаю его из этого запроса. Ошибка: {short}", choice.display_name),
+                    );
+                    let failures = key_failures.entry(bkey.clone()).or_insert(0);
+                    *failures += 1;
+                    if *failures >= 2 && !excluded_keys.contains(&bkey) {
+                        // Две разные модели одного бэкенда упали подряд — это
+                        // уже не про модель, а про бэкенд: дальше он только
+                        // сжигает попытки. Систематический сбой (auth, процесс,
+                        // сеть) ловится именно здесь.
+                        excluded_keys.push(bkey.clone());
+                    }
+                    excluded_pairs.push((bkey.clone(), native_id.clone()));
+                    last_err = Some(RunTurnError {
+                        message: annotate_geo_block(message, &blabel),
+                        backend_key: Some(bkey),
+                        backend_label: Some(blabel),
+                        backend_kind: Some(kind),
+                        resolved_model: Some(native_id),
+                        effort: effective_effort,
+                        cancelled: false,
+                    });
+                }
+            }
+        }
+
+        let mut err = last_err.unwrap_or_else(|| {
+            RunTurnError::from(
+                "Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string(),
+            )
+        });
+        if attempts >= MAX_ATTEMPTS {
+            err.message = format!(
+                "{} (flex перебрал {MAX_ATTEMPTS} кандидатов — все упали; подробности выше в логах ротации)",
+                err.message
+            );
+        }
+        Err(err)
     }
 
     pub async fn shutdown(&self) {
@@ -1870,5 +2244,197 @@ mod tests {
         let synth = cache.get("devin:main").expect("synthetic report");
         let (factor, _) = quota_cost_factor(synth, "swe-2").expect("factor for synthetic");
         assert_eq!(factor, 1.2, "synthetic exhaustion is the last-resort band");
+    }
+
+    #[test]
+    fn weak_free_endpoints_cover_kilo_and_openrouter_free_shapes() {
+        for (id, free, expected) in [
+            ("kilo/kilo-auto/free", true, true),
+            ("kilo/openrouter/free", true, true),
+            ("kilo/nvidia/nemotron-3.5-lightning:free", true, true),
+            ("kilo/reflection/beam-free", true, true),
+            ("baidu/ernie-5.5-flash-preview:free", true, true),
+            // сильные платные kilo-модели при фильтре All — не слабые эндпоинты
+            ("kilo/anthropic/claude-opus-4.5", false, false),
+            // бесплатные, но не openrouter-пул: свои рабочие бесплатные модели
+            ("swe-2-1-medium", true, false),
+            ("opencode-go/glm-5.3", true, false),
+            ("opencode/big-pickle", true, false),
+            // платная случайно совпавшая по форме не страдает
+            ("kilo/openrouter/free", false, false),
+        ] {
+            let m = flex_test_model(id, BackendKind::Custom, free, 128_000);
+            assert_eq!(is_weak_free_endpoint(&m), expected, "id {id}");
+        }
+    }
+
+    #[test]
+    fn flex_candidates_drop_weak_free_above_low_but_keep_them_in_low() {
+        let settings = AppSettings::default();
+        let pool = vec![
+            flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
+            flex_test_model("kilo/openrouter/free", BackendKind::Custom, true, 128_000),
+            flex_test_model("kilo/nvidia/nemotron:free", BackendKind::Custom, true, 128_000),
+        ];
+        for tier in [ThoughtLevel::None, ThoughtLevel::Minimal, ThoughtLevel::Low] {
+            let got = flex_candidates(&pool, &settings, None, tier);
+            assert_eq!(got.len(), 3, "tier {} keeps weak free for greetings", tier.as_str());
+        }
+        for tier in [ThoughtLevel::Medium, ThoughtLevel::High, ThoughtLevel::Max] {
+            let got = flex_candidates(&pool, &settings, None, tier);
+            assert_eq!(got.len(), 1, "tier {} drops weak openrouter endpoints", tier.as_str());
+            assert_eq!(got[0].native_id, "swe-2-1-medium");
+        }
+        // если kilo — единственное, что есть, фильтр не применяется: слабый выбор лучше пустого
+        let only_kilo = vec![flex_test_model("kilo/openrouter/free", BackendKind::Custom, true, 128_000)];
+        let got = flex_candidates(&only_kilo, &settings, None, ThoughtLevel::High);
+        assert_eq!(got.len(), 1, "weak endpoint survives when it is the only capacity");
+    }
+
+    #[test]
+    fn flex_low_ranks_weak_free_below_other_free_capacity() {
+        let settings = AppSettings::default();
+        let weak = flex_test_model("kilo/openrouter/free", BackendKind::Custom, true, 262_144);
+        let strong_free = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
+        let weak_score = flex_score(&settings, &weak, ThoughtLevel::Low, 0.0, &HashMap::new());
+        let strong_score = flex_score(&settings, &strong_free, ThoughtLevel::Low, 0.0, &HashMap::new());
+        assert!(strong_score < weak_score, "working free capacity beats weak openrouter free: {strong_score} vs {weak_score}");
+        let chosen = choose_flex_model(&settings, &[weak, strong_free], ThoughtLevel::Low, &HashMap::new()).expect("choice");
+        assert_eq!(chosen.native_id, "swe-2-1-medium");
+    }
+
+    #[test]
+    fn free_complex_task_escalates_effort_to_max_only_when_truly_free() {
+        // бесплатная модель + сложная задача + низкий запрошенный уровень → Max
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false),
+            Some(ThoughtLevel::Max)
+        );
+        // то же без явно запрошенного уровня
+        assert_eq!(
+            escalate_effort_for_free_complex_task(None, ThoughtLevel::High, true, false),
+            Some(ThoughtLevel::Max)
+        );
+        // платная/квотная модель — уровень не трогаем, reasoning жжёт ресурсы
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, false, false),
+            Some(ThoughtLevel::Low)
+        );
+        // простая задача — эскалации нет
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::Low, true, false),
+            Some(ThoughtLevel::Low)
+        );
+        // уже высокое усилие не понижается и не переписывается
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Xhigh), ThoughtLevel::High, true, false),
+            Some(ThoughtLevel::Xhigh)
+        );
+        // мышление выключено клиентом — эскалации нет вообще
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, true),
+            Some(ThoughtLevel::Low)
+        );
+        // явный None — просьба не думать вовсе, а не думать слабо: не трогаем
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::None), ThoughtLevel::High, true, false),
+            Some(ThoughtLevel::None)
+        );
+    }
+
+    #[tokio::test]
+    async fn counting_sink_commits_on_text_and_thinking_but_not_usage() {
+        let (real_tx, mut real_rx) = tokio::sync::mpsc::unbounded_channel::<crate::acp_client::StreamEvent>();
+        let (sink, counter, handle) = counting_sink(&Some(real_tx));
+        let sink = sink.expect("wrapped sink");
+        sink.send(crate::acp_client::StreamEvent::Usage { input_tokens: 5, output_tokens: 5, cache_read_tokens: 0, acu: 0.0 }).unwrap();
+        sink.send(crate::acp_client::StreamEvent::Text("hi".into())).unwrap();
+        drop(sink);
+        handle.expect("forwarder").await.expect("drained");
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 1, "usage is not a commit, text is");
+        // события прошли вживую и в порядке отправки
+        assert!(matches!(real_rx.recv().await, Some(crate::acp_client::StreamEvent::Usage { .. })));
+        assert!(matches!(real_rx.recv().await, Some(crate::acp_client::StreamEvent::Text(_))));
+    }
+
+    fn fake_backend(settings: &Arc<RwLock<AppSettings>>, log: &LogFn, key: &str) -> BackendInstance {
+        BackendInstance::Acp(AcpBackend::new(
+            AcpEndpointConfig {
+                key: key.into(),
+                kind: BackendKind::Devin,
+                label: format!("Fake {key}"),
+                executable: "ai-proxy-nonexistent-test-backend".into(),
+                args: vec![],
+                env_overrides: HashMap::new(),
+                auth_method_ids: vec![],
+                supports_close_session: false,
+                close_force_meta: false,
+                qualified_prefix: String::new(),
+                description_prefix: String::new(),
+                opencode_filter: None,
+                kilo_filter: None,
+                discovery_cwd: None,
+                identity_profile_dir: None,
+            },
+            settings.clone(),
+            log.clone(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn flex_rotates_through_candidates_on_precontent_failures() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let logs2 = logs.clone();
+        let log: LogFn = Arc::new(move |_, _, msg| logs2.lock().unwrap().push(msg.to_string()));
+        let router = BackendRouter::new(settings.clone(), log);
+
+        // Два бэкенда с несуществующими бинарями падают до первого контента —
+        // идеальные ротируемые отказы. Каталог подсовываем через кэш-механизм,
+        // потому что живой прогрев у мёртвых бинарей пуст. Дисковый кэш
+        // разработчика чистим — иначе его фантомные модели тоже попадут в пул.
+        router.model_cache.write().await.clear();
+        for key in ["bk-a", "bk-b"] {
+            router.backends.write().await.push(fake_backend(&settings, &router.log, key));
+            let mut entry = flex_test_model(&format!("free-model-{key}"), BackendKind::Devin, true, 262_144);
+            entry.backend_key = key.into();
+            entry.qualified_id = format!("free-model-{key}");
+            router.model_cache.write().await.insert(key.to_string(), vec![entry]);
+        }
+
+        let result = router.run_turn(flex_request("привет"), None, None).await;
+        assert!(result.is_err(), "all candidates are dead, the turn must fail");
+        let collected = logs.lock().unwrap();
+        let picks = collected.iter().filter(|m| m.contains("выбрана «")).count();
+        assert_eq!(picks, 2, "both candidates get a real attempt: {collected:?}");
+        let rotations = collected.iter().filter(|m| m.contains("попытка 2 после ротации")).count();
+        assert_eq!(rotations, 1, "the second candidate is reached through rotation: {collected:?}");
+        let precontent = collected.iter().filter(|m| m.contains("упал до начала ответа")).count();
+        assert_eq!(precontent, 2, "every dead candidate fails before any content: {collected:?}");
+    }
+
+    #[tokio::test]
+    async fn flex_rotation_respects_attempt_ceiling_with_many_dead_candidates() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let logs2 = logs.clone();
+        let log: LogFn = Arc::new(move |_, _, msg| logs2.lock().unwrap().push(msg.to_string()));
+        let router = BackendRouter::new(settings.clone(), log);
+        router.model_cache.write().await.clear();
+
+        for i in 0..6 {
+            let key = format!("bk-{i}");
+            router.backends.write().await.push(fake_backend(&settings, &router.log, &key));
+            let mut entry = flex_test_model(&format!("free-model-{i}"), BackendKind::Devin, true, 262_144);
+            entry.backend_key = key.clone();
+            entry.qualified_id = format!("free-model-{i}");
+            router.model_cache.write().await.insert(key, vec![entry]);
+        }
+
+        let result = router.run_turn(flex_request("привет"), None, None).await;
+        let err = result.err().expect("everything dead");
+        let picks = logs.lock().unwrap().iter().filter(|m| m.contains("выбрана «")).count();
+        assert_eq!(picks, 4, "rotation stops at the attempt ceiling, not at the pool size");
+        assert!(err.message.contains("перебрал 4 кандидатов"), "the ceiling note reaches the client: {}", err.message);
     }
 }
