@@ -726,11 +726,10 @@ impl AcpBackend {
                     crate::models::normalize_tier_display_name(&m.name)
                 };
 
-                let gateway_id = if self.cfg.kind == BackendKind::Devin && self.cfg.qualified_prefix.is_empty() {
-                    to_gateway_model_id(&m.id, false)
-                } else {
-                    to_gateway_model_id(&qualified_id, true)
-                };
+                // Подменяются все айди без исключений — в том числе claude-*:
+                // распознав оригинальный айди, Claude-клиент переключается на
+                // первопартийное поведение и ломает запрос (см. models.rs).
+                let gateway_id = to_gateway_model_id(&qualified_id);
 
                 // Единое правило бесплатности — то же, что применяется к
                 // записям дискового кэша при загрузке: живой каталог и кэш

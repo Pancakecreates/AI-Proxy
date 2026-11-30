@@ -145,7 +145,7 @@ fn flex_catalog_entry(max_input_tokens: u64) -> BackendModelEntry {
         id: FLEX_MODEL_ID.to_string(),
         name: "AI Proxy Flex".to_string(),
         display_name: "AI Proxy Flex".to_string(),
-        gateway_id: to_gateway_model_id(FLEX_MODEL_ID, true),
+        gateway_id: to_gateway_model_id(FLEX_MODEL_ID),
         supports_images: true,
         description: "Cost-aware routing across enabled models".to_string(),
         backend_key: "flex".to_string(),
@@ -703,6 +703,18 @@ fn load_model_cache() -> HashMap<String, Vec<BackendModelEntry>> {
     for entries in cache.values_mut() {
         for m in entries.iter_mut() {
             m.is_free = crate::models::infer_is_free(m.backend_kind, &m.native_id, &m.name);
+            // gateway_id — тоже слепок старых правил: claude-совместимые айди
+            // раньше проходили в каталог немаскированными, и кэш может вечно
+            // раздавать их клиентам мимо новой подмены. Пересчёт идемпотентен:
+            // для свежих записей он воспроизводит тот же айди, что и продьюсер
+            // (внешние бэкенды префиксуют свой cfg.id, который восстанавливается
+            // из ключа ext:<id>).
+            m.gateway_id = if m.backend_kind == crate::types::BackendKind::External {
+                let cfgid = m.backend_key.strip_prefix("ext:").unwrap_or(&m.backend_key);
+                format!("{}-{}", cfgid, crate::models::to_gateway_model_id(&m.native_id))
+            } else {
+                crate::models::to_gateway_model_id(&m.qualified_id)
+            };
         }
     }
     cache
@@ -2047,7 +2059,7 @@ mod tests {
         let mut alias = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
         alias.qualified_id = "swe-2-1-medium-max".into();
         alias.id = alias.qualified_id.clone();
-        alias.gateway_id = crate::models::to_gateway_model_id("swe-2-1-medium-max", false);
+        alias.gateway_id = crate::models::to_gateway_model_id("swe-2-1-medium-max");
         let (eff, spd) = implied_effort_speed_for_entry(&alias.qualified_id, &alias);
         assert_eq!(eff, Some(ThoughtLevel::Max));
         assert_eq!(spd, None);

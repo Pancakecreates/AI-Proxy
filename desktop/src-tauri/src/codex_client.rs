@@ -679,7 +679,7 @@ impl CodexBackend {
                     id: qid.clone(),
                     name: display.clone(),
                     display_name: display,
-                    gateway_id: to_gateway_model_id(&qid, true),
+                    gateway_id: to_gateway_model_id(&qid),
                     supports_images: m.supports_images,
                     description: format!("ChatGPT: {}", m.id).chars().take(100).collect(),
                     backend_key: self.key.clone(),

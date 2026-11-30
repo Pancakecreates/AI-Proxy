@@ -144,8 +144,7 @@ pub fn devin_free_max_aliases(entries: &[BackendModelEntry]) -> Vec<BackendModel
             alias.id = alias.qualified_id.clone();
             alias.display_name = format!("{} Max", e.display_name);
             alias.name = alias.display_name.clone();
-            let force_alias = e.qualified_id != e.native_id;
-            alias.gateway_id = to_gateway_model_id(&alias.qualified_id, force_alias);
+            alias.gateway_id = to_gateway_model_id(&alias.qualified_id);
             alias.description = format!("{} (free, max effort)", e.description).chars().take(100).collect();
             alias.supported_efforts = vec![ThoughtLevel::Max];
             alias
@@ -278,11 +277,42 @@ fn decode_safe_hex(encoded: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-pub fn to_gateway_model_id(native_id: &str, force_alias: bool) -> String {
-    if !force_alias && is_claude_desktop_compatible_id(native_id) {
-        return native_id.to_string();
-    }
+/// Имена first-party семейств Anthropic. Они маскируются в теле алиаса
+/// наравне с не-anthropic вендорскими словами, но по другой причине:
+/// Claude-клиенты распознают оригинальные айди своих моделей (`claude-sonnet-5-5`,
+/// `claude-fable-5-2`, ...) и переключаются на жёстко прошитое первопартийное
+/// поведение — пропадает переключатель усилия (у настоящего сонета его нет),
+/// включаются флаги и бета-фичи, которые бэкенд за прокси не понимает.
+/// Запрос «ломается» именно потому, что клиент думает, будто говорит с
+/// настоящим сонетом, а за прокси на самом деле Devin или другой CLI.
+/// Маскировка `s--onnet` разрывает и exact-match, и подстроку `claude-sonnet`;
+/// «claude»/«anthropic» не трогаем — они и так есть в самом префиксе
+/// `claude-fable-acp-`, так что клиент не может ключевать на них.
+fn anthropic_family_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"sonnet|opus|haiku|fable|mythos").expect("valid family regex"))
+}
 
+fn mask_double_dash(re: &Regex, body: &str) -> String {
+    re.replace(body, |caps: &regex::Captures| {
+        let m = &caps[0];
+        // Вставка после второго символа, не первого: `haiku` -> `ha--iku`.
+        // Вариант `h--aiku` начинался бы с `h-` — префикса hex-кодирования —
+        // и decode принимал бы читаемый алиас за hex, а валидация вообще
+        // уронила бы его в нечитаемый hex-фоллбэк. Все маскируемые слова
+        // длиннее двух символов, так что разрез всегда внутри слова.
+        let split = m.char_indices().nth(2).map(|(i, _)| i).unwrap_or(m.len());
+        format!("{}--{}", &m[..split], &m[split..])
+    })
+    .to_string()
+}
+
+/// Подменный gateway-айди для каталога. Применяется ко ВСЕМ моделям без
+/// исключений — в том числе к настоящим claude-*: клиент должен видеть
+/// только подменный айди и работать с моделью как с generic-кастомной,
+/// а оригинальный айди разрешается на входе роутера как и раньше.
+/// Round-trip точный: decode_gateway_model_id снимает префикс и все `--`.
+pub fn to_gateway_model_id(native_id: &str) -> String {
     let valid_chars = !native_id.is_empty()
         && !native_id.contains("--")
         && native_id
@@ -292,18 +322,13 @@ pub fn to_gateway_model_id(native_id: &str, force_alias: bool) -> String {
     if valid_chars {
         let mut body = native_id.to_string();
         for _ in 0..32 {
-            if !non_anthropic_blocklist_re().is_match(&body) {
+            if !non_anthropic_blocklist_re().is_match(&body) && !anthropic_family_re().is_match(&body) {
                 break;
             }
-            let next = non_anthropic_blocklist_re()
-                .replace(&body, |caps: &regex::Captures| {
-                    let m = &caps[0];
-                    let mut chars = m.chars();
-                    let first = chars.next().unwrap_or_default();
-                    let rest: String = chars.collect();
-                    format!("{first}--{rest}")
-                })
-                .to_string();
+            let next = mask_double_dash(
+                anthropic_family_re(),
+                &mask_double_dash(non_anthropic_blocklist_re(), &body),
+            );
             if next == body {
                 break;
             }
@@ -937,13 +962,50 @@ mod tests {
             "grok.grok-4.7",
             "codex.gpt-5.4",
             "deepseek-v4-pro-high",
+            "claude-sonnet-5-5-medium",
+            "claude-fable-5-2-medium",
+            "claude-opus-5-5",
+            "fusion-claude-sonnet-5-5-high-sidekick-swe-2-medium",
         ];
         for s in samples {
-            let aliased = to_gateway_model_id(s, true);
+            let aliased = to_gateway_model_id(s);
             assert!(is_claude_desktop_compatible_id(&aliased), "failed for {s} -> {aliased}");
             assert!(!aliased.contains("-h-"), "expected readable alias for {s}, got {aliased}");
             assert_eq!(decode_gateway_model_id(&aliased).as_deref(), Some(s));
         }
+    }
+
+    #[test]
+    fn gateway_alias_hides_first_party_claude_patterns() {
+        // Клиент распознаёт оригинальные айди своих моделей и включает
+        // первопартийное поведение — в теле алиаса не должно выжить ни
+        // exact-айди, ни подстроки `claude-<семейство>`, ни голого семейства.
+        for (native, family) in [
+            ("claude-sonnet-5-5-medium", "sonnet"),
+            ("claude-opus-5-5", "opus"),
+            ("claude-haiku-5-5-medium", "haiku"),
+            ("claude-fable-5-2-medium", "fable"),
+        ] {
+            let aliased = to_gateway_model_id(native);
+            assert_ne!(aliased, native, "оригинальный айди не должен выживать: {native}");
+            let body = aliased.strip_prefix(GATEWAY_ALIAS_PREFIX).unwrap();
+            assert!(!body.contains(family), "{family} не замаскирован в {aliased}");
+            // adjacency проверяется в теле, а не в полном айди: сам префикс
+            // `claude-fable-acp-` законно содержит `claude-fable` — клиент
+            // обязан его терпеть, иначе не принимал бы ни один алиас вообще.
+            assert!(!body.contains(&format!("claude-{family}")), "adjacency выживает в {aliased}");
+            assert_eq!(decode_gateway_model_id(&aliased).as_deref(), Some(native));
+        }
+        // Старые алиасы эпохи без маскировки семейств остаются валидными:
+        // decode снимает префикс и все `--` независимо от того, были ли они.
+        assert_eq!(
+            decode_gateway_model_id("claude-fable-acp-claude-sonnet-5-5-medium").as_deref(),
+            Some("claude-sonnet-5-5-medium")
+        );
+        assert_eq!(
+            decode_gateway_model_id("claude-fable-acp-agy-primary.claude-opus-5-5").as_deref(),
+            Some("agy-primary.claude-opus-5-5")
+        );
     }
 
     #[test]

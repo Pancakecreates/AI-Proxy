@@ -130,7 +130,7 @@ impl ExternalBackend {
                     .or_else(|| item.get("top_provider").and_then(|tp| tp.get("context_length")))
                     .and_then(|v| v.as_u64())
                     .unwrap_or_else(|| infer_max_input_tokens(&id));
-                let gateway = to_gateway_model_id(&id, false);
+                let gateway = to_gateway_model_id(&id);
                 Some(BackendModelEntry {
                     id: id.clone(),
                     name: name.clone(),
