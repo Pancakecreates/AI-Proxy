@@ -373,6 +373,79 @@ async fn models_handler(
     }
 }
 
+/// Ищет instructions_template в локальном кэше каталога Codex
+/// (~/.codex/models_cache*.json). Codex сам скачивает этот каталог у OpenAI,
+/// поэтому текст всегда соответствует установленной у пользователя версии —
+/// и его не нужно встраивать в наше приложение. Родные slug'и OpenAI
+/// предпочтительнее прочих: они гарантированно порождены настоящим каталогом,
+/// а не нашим же эндпоинтом (Codex кэширует и его).
+fn extract_codex_instructions_template() -> Option<String> {
+    let home = dirs::home_dir()?;
+    let entries = std::fs::read_dir(home.join(".codex")).ok()?;
+    let mut best_native: Option<String> = None;
+    let mut best_any: Option<String> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("models_cache") || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(entry.path()) else { continue };
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Some(models) = parsed.get("models").and_then(|v| v.as_array()) else { continue };
+        for m in models {
+            let slug = m.get("slug").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(tpl) = m
+                .get("model_messages")
+                .and_then(|mm| mm.get("instructions_template"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            // Агентские инструкции Codex — длинный документ; короткие строки
+            // это не они.
+            if tpl.len() < 5_000 {
+                continue;
+            }
+            let is_native = slug.starts_with("gpt") || slug.starts_with("codex") || slug.starts_with('o');
+            let better_any = best_any.as_ref().map(|cur| tpl.len() > cur.len()).unwrap_or(true);
+            if better_any {
+                best_any = Some(tpl.to_string());
+            }
+            if is_native {
+                let better_native = best_native.as_ref().map(|cur| tpl.len() > cur.len()).unwrap_or(true);
+                if better_native {
+                    best_native = Some(tpl.to_string());
+                }
+            }
+        }
+    }
+    best_native.or(best_any)
+}
+
+async fn codex_catalog_handler(
+    State(state): State<HttpSharedState>,
+    headers: HeaderMap,
+) -> Response {
+    let s = state.settings.read().await.clone();
+    if !check_auth(&headers, &s.api_key) {
+        return anthropic_error(StatusCode::UNAUTHORIZED, "authentication_error", "Invalid API key.");
+    }
+    if state.router.list_models().await.is_empty() {
+        state.router.warm_up(false).await;
+    }
+    let settings_snapshot = state.settings.read().await.clone();
+    let models: Vec<_> = state
+        .router
+        .list_models()
+        .await
+        .into_iter()
+        .filter(|m| !crate::router::is_model_disabled(&settings_snapshot, m))
+        .collect();
+    let template = extract_codex_instructions_template();
+    Json(crate::models::format_codex_catalog(&models, template.as_deref(), s.gateway_aliases)).into_response()
+}
+
 async fn count_tokens_handler(
     State(state): State<HttpSharedState>,
     headers: HeaderMap,
@@ -1512,6 +1585,28 @@ async fn openai_responses_handler(
                         "content_index": 0,
                         "text": res.assistant_text
                     }));
+                    // Терминальные per-item события спеки Responses API. Без них
+                    // Codex не собирает ответ из стрима: он ждёт done-событий,
+                    // а не только итогового снимка в response.completed. Раньше
+                    // их синтезировал внешний python-шим между Codex и нами.
+                    emit("response.content_part.done", json!({
+                        "type": "response.content_part.done",
+                        "item_id": msg_id_bg,
+                        "output_index": 0,
+                        "content_index": 0,
+                        "part": { "type": "output_text", "text": res.assistant_text, "annotations": [] }
+                    }));
+                    emit("response.output_item.done", json!({
+                        "type": "response.output_item.done",
+                        "output_index": 0,
+                        "item": {
+                            "id": msg_id_bg,
+                            "type": "message",
+                            "status": "completed",
+                            "role": "assistant",
+                            "content": [{ "type": "output_text", "text": res.assistant_text, "annotations": [] }]
+                        }
+                    }));
                     emit("response.completed", json!({
                         "type": "response.completed",
                         "response": {
@@ -1612,6 +1707,8 @@ pub fn build_http_router(state: HttpSharedState) -> Router {
         .route("/v1/responses", post(openai_responses_handler))
         .route("/responses", post(openai_responses_handler))
         .route("/openai/v1/responses", post(openai_responses_handler))
+        .route("/codex-catalog.json", get(codex_catalog_handler))
+        .route("/v1/codex-catalog.json", get(codex_catalog_handler))
         .layer(cors)
         .with_state(state)
 }
@@ -1835,6 +1932,177 @@ mod tests {
             disconnects,
             task,
         }
+    }
+
+    /// Внешний мок-апстрим, который завершает ответ: контент, finish и usage.
+    /// Нужен для проверки терминальных событий успешного стрима — hanging-
+    /// апстрим никогда не доходит до response.completed.
+    async fn start_completing_upstream() -> std::net::SocketAddr {
+        use axum::{routing::{get, post}, Json as AxumJson, Router as AxumRouter};
+
+        async fn models() -> AxumJson<Value> {
+            AxumJson(json!({
+                "data": [
+                    { "id": "done-model", "context_length": 128000 }
+                ]
+            }))
+        }
+
+        async fn completions() -> impl axum::response::IntoResponse {
+            let events = [
+                json!({"choices":[{"delta":{"content":"При"}}]}),
+                json!({"choices":[{"delta":{"content":"вет"},"finish_reason":"stop"}]}),
+                json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}}),
+            ];
+            let mut body = String::new();
+            for e in events {
+                body.push_str(&format!("data: {}\n\n", e));
+            }
+            body.push_str("data: [DONE]\n\n");
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                body,
+            )
+        }
+
+        let app = AxumRouter::new()
+            .route("/v1/models", get(models))
+            .route("/v1/chat/completions", post(completions));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        addr
+    }
+
+    async fn start_proxy_with_completing_upstream() -> (std::net::SocketAddr, String, tokio::task::JoinHandle<()>) {
+        let upstream_addr = start_completing_upstream().await;
+
+        let s = AppSettings {
+            api_key: Some("secret-123".into()),
+            enable_devin: false,
+            enable_antigravity: false,
+            enable_opencode: false,
+            enable_grok: false,
+            enable_codex: false,
+            enable_copilot: false,
+            enable_cursor: false,
+            enable_cline: false,
+            enable_mistral: false,
+            enable_kimi: false,
+            enable_hermes: false,
+            external_providers: vec![crate::types::ExternalProviderConfig {
+                id: "test".into(),
+                display_name: "Test upstream".into(),
+                base_url: format!("http://{upstream_addr}"),
+                api_key: None,
+                enabled: true,
+                proxy_mode: crate::types::ProxyMode::Disabled,
+                proxy_url: None,
+                extra_headers: Default::default(),
+                max_output_tokens: None,
+            }],
+            ..Default::default()
+        };
+
+        let settings = Arc::new(RwLock::new(s));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let router = BackendRouter::new(settings.clone(), log);
+        router.rebuild_backends().await;
+        let models = router.warm_up(true).await;
+        assert!(!models.is_empty(), "test upstream did not expose models");
+        let model = models[0].gateway_id.clone();
+
+        let dir = std::env::temp_dir().join(format!("ai-proxy-http-test-{}", uuid::Uuid::new_v4()));
+        let db = Arc::new(AppDb::open(&dir.join("test.db")).unwrap());
+        let state = HttpSharedState {
+            router,
+            settings,
+            db,
+            on_request_log: None,
+            force_openai: false,
+        };
+        let app = build_http_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, model, server)
+    }
+
+    #[tokio::test]
+    async fn responses_streaming_emits_terminal_done_events_before_completed() {
+        let (addr, model, server) = start_proxy_with_completing_upstream().await;
+
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("http://{addr}/v1/responses"))
+            .header("Authorization", "Bearer secret-123")
+            .json(&json!({
+                "model": model,
+                "input": "hi",
+                "stream": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+
+        let body = tokio::time::timeout(std::time::Duration::from_secs(10), resp.text())
+            .await
+            .expect("stream did not finish")
+            .unwrap();
+
+        // Codex собирает ответ из done-событий, поэтому они обязаны идти в
+        // потоке строго перед response.completed и в порядке спеки.
+        let pos_text_done = body.find("response.output_text.done").expect("no output_text.done");
+        let pos_part_done = body.find("response.content_part.done").expect("no content_part.done");
+        let pos_item_done = body.find("response.output_item.done").expect("no output_item.done");
+        let pos_completed = body.find("response.completed").expect("no response.completed");
+        assert!(
+            pos_text_done < pos_part_done && pos_part_done < pos_item_done && pos_item_done < pos_completed,
+            "terminal events out of order: text={pos_text_done} part={pos_part_done} item={pos_item_done} completed={pos_completed}"
+        );
+        // done-события несут финальное состояние, а не пустышки: иначе клиент
+        // соберёт пустой ответ.
+        let part_pos = body[pos_part_done..].find("\"part\"").map(|p| pos_part_done + p).expect("no part payload");
+        let part_tail: String = body[part_pos..].chars().take(200).collect();
+        assert!(part_tail.contains("Привет"), "content_part.done missing final text: {part_tail}");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn codex_catalog_endpoint_serves_native_catalog() {
+        let (addr, _model, server) = start_proxy_with_completing_upstream().await;
+
+        let client = reqwest::Client::new();
+        let unauth = client.get(format!("http://{addr}/codex-catalog.json")).send().await.unwrap();
+        assert_eq!(unauth.status(), 401);
+
+        let resp = client
+            .get(format!("http://{addr}/codex-catalog.json"))
+            .header("Authorization", "Bearer secret-123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: Value = resp.json().await.unwrap();
+        let models = body["models"].as_array().expect("models array");
+        assert!(!models.is_empty(), "catalog is empty");
+        let entry = &models[0];
+        assert!(entry["slug"].as_str().unwrap().contains("done-model"));
+        assert_eq!(entry["shell_type"], "unified_exec");
+        assert_eq!(entry["visibility"], "list");
+        assert_eq!(entry["supported_in_api"], true);
+        assert_eq!(entry["context_window"], 128000);
+        let levels = entry["supported_reasoning_levels"].as_array().unwrap();
+        assert!(!levels.is_empty(), "reasoning levels missing");
+        assert!(levels.iter().all(|l| l["effort"].is_string() && l["description"].is_string()));
+
+        server.abort();
     }
 
     async fn start_proxy_with_hanging_upstream() -> (

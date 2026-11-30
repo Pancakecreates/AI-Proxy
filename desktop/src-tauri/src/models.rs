@@ -831,6 +831,98 @@ pub fn format_openai_models_list(models: &[BackendModelEntry]) -> Value {
     })
 }
 
+/// Подписи уровней размышления для каталога Codex — свои формулировки,
+/// они показываются в переключателе усилия Codex.
+fn codex_reasoning_description(level: ThoughtLevel) -> &'static str {
+    match level {
+        ThoughtLevel::None => "No explicit reasoning",
+        ThoughtLevel::Minimal => "Bare minimum of reasoning for trivial tasks",
+        ThoughtLevel::Low => "Faster answers with lighter reasoning",
+        ThoughtLevel::Medium => "Balanced speed and reasoning depth",
+        ThoughtLevel::High => "Deeper reasoning for complex problems",
+        ThoughtLevel::Xhigh => "Extra deep reasoning for hard problems",
+        ThoughtLevel::Max => "Maximum reasoning depth for the hardest problems",
+    }
+}
+
+/// Codex-native каталог моделей (model_catalog_url кастомного провайдера).
+/// Codex берёт из него инструкции, контекстные окна, модальности и уровни
+/// reasoning — без него для незнакомых slug'ов он работает на generic-
+/// настройках, а стрим без done-событий не собирается в ответ. Раньше этот
+/// каталог снаружи собирал python-шим; здесь он строится из живого списка
+/// моделей роутера.
+///
+/// instructions_template — агентские инструкции Codex, извлечённые из его же
+/// локального кэша каталога OpenAI (см. http_server). Если кэша нет, поле
+/// model_messages не выставляется вовсе — тогда Codex использует свои
+/// встроенные инструкции по умолчанию.
+pub fn format_codex_catalog(
+    models: &[BackendModelEntry],
+    instructions_template: Option<&str>,
+    gateway_aliases: bool,
+) -> Value {
+    // Запасной набор уровней для моделей без заявленной регулировки усилия:
+    // параметр reasoning тогда всё равно доходит до роутера, который сам
+    // решает, что с ним делать (вплоть до эскалации на сложных задачах).
+    const FALLBACK_LEVELS: [ThoughtLevel; 3] = [ThoughtLevel::Low, ThoughtLevel::Medium, ThoughtLevel::High];
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for m in models {
+        let slug = if gateway_aliases { &m.gateway_id } else { &m.qualified_id };
+        if !seen.insert(slug.clone()) {
+            continue;
+        }
+        let levels: Vec<ThoughtLevel> = {
+            let real: Vec<ThoughtLevel> = m
+                .supported_efforts
+                .iter()
+                .copied()
+                .filter(|l| *l != ThoughtLevel::None)
+                .collect();
+            if real.is_empty() { FALLBACK_LEVELS.to_vec() } else { real }
+        };
+        let reasoning: Vec<Value> = levels
+            .iter()
+            .map(|l| {
+                json!({
+                    "effort": l.as_str(),
+                    "description": codex_reasoning_description(*l),
+                })
+            })
+            .collect();
+        let default_level = if levels.contains(&ThoughtLevel::Medium) {
+            "medium"
+        } else {
+            levels.first().map(|l| l.as_str()).unwrap_or("medium")
+        };
+        let tokens = if m.max_input_tokens > 0 { m.max_input_tokens } else { 272_000 };
+        let mut entry = json!({
+            "slug": slug,
+            "display_name": if m.display_name.is_empty() { slug } else { &m.display_name },
+            "description": m.description,
+            "default_reasoning_level": default_level,
+            "supported_reasoning_levels": reasoning,
+            "shell_type": "unified_exec",
+            "visibility": "list",
+            "supported_in_api": true,
+            "priority": out.len() + 1,
+            "support_verbosity": false,
+            "truncation_policy": { "mode": "tokens", "limit": 10_000 },
+            "experimental_supported_tools": [],
+            "context_window": tokens,
+            "max_context_window": tokens,
+            "input_modalities": if m.supports_images { json!(["text", "image"]) } else { json!(["text"]) },
+        });
+        if let Some(tpl) = instructions_template {
+            entry["model_messages"] = json!({ "instructions_template": tpl });
+        }
+        out.push(entry);
+    }
+
+    json!({ "models": out })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,6 +989,88 @@ mod tests {
         // срезать нечего — ничего не возвращаем
         assert_eq!(strip_revision_date_suffix("-20250929"), None);
         assert_eq!(strip_revision_date_suffix(""), None);
+    }
+
+    #[test]
+    fn codex_catalog_shape_dedupe_and_levels() {
+        fn entry(qualified: &str, efforts: Vec<ThoughtLevel>, images: bool, ctx: u64) -> BackendModelEntry {
+            BackendModelEntry {
+                id: qualified.to_string(),
+                name: qualified.to_string(),
+                display_name: format!("Display {qualified}"),
+                gateway_id: format!("claude-fable-acp-{qualified}"),
+                supports_images: images,
+                description: format!("Desc {qualified}"),
+                backend_key: "devin".to_string(),
+                backend_kind: BackendKind::Devin,
+                backend_label: "Devin".to_string(),
+                native_id: qualified.to_string(),
+                qualified_id: qualified.to_string(),
+                brand: "devin".to_string(),
+                max_input_tokens: ctx,
+                max_tokens: 64_000,
+                supported_efforts: efforts,
+                supported_speeds: vec![],
+                is_free: true,
+            }
+        }
+        let models = vec![
+            entry("swe-2-1-medium", vec![ThoughtLevel::Medium, ThoughtLevel::High, ThoughtLevel::Max], true, 262_144),
+            entry("copilot.auto", vec![], false, 128_000),
+            // дубликат slug обязан схлопнуться — иначе ломается уникальность каталога
+            entry("copilot.auto", vec![], false, 128_000),
+        ];
+        let catalog = format_codex_catalog(&models, Some("INSTRUCTIONS"), true);
+        let entries = catalog["models"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "duplicate slugs must collapse");
+
+        let first = &entries[0];
+        // с алиасами slug — gateway id, он же уходит обратно в запросах
+        assert_eq!(first["slug"], "claude-fable-acp-swe-2-1-medium");
+        assert_eq!(first["display_name"], "Display swe-2-1-medium");
+        assert_eq!(first["shell_type"], "unified_exec");
+        assert_eq!(first["visibility"], "list");
+        assert_eq!(first["supported_in_api"], true);
+        assert_eq!(first["priority"], 1);
+        assert_eq!(first["context_window"], 262_144);
+        assert_eq!(first["input_modalities"], json!(["text", "image"]));
+        assert_eq!(first["model_messages"]["instructions_template"], "INSTRUCTIONS");
+        // реальные уровни модели, включая max
+        let efforts: Vec<&str> = first["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(efforts, vec!["medium", "high", "max"]);
+        assert_eq!(first["default_reasoning_level"], "medium");
+        // у каждого уровня есть человеческая подпись
+        assert!(first["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["description"].as_str().map(|d| !d.is_empty()).unwrap_or(false)));
+
+        let second = &entries[1];
+        // модель без регулировки усилия получает запасной набор low/medium/high
+        let fallback: Vec<&str> = second["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(fallback, vec!["low", "medium", "high"]);
+        assert_eq!(second["input_modalities"], json!(["text"]));
+        // без алиасов slug — qualified id
+        let plain = format_codex_catalog(&models, None, false);
+        let plain_entries = plain["models"].as_array().unwrap();
+        assert_eq!(plain_entries[0]["slug"], "swe-2-1-medium");
+        // без инструкций model_messages отсутствует вовсе — Codex использует встроенные
+        assert!(plain_entries[0].get("model_messages").is_none());
+        // нулевое контекстное окно подменяется разумным дефолтом
+        let zero_ctx = vec![entry("x", vec![], false, 0)];
+        let zero_cat = format_codex_catalog(&zero_ctx, None, false);
+        assert_eq!(zero_cat["models"][0]["context_window"], 272_000);
     }
 
     #[test]
