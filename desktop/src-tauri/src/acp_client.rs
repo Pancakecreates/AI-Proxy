@@ -725,6 +725,7 @@ impl AcpBackend {
                 } else {
                     crate::models::normalize_tier_display_name(&m.name)
                 };
+                let display_raw = crate::models::strip_effort_display_noise(&display_raw);
 
                 // Подменяются все айди без исключений — в том числе claude-*:
                 // распознав оригинальный айди, Claude-клиент переключается на
@@ -764,7 +765,6 @@ impl AcpBackend {
         let mut entries: Vec<BackendModelEntry> = entries;
         if self.cfg.kind == BackendKind::Devin {
             crate::models::apply_devin_variant_efforts(&mut entries);
-            entries.extend(crate::models::devin_free_max_aliases(&entries));
         }
         entries
     }

@@ -54,6 +54,36 @@ pub fn normalize_tier_display_name(name: &str) -> String {
     }
 }
 
+/// Срезает эффорт-шум из display-имён: у некоторых бэкендов уровень усилия
+/// зашит в имя модели («GLM-5.2 High», «GPT-OSS 120B (Medium)»,
+/// «GLM-5.2 High 1M»), хотя усилие регулируется отдельно — в пикере это
+/// выглядит разбросанными по именам эффортами. Удаляет токены, целиком
+/// состоящие из слов уровней (в том числе в скобках), кроме fusion-имён:
+/// там усилия — часть идентичности композиции, по ним различаются
+/// апстрим-варианты. Скоростные слова (flash/lightning) не трогаем — это
+/// не усилие, а часть имени.
+pub fn strip_effort_display_noise(name: &str) -> String {
+    if name.to_lowercase().contains("fusion") {
+        return name.trim().to_string();
+    }
+    fn is_effort_token(tok: &str) -> bool {
+        let inner = tok
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        parse_thought_level_name(inner).is_some()
+    }
+    let kept: Vec<&str> = name
+        .split_whitespace()
+        .filter(|tok| !is_effort_token(tok))
+        .collect();
+    if kept.is_empty() {
+        return name.trim().to_string();
+    }
+    kept.join(" ")
+}
+
 pub fn parse_thought_level_name(value: &str) -> Option<ThoughtLevel> {
     match value.trim().to_lowercase().as_str() {
         "none" => Some(ThoughtLevel::None),
@@ -128,30 +158,11 @@ pub fn is_free_devin_model_id(id: &str) -> bool {
     lower == "swe-2" || lower.starts_with("swe-2-")
 }
 
-/// Catalog aliases `<qualified>-max` for the free Devin SWE models that
-/// support max. The alias keeps the base native_id: resolution returns the
-/// base with effort=max, applied through the ACP session thought-level
-/// config — which is how Devin receives effort. Only max gets an alias: it
-/// is the level worth pinning on free capacity, and one alias per level
-/// would triple the catalog.
-pub fn devin_free_max_aliases(entries: &[BackendModelEntry]) -> Vec<BackendModelEntry> {
-    entries
-        .iter()
-        .filter(|e| is_free_devin_model_id(&e.native_id) && e.supported_efforts.contains(&ThoughtLevel::Max))
-        .map(|e| {
-            let mut alias = e.clone();
-            alias.qualified_id = format!("{}-max", e.qualified_id);
-            alias.id = alias.qualified_id.clone();
-            alias.display_name = format!("{} Max", e.display_name);
-            alias.name = alias.display_name.clone();
-            alias.gateway_id = to_gateway_model_id(&alias.qualified_id);
-            alias.description = format!("{} (free, max effort)", e.description).chars().take(100).collect();
-            alias.supported_efforts = vec![ThoughtLevel::Max];
-            alias
-        })
-        .collect()
-}
-
+// Устаревшие каталожные алиасы `<base>-max` («SWE x Max» отдельными
+// записями) удалены: они дублировали модели в пикере и порождали айди вида
+// `swe-2-1-medium-max`. Обратная совместимость со старыми конфигами не
+// нужна в коде каталога — роутер разрешает такие айди peel'ом суффикса
+// в effort-хинт (см. resolve_target_inner), отдельных записей не требуется.
 pub fn filter_opencode_models(
     models: &[RawModelEntry],
     mode: OpenCodeFilterMode,
@@ -886,10 +897,18 @@ pub fn format_codex_catalog(
     instructions_template: Option<&str>,
     gateway_aliases: bool,
 ) -> Value {
-    // Запасной набор уровней для моделей без заявленной регулировки усилия:
-    // параметр reasoning тогда всё равно доходит до роутера, который сам
-    // решает, что с ним делать (вплоть до эскалации на сложных задачах).
-    const FALLBACK_LEVELS: [ThoughtLevel; 3] = [ThoughtLevel::Low, ThoughtLevel::Medium, ThoughtLevel::High];
+    // Единый лэддер усилия для всех записей — в форме родного каталога
+    // OpenAI (low/medium/high/xhigh/max). Раньше каждая модель рекламировала
+    // свой набор от бэкенда: у Devin medium/high/max, у Antigravity low…xhigh,
+    // у части вообще ничего — и переключатель усилия в Codex выглядел разным
+    // для каждой модели («раскиданным»). Нормализация — работа прокси: роутер
+    // подгоняет запрошенный уровень под реальные возможности бэкенда через
+    // fit_supported_effort (xhigh на Devin уходит в max по тай-брейку вверх,
+    // max на Antigravity садится в xhigh). minimal/none в лэддер не входят:
+    // дешёвый тир покрывается low. ultra сознательно не рекламируется: в Codex
+    // это отдельный multi-agent режим, а не обычный reasoning effort, и прокси
+    // его как режим не реализует.
+    const UNIFORM_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -898,29 +917,18 @@ pub fn format_codex_catalog(
         if !seen.insert(slug.clone()) {
             continue;
         }
-        let levels: Vec<ThoughtLevel> = {
-            let real: Vec<ThoughtLevel> = m
-                .supported_efforts
-                .iter()
-                .copied()
-                .filter(|l| *l != ThoughtLevel::None)
-                .collect();
-            if real.is_empty() { FALLBACK_LEVELS.to_vec() } else { real }
-        };
-        let reasoning: Vec<Value> = levels
+        let reasoning: Vec<Value> = UNIFORM_LEVELS
             .iter()
             .map(|l| {
                 json!({
-                    "effort": l.as_str(),
-                    "description": codex_reasoning_description(*l),
+                    "effort": l,
+                    "description": codex_reasoning_description(
+                        normalize_effort_value(Some(l)).unwrap_or(ThoughtLevel::Medium)
+                    ),
                 })
             })
             .collect();
-        let default_level = if levels.contains(&ThoughtLevel::Medium) {
-            "medium"
-        } else {
-            levels.first().map(|l| l.as_str()).unwrap_or("medium")
-        };
+        let default_level = "medium";
         let tokens = if m.max_input_tokens > 0 { m.max_input_tokens } else { 272_000 };
         let mut entry = json!({
             "slug": slug,
@@ -1097,14 +1105,16 @@ mod tests {
         assert_eq!(first["context_window"], 262_144);
         assert_eq!(first["input_modalities"], json!(["text", "image"]));
         assert_eq!(first["model_messages"]["instructions_template"], "INSTRUCTIONS");
-        // реальные уровни модели, включая max
+        // единый лэддер для всех записей, независимо от возможностей бэкенда:
+        // переключатель в Codex обязан выглядеть одинаково, а подгонка под
+        // реальный бэкенд — работа роутера (fit_supported_effort)
         let efforts: Vec<&str> = first["supported_reasoning_levels"]
             .as_array()
             .unwrap()
             .iter()
             .map(|l| l["effort"].as_str().unwrap())
             .collect();
-        assert_eq!(efforts, vec!["medium", "high", "max"]);
+        assert_eq!(efforts, vec!["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(first["default_reasoning_level"], "medium");
         // у каждого уровня есть человеческая подпись
         assert!(first["supported_reasoning_levels"]
@@ -1114,14 +1124,14 @@ mod tests {
             .all(|l| l["description"].as_str().map(|d| !d.is_empty()).unwrap_or(false)));
 
         let second = &entries[1];
-        // модель без регулировки усилия получает запасной набор low/medium/high
+        // модель без регулировки усилия получает тот же единый лэддер
         let fallback: Vec<&str> = second["supported_reasoning_levels"]
             .as_array()
             .unwrap()
             .iter()
             .map(|l| l["effort"].as_str().unwrap())
             .collect();
-        assert_eq!(fallback, vec!["low", "medium", "high"]);
+        assert_eq!(fallback, vec!["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(second["input_modalities"], json!(["text"]));
         // без алиасов slug — qualified id
         let plain = format_codex_catalog(&models, None, false);
@@ -1241,48 +1251,30 @@ mod tests {
     }
 
     #[test]
-    fn devin_free_max_aliases_pin_max_and_keep_base_native() {
-        fn entry(native: &str, efforts: Vec<ThoughtLevel>) -> BackendModelEntry {
-            BackendModelEntry {
-                id: native.to_string(),
-                name: native.to_string(),
-                display_name: native.to_string(),
-                gateway_id: native.to_string(),
-                supports_images: false,
-                description: format!("Devin: {native}"),
-                backend_key: "devin".to_string(),
-                backend_kind: BackendKind::Devin,
-                backend_label: "Devin".to_string(),
-                native_id: native.to_string(),
-                qualified_id: native.to_string(),
-                brand: "devin".to_string(),
-                max_input_tokens: 262_144,
-                max_tokens: 64_000,
-                supported_efforts: efforts,
-                supported_speeds: vec![],
-                is_free: true,
-            }
-        }
-        let full = vec![ThoughtLevel::Medium, ThoughtLevel::High, ThoughtLevel::Max];
-        let entries = vec![
-            entry("swe-2-1-medium", full.clone()),
-            entry("swe-2-high", full.clone()),
-            entry("swe-2-flash-medium", vec![ThoughtLevel::Medium, ThoughtLevel::High]),
-            entry("swe-1-7-medium", full.clone()),
-            entry("claude-sonnet-5-5", full.clone()),
-        ];
-        let aliases = devin_free_max_aliases(&entries);
-        assert_eq!(aliases.len(), 2, "only the free ones with max support: {aliases:?}");
-        let a = aliases.iter().find(|a| a.qualified_id == "swe-2-1-medium-max").unwrap();
-        assert_eq!(a.native_id, "swe-2-1-medium");
-        assert_eq!(a.supported_efforts, vec![ThoughtLevel::Max]);
-        assert_eq!(a.display_name, "swe-2-1-medium Max");
-        assert_eq!(decode_gateway_model_id(&a.gateway_id).as_deref(), Some("swe-2-1-medium-max"));
-        assert!(is_claude_desktop_compatible_id(&a.gateway_id));
-        // no alias without max support, nor for billed or claude models
-        assert!(!aliases.iter().any(|a| a.qualified_id == "swe-2-flash-medium-max"));
-        assert!(!aliases.iter().any(|a| a.native_id == "swe-1-7-medium"));
-        assert!(!aliases.iter().any(|a| a.native_id == "claude-sonnet-5-5"));
+    fn legacy_max_catalog_id_peels_to_base_with_max_hint() {
+        // Старые конфиги могли сохранить айди удалённой каталожной записи
+        // `swe-2-1-medium-max`. Отдельной записи больше нет, но роутер обязан
+        // разрешить его в базовую модель с effort-hint max.
+        let (base, effort, speed) = peel_effort_and_speed_suffixes("swe-2-1-medium-max");
+        assert_eq!(base, "swe-2-1-medium");
+        assert_eq!(effort, Some(ThoughtLevel::Max));
+        assert_eq!(speed, None);
+    }
+
+    #[test]
+    fn strip_effort_display_noise_drops_bare_effort_tokens() {
+        assert_eq!(strip_effort_display_noise("GLM-5.2 High"), "GLM-5.2");
+        assert_eq!(strip_effort_display_noise("GPT-OSS 120B (Medium)"), "GPT-OSS 120B");
+        assert_eq!(strip_effort_display_noise("GLM-5.2 High 1M"), "GLM-5.2 1M");
+        assert_eq!(strip_effort_display_noise("GLM-5.2"), "GLM-5.2");
+        assert_eq!(strip_effort_display_noise("Nemotron 3.5 Lightning"), "Nemotron 3.5 Lightning");
+        assert_eq!(strip_effort_display_noise("Claude Sonnet 4.6 (Thinking)"), "Claude Sonnet 4.6 (Thinking)");
+        // fusion: усилия — часть идентичности композиции, не трогаем
+        let fusion = "Fusion (Opus High + GPT Max)";
+        assert_eq!(strip_effort_display_noise(fusion), fusion);
+        // не срезаем в пустоту
+        assert_eq!(strip_effort_display_noise("High"), "High");
+        assert_eq!(strip_effort_display_noise("(Medium)"), "(Medium)");
     }
 
     #[test]

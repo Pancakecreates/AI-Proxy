@@ -674,7 +674,7 @@ impl CodexBackend {
             .iter()
             .map(|m| {
                 let qid = format!("{}{}", self.qualified_prefix, m.id);
-                let display = crate::models::normalize_tier_display_name(&m.name);
+                let display = crate::models::strip_effort_display_noise(&crate::models::normalize_tier_display_name(&m.name));
                 BackendModelEntry {
                     id: qid.clone(),
                     name: display.clone(),

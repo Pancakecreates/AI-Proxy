@@ -131,10 +131,11 @@ impl ExternalBackend {
                     .and_then(|v| v.as_u64())
                     .unwrap_or_else(|| infer_max_input_tokens(&id));
                 let gateway = to_gateway_model_id(&id);
+                let display = crate::models::strip_effort_display_noise(&name);
                 Some(BackendModelEntry {
                     id: id.clone(),
-                    name: name.clone(),
-                    display_name: name.clone(),
+                    name: display.clone(),
+                    display_name: display,
                     gateway_id: format!("{}-{}", self.cfg.id, gateway),
                     supports_images: true,
                     description: self.cfg.display_name.clone(),
