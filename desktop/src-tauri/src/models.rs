@@ -218,6 +218,30 @@ pub fn filter_kilo_models(models: &[RawModelEntry], mode: KiloFilterMode) -> Vec
     }
 }
 
+/// Единое правило «бесплатности» модели для всех бэкендов. Truly-free — это
+/// нулевая маржинальная цена и отсутствие расхода квоты: бесплатные SWE у
+/// Devin, opencode-go и бесплатный пул OpenCode, самопомеченные free-энпоинты
+/// кило/openrouter. Подписочные CLI (Copilot, Antigravity, Kimi, ...) сюда не
+/// попадают: денег за токен нет, но конечное квотное окно сгорает — цену им
+/// назначает квотный множитель, а не ноль.
+///
+/// Функция чистая от (kind, id, name), поэтому применяется и к живому
+/// каталогу, и к записям дискового кэша при загрузке: поле is_free в кэше
+/// могло быть вычислено старой версией приложения с другими правилами, и
+/// верить ему нельзя — иначе протухший «бесплатный» статус (например,
+/// copilot.auto из кэша эпохи `_ => true`) вечно выигрывает flex-раздачу.
+pub fn infer_is_free(kind: BackendKind, id: &str, name: &str) -> bool {
+    match kind {
+        BackendKind::Grok => false,
+        BackendKind::Opencode => {
+            is_free_opencode_model(id, name) || id.to_lowercase().starts_with("opencode-go/")
+        }
+        BackendKind::Devin => is_free_devin_model_id(id),
+        BackendKind::Codex | BackendKind::External | BackendKind::Flex => false,
+        _ => is_free_kilo_model(id, name),
+    }
+}
+
 pub fn is_claude_desktop_compatible_id(id: &str) -> bool {
     let lower = id.trim().to_lowercase();
     if lower.is_empty() || non_anthropic_blocklist_re().is_match(&lower) {
@@ -558,6 +582,16 @@ fn flatten_select_options(options: Option<&Value>) -> Vec<&Value> {
     flat
 }
 
+/// ACP-клиенты группируют одни и те же модели в несколько разделов выбора
+/// (например, Copilot показывает Auto и в рекомендованных, и в полном списке).
+/// После flatten группы исчезают, поэтому повтор value превращается в вторую
+/// запись с тем же id. Оставляем первую: дубликат не несёт ни другого бэкенда,
+/// ни других параметров, но ломает уникальность id в /v1/models.
+fn dedupe_raw_models(models: &mut Vec<RawModelEntry>) {
+    let mut seen = HashSet::new();
+    models.retain(|m| seen.insert(m.id.trim().to_lowercase()));
+}
+
 pub fn parse_config_catalog(config_options: Option<&Value>, fallback_models: Option<&Value>) -> ParsedConfigCatalog {
     let mut catalog = ParsedConfigCatalog {
         models: Vec::new(),
@@ -674,6 +708,8 @@ pub fn parse_config_catalog(config_options: Option<&Value>, fallback_models: Opt
                 .collect();
         }
     }
+
+    dedupe_raw_models(&mut catalog.models);
 
     catalog
 }
@@ -816,6 +852,39 @@ mod tests {
             assert!(!aliased.contains("-h-"), "expected readable alias for {s}, got {aliased}");
             assert_eq!(decode_gateway_model_id(&aliased).as_deref(), Some(s));
         }
+    }
+
+    #[test]
+    fn config_catalog_dedupes_repeated_model_values_from_groups() {
+        // Copilot ACP показывает Auto одновременно в рекомендованной и в
+        // полной группе опций. После flatten это один и тот же value дважды;
+        // в каталоге он должен остаться одной записью, иначе /v1/models
+        // отдаёт дубликат id.
+        let config = serde_json::json!([
+            {
+                "id": "model",
+                "currentValue": "auto",
+                "options": [
+                    {
+                        "name": "Recommended",
+                        "options": [
+                            { "value": "auto", "name": "Auto" },
+                            { "value": "gpt-5", "name": "GPT 5" }
+                        ]
+                    },
+                    {
+                        "name": "All models",
+                        "options": [
+                            { "value": "auto", "name": "Auto" },
+                            { "value": "claude-sonnet-5-5", "name": "Claude Sonnet" }
+                        ]
+                    }
+                ]
+            }
+        ]);
+        let parsed = parse_config_catalog(Some(&config), None);
+        let ids: Vec<&str> = parsed.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["auto", "gpt-5", "claude-sonnet-5-5"]);
     }
 
     #[test]

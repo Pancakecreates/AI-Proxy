@@ -2,8 +2,7 @@ use crate::activity::{PlanActivityTracker, ToolActivityTracker};
 use crate::cancel::CancelToken;
 use crate::models::{
     filter_kilo_models, filter_opencode_models, infer_max_input_tokens, infer_model_brand,
-    is_free_opencode_model, parse_config_catalog, resolve_speed, resolve_thought_level,
-    to_gateway_model_id,
+    parse_config_catalog, resolve_speed, resolve_thought_level, to_gateway_model_id,
 };
 use crate::types::{
     AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, DevinMode, KiloFilterMode,
@@ -733,20 +732,10 @@ impl AcpBackend {
                     to_gateway_model_id(&qualified_id, true)
                 };
 
-                let is_free = match self.cfg.kind {
-                    BackendKind::Grok => false,
-                    BackendKind::Opencode => {
-                        is_free_opencode_model(&m.id, &m.name)
-                            || m.id.to_lowercase().starts_with("opencode-go/")
-                    }
-                    BackendKind::Devin => crate::models::is_free_devin_model_id(&m.id),
-                    // Subscription CLIs (Antigravity, Copilot, Kimi, ...) cost no
-                    // money per token, but they burn finite quota windows, so they
-                    // are not free capacity for routing: the quota-aware cost
-                    // factor must apply. Only self-describing free endpoints
-                    // (openrouter-style ":free" ids, kilo free routes) count as free.
-                    _ => crate::models::is_free_kilo_model(&m.id, &m.name),
-                };
+                // Единое правило бесплатности — то же, что применяется к
+                // записям дискового кэша при загрузке: живой каталог и кэш
+                // обязаны согласовываться, иначе протухший кэш тихо побеждает.
+                let is_free = crate::models::infer_is_free(self.cfg.kind, &m.id, &m.name);
 
                 BackendModelEntry {
                     id: qualified_id.clone(),

@@ -177,6 +177,11 @@ pub fn looks_like_quota_exhaustion(message: &str) -> bool {
         || m.contains("quota")
         || m.contains("insufficient")
         || m.contains("limit_reached")
+        // «Free usage limit reached» у OpenCode и подобные — с пробелами,
+        // а не snake_case: без них весь free-пул бэкенда оставался в пуле
+        // после фатальной ошибки лимита.
+        || m.contains("limit reached")
+        || m.contains("usage limit")
         || m.contains("credits")
 }
 
@@ -255,15 +260,19 @@ fn effort_scale_rank(level: ThoughtLevel) -> usize {
 
 /// На truly-free модели экономить reasoning-токены бессмысленно — маржинальная
 /// цена нулевая, а сложная задача на низком усилии заметно тупеет. Поэтому
-/// сложная задача (классификатор → High) поднимает размышление до Max, но
-/// только поднимает: явно высокое усилие не понижается, а при отключённом
-/// мышлении клиента эскалации нет вообще. Для платных и квотных моделей
-/// запрошенный уровень сохраняется — там reasoning стоит реальных ресурсов.
+/// сложная задача (классификатор → High) поднимает размышление до максимума
+/// той модели, но только поднимает: явно высокое усилие не понижается, а при
+/// отключённом мышлении клиента эскалации нет вообще. Для платных и квотных
+/// моделей запрошенный уровень сохраняется — там reasoning стоит реальных
+/// ресурсов. Модель без поддержки регулировки усилия (пустой supported_efforts:
+/// copilot.auto, free-пул OpenCode) эскалировать бессмысленно — передать ей
+/// уровень всё равно некуда, а лог бы врал про «размышление max».
 fn escalate_effort_for_free_complex_task(
     effort: Option<ThoughtLevel>,
     classified: ThoughtLevel,
     is_free: bool,
     thinking_disabled: bool,
+    supported_efforts: &[ThoughtLevel],
 ) -> Option<ThoughtLevel> {
     if !is_free || thinking_disabled || classified != ThoughtLevel::High {
         return effort;
@@ -274,7 +283,21 @@ fn escalate_effort_for_free_complex_task(
     if current == ThoughtLevel::None || effort_scale_rank(current) >= effort_scale_rank(ThoughtLevel::High) {
         return effort;
     }
-    Some(ThoughtLevel::Max)
+    // Цель — максимум того, что модель реально умеет: для большинства это Max,
+    // но если потолок ниже, эскалация всё равно идёт в потолок, а не в пустоту.
+    // Модель без регулируемых уровней эскалировать некуда — оставляем как есть.
+    let Some(target) = supported_efforts
+        .iter()
+        .copied()
+        .filter(|l| *l != ThoughtLevel::None)
+        .max_by_key(|l| effort_scale_rank(*l))
+    else {
+        return effort;
+    };
+    if effort_scale_rank(target) <= effort_scale_rank(current) {
+        return effort;
+    }
+    Some(target)
 }
 
 /// Мультипликатор стоимости подписки по остатку квоты. Окна без списка
@@ -359,6 +382,24 @@ fn flex_tier_rank(level: ThoughtLevel) -> u8 {
 /// specific effort. This is a deterministic classifier, not a hidden model call:
 /// it keeps latency and cost predictable while still sending small mechanical
 /// edits to cheap models and long, multi-step work to stronger ones.
+/// Приветствие или короткий smalltalk без задачи. Проверяем по словам, а не
+/// по подстроке: тогда «привет» — low, но «привет, добавь кнопку» остаётся
+/// рабочим запросом и не проваливается в дешёвый тир только из-за вежливого
+/// префикса.
+fn is_trivial_smalltalk(prompt: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "привет", "приветствую", "здравствуй", "здравствуйте", "добрый", "доброе", "день", "утро", "вечер",
+        "как", "дела", "ты", "вы", "какая", "какой", "модель", "кто", "что", "умеешь", "можешь",
+        "спасибо", "благодарю", "пока",
+        "hi", "hello", "hey", "there", "how", "are", "you", "what", "model", "who", "thanks", "thank", "bye",
+    ];
+    let words: Vec<&str> = prompt
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    !words.is_empty() && words.iter().all(|w| WORDS.contains(w))
+}
+
 fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
     let Some(req) = request else {
         return ThoughtLevel::Medium;
@@ -371,12 +412,16 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
         .map(|m| m.text.as_str())
         .unwrap_or("");
     let prompt = last_user.to_lowercase();
-    let total_chars = req.system.len()
-        + req
-            .messages
-            .iter()
-            .map(|m| m.text.len())
-            .sum::<usize>();
+    // Системный промпт в размер задачи не входит: у агентских клиентов
+    // (Copilot CLI, OpenBot, сам Devin) он неизменно занимает десятки
+    // килобайт, и с ним вообще каждый запрос — включая «привет» — перешагивает
+    // порог сложности. Сигнал несут только сообщения: там и текст пользователя,
+    // и вставленные в разговор материалы.
+    let total_chars = req
+        .messages
+        .iter()
+        .map(|m| m.text.len())
+        .sum::<usize>();
     let has_images = req.messages.iter().any(|m| !m.images.is_empty());
     let multi_turn = req.messages.len() > 8;
 
@@ -423,7 +468,17 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
         "shorten",
     ];
 
-    if has_images || multi_turn || total_chars > 4_000 || COMPLEX.iter().any(|k| prompt.contains(k)) {
+    if has_images {
+        return ThoughtLevel::High;
+    }
+    // Чистый smalltalk последнего сообщения — тривиальная задача, сколько бы
+    // реплик ни было в разговоре: ответить на «привет» в контексте диалога
+    // не сложнее, чем без контекста. Картинки выше уже отсеклись: «привет»
+    // с изображением — это задача на зрение, а не smalltalk.
+    if is_trivial_smalltalk(&prompt) {
+        return ThoughtLevel::Low;
+    }
+    if multi_turn || total_chars > 4_000 || COMPLEX.iter().any(|k| prompt.contains(k)) {
         return ThoughtLevel::High;
     }
     if total_chars < 1_200 && SIMPLE.iter().any(|k| prompt.contains(k)) {
@@ -635,10 +690,22 @@ fn load_model_cache() -> HashMap<String, Vec<BackendModelEntry>> {
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return HashMap::new();
     };
-    serde_json::from_str(&raw).unwrap_or_else(|e| {
+    let mut cache: HashMap<String, Vec<BackendModelEntry>> = serde_json::from_str(&raw).unwrap_or_else(|e| {
         eprintln!("model-cache.json повреждён, игнорирую: {e}");
         HashMap::new()
-    })
+    });
+    // is_free в кэше — слепок правил той версии приложения, которая его
+    // записала. Правила меняются (подписочные CLI перестали быть «бесплатными»),
+    // а fingerprint кэша это поле не покрывает — поэтому при загрузке поле
+    // пересчитывается по актуальным правилам из (kind, id, name). Иначе
+    // протухшее is_free=true (например, copilot.auto из кэша старой версии)
+    // вечно выигрывало бы flex-раздачу у честных бесплатных моделей.
+    for entries in cache.values_mut() {
+        for m in entries.iter_mut() {
+            m.is_free = crate::models::infer_is_free(m.backend_kind, &m.native_id, &m.name);
+        }
+    }
+    cache
 }
 
 fn persist_model_cache(cache: &HashMap<String, Vec<BackendModelEntry>>) {
@@ -1627,9 +1694,16 @@ impl BackendRouter {
             attempts += 1;
 
             // Усилие считается на кандидата: тир одинаков для всех, но эскалация
-            // до Max за сложность применяется только к truly-free моделям.
+            // за сложность применяется только к truly-free моделям и только
+            // если модель вообще умеет регулировать размышление.
             let base_effort = client_effort.or(Some(tier));
-            let eff = escalate_effort_for_free_complex_task(base_effort, classified, choice.is_free, req.thinking_disabled);
+            let eff = escalate_effort_for_free_complex_task(
+                base_effort,
+                classified,
+                choice.is_free,
+                req.thinking_disabled,
+                &choice.supported_efforts,
+            );
             req.requested_effort = eff;
 
             let quota_note = quotas
@@ -1638,7 +1712,10 @@ impl BackendRouter {
                 .map(|(_, remaining)| format!(", квота аккаунта: {remaining:.0}% осталось"))
                 .unwrap_or_default();
             let escalate_note = if eff != base_effort {
-                ", задача сложная + модель бесплатная → размышление max".to_string()
+                format!(
+                    ", задача сложная + модель бесплатная → размышление {}",
+                    eff.map(|e| e.as_str()).unwrap_or("max")
+                )
             } else {
                 String::new()
             };
@@ -2167,6 +2244,14 @@ mod tests {
     #[test]
     fn flex_task_classifier_uses_complexity_signals() {
         assert_eq!(
+            classify_flex_task(Some(&flex_request("привет"))),
+            ThoughtLevel::Low
+        );
+        assert_eq!(
+            classify_flex_task(Some(&flex_request("hello"))),
+            ThoughtLevel::Low
+        );
+        assert_eq!(
             classify_flex_task(Some(&flex_request("переведи это на английский"))),
             ThoughtLevel::Low
         );
@@ -2305,40 +2390,57 @@ mod tests {
 
     #[test]
     fn free_complex_task_escalates_effort_to_max_only_when_truly_free() {
+        let full = &ThoughtLevel::SCALE;
         // бесплатная модель + сложная задача + низкий запрошенный уровень → Max
         assert_eq!(
-            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false),
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::Max)
         );
         // то же без явно запрошенного уровня
         assert_eq!(
-            escalate_effort_for_free_complex_task(None, ThoughtLevel::High, true, false),
+            escalate_effort_for_free_complex_task(None, ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::Max)
         );
         // платная/квотная модель — уровень не трогаем, reasoning жжёт ресурсы
         assert_eq!(
-            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, false, false),
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, false, false, full),
             Some(ThoughtLevel::Low)
         );
         // простая задача — эскалации нет
         assert_eq!(
-            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::Low, true, false),
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::Low, true, false, full),
             Some(ThoughtLevel::Low)
         );
         // уже высокое усилие не понижается и не переписывается
         assert_eq!(
-            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Xhigh), ThoughtLevel::High, true, false),
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Xhigh), ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::Xhigh)
         );
         // мышление выключено клиентом — эскалации нет вообще
         assert_eq!(
-            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, true),
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, true, full),
             Some(ThoughtLevel::Low)
         );
         // явный None — просьба не думать вовсе, а не думать слабо: не трогаем
         assert_eq!(
-            escalate_effort_for_free_complex_task(Some(ThoughtLevel::None), ThoughtLevel::High, true, false),
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::None), ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::None)
+        );
+    }
+
+    #[test]
+    fn free_complex_task_escalation_uses_real_model_effort_ceiling() {
+        // copilot.auto и free-пул OpenCode не принимают уровень размышления:
+        // пустой supported_efforts означает, что эскалировать некуда.
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false, &[]),
+            Some(ThoughtLevel::Low)
+        );
+        // если потолок модели High, эскалация идёт в High, а не в несуществующий Max
+        let capped = [ThoughtLevel::Medium, ThoughtLevel::High];
+        assert_eq!(
+            escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false, &capped),
+            Some(ThoughtLevel::High)
         );
     }
 
