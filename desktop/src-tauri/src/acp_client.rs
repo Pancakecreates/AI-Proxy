@@ -740,7 +740,12 @@ impl AcpBackend {
                             || m.id.to_lowercase().starts_with("opencode-go/")
                     }
                     BackendKind::Devin => crate::models::is_free_devin_model_id(&m.id),
-                    _ => true,
+                    // Subscription CLIs (Antigravity, Copilot, Kimi, ...) cost no
+                    // money per token, but they burn finite quota windows, so they
+                    // are not free capacity for routing: the quota-aware cost
+                    // factor must apply. Only self-describing free endpoints
+                    // (openrouter-style ":free" ids, kilo free routes) count as free.
+                    _ => crate::models::is_free_kilo_model(&m.id, &m.name),
                 };
 
                 BackendModelEntry {

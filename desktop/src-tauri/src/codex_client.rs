@@ -692,7 +692,9 @@ impl CodexBackend {
                     max_tokens: 64_000,
                     supported_efforts: m.supported_efforts.clone(),
                     supported_speeds: m.supported_speeds.clone(),
-                    is_free: true,
+                    // ChatGPT-plan capacity is finite (weekly caps), not free:
+                    // flex must treat it through the quota cost factor.
+                    is_free: false,
                 }
             })
             .collect()

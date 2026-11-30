@@ -348,7 +348,15 @@ fn flex_score(
     let (api_price, effective_cost) = flex_costs(settings, m, quotas);
     let ctx = context_bonus(m);
     match flex_tier_rank(tier) {
-        0 => effective_cost * 3.0 + api_price * 0.5 - ctx * 0.2,
+        // Low tier: real marginal cost only. The api_price of subscription/free
+        // models is a fiction (what the model *would* cost per token), and using
+        // it here made free capacity lose to cheap-looking quota consumption —
+        // e.g. a free SWE model fell into the generic pricing bucket and lost to
+        // gemini-flash even though the flash burns a finite quota window while
+        // the SWE burns nothing. Context size is no bonus either: candidates are
+        // pre-filtered to fit the prompt, and a trivial task gains nothing from
+        // a bigger window.
+        0 => effective_cost * 3.0,
         1 => (api_price - median_api_price).abs() + effective_cost * 0.7 - ctx * 0.1,
         _ => -api_price + effective_cost * 1.5 - ctx * 0.2,
     }
@@ -1616,6 +1624,42 @@ mod tests {
         ];
         let chosen = choose_flex_model(&settings, &candidates, ThoughtLevel::Low, &HashMap::new()).expect("low choice");
         assert_eq!(chosen.native_id, "opencode-go/kimi-k2.5");
+    }
+
+    #[test]
+    fn flex_low_prefers_truly_free_over_quota_burning_flash() {
+        // Реальный сценарий из эксплуатации: «привет» в low-режиме уходил в
+        // gemini-flash на Antigravity, потому что фиктивная цена flash ниже,
+        // хотя бесплатная SWE не сжигает вообще ничего, а flash ест окно квоты.
+        let settings = AppSettings::default();
+        let candidates = vec![
+            flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
+            flex_test_model("gemini-3.8-flash", BackendKind::Antigravity, false, 1_000_000),
+        ];
+        let mut quotas = HashMap::new();
+        quotas.insert(
+            format!("{:?}", BackendKind::Antigravity),
+            quota_report(&format!("{:?}", BackendKind::Antigravity), 95.0, Vec::new()),
+        );
+        for tier in [ThoughtLevel::None, ThoughtLevel::Minimal, ThoughtLevel::Low] {
+            let chosen = choose_flex_model(&settings, &candidates, tier, &quotas).expect("low choice");
+            assert_eq!(chosen.native_id, "swe-2-1-medium", "tier {}", tier.as_str());
+        }
+    }
+
+    #[test]
+    fn flex_low_free_models_never_lose_to_each_other_on_fiction_price() {
+        // Две бесплатные модели с разной фиктивной ценой: выбор между ними
+        // не должен зависеть от того, сколько они «стоили бы» в платном API.
+        let settings = AppSettings::default();
+        let candidates = vec![
+            flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
+            flex_test_model("opencode-go/deepseek-v4.1-flash", BackendKind::Opencode, true, 262_144),
+        ];
+        let chosen = choose_flex_model(&settings, &candidates, ThoughtLevel::Low, &HashMap::new()).expect("low choice");
+        assert!(chosen.is_free, "a free model must win among free models");
+        let (_, cost) = flex_costs(&settings, &chosen, &HashMap::new());
+        assert_eq!(cost, 0.0);
     }
 
     #[test]
