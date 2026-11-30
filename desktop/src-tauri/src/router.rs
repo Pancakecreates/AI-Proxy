@@ -15,6 +15,7 @@ use crate::types::{
 use futures::future::join_all;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -157,7 +158,10 @@ fn flex_catalog_entry(max_input_tokens: u64) -> BackendModelEntry {
         max_input_tokens,
         max_tokens: 16_384,
         supported_efforts: ThoughtLevel::SCALE.to_vec(),
-        supported_speeds: Vec::new(),
+        // Flex — мета-модель над всем пулом: быстрые режимы она умеет
+        // всегда, потому что маршрутизирует на бэкенды, которые их
+        // поддерживают (или на заведомо скоростные flash/lightning-классы).
+        supported_speeds: vec![SpeedMode::Standard, SpeedMode::Fast, SpeedMode::Ultrafast],
         is_free: true,
     }
 }
@@ -198,6 +202,135 @@ pub fn is_weak_free_endpoint(m: &BackendModelEntry) -> bool {
     }
     let id = m.native_id.to_lowercase();
     id.starts_with("kilo/") || id.ends_with(":free")
+}
+
+/// Отражение собственного каталога: бэкенд, чей провайдер направлен обратно
+/// на этот прокси (типичный случай — Codex CLI с `base_url = 127.0.0.1:8788`),
+/// сообщает в model/list наши же gateway-алиасы как свои модели. Такая запись —
+/// не новая модель, а петля прокси→агент→прокси: она дублирует прямую запись
+/// с лишним хопом, контекстом агента-посредника и дважды замаскированным айди.
+/// Настоящий upstream с таким префиксом прийти не может — он наше изобретение.
+fn is_reflected_catalog_echo(native_id: &str) -> bool {
+    decode_gateway_model_id(native_id).is_some()
+}
+
+/// Скоростной класс модели по имени: flash/lightning/nano/mini/haiku — это
+/// заведомо быстрые варианты независимо от того, умеет ли бэкенд явные
+/// fast/ultrafast-режимы. Сравнение по токенам, не по подстроке: «minimax»
+/// — вендор, а не mini-модель.
+pub fn is_fast_class_model(m: &BackendModelEntry) -> bool {
+    const FAST_TOKENS: &[&str] = &["flash", "lightning", "nano", "mini", "haiku"];
+    m.native_id
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| FAST_TOKENS.contains(&tok))
+}
+
+/// Модель пригодна для быстрого режима: либо сама скоростная по классу,
+/// либо бэкенд умеет для неё fast/ultrafast.
+fn speed_capable(m: &BackendModelEntry) -> bool {
+    is_fast_class_model(m)
+        || m.supported_speeds
+            .iter()
+            .any(|s| matches!(s, SpeedMode::Fast | SpeedMode::Ultrafast))
+}
+
+/// Токен размера в миллиардах параметров: `30b`, `1.7b`, `a3b` (active).
+/// Класс веса, а не поколение: без вырезания «7b» проигрывало бы «14b»,
+/// как будто это более старая версия.
+fn is_param_size_token(tok: &str) -> bool {
+    let t = tok.strip_prefix('a').unwrap_or(tok);
+    let Some(num) = t.strip_suffix('b') else {
+        return false;
+    };
+    !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && num.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// Убирает размерные токены из id, сохраняя разделители-точки внутри версий
+/// (`gemini-3.8` не разваливается), но склеивая токены обратно через дефис.
+fn strip_param_size_tokens(lower: &str) -> String {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .filter(|tok| !tok.is_empty())
+        .filter(|tok| !is_param_size_token(tok))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn digit_group_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"\d+").expect("valid digit regex"))
+}
+
+/// Семейство и версия модели для сравнения поколений в flex. Эффорт/спид-пины
+/// и контекстный суффикс `-1m` срезаются — они не про поколение. Ключ — только
+/// буквы: `gemini-3-8-flash` (devin) и `gemini-3.8-flash` (antigravity) —
+/// одна семья, хотя разделители у вендоров разные. Модели без цифр вовсе
+/// (adaptive, copilot.auto) версии не имеют и никогда не выбывают.
+fn generation_key_version(native_id: &str) -> (String, Vec<u32>) {
+    let (base, _, _) = peel_effort_and_speed_suffixes(native_id);
+    let lower = base.to_lowercase();
+    let lower = lower.strip_suffix("-1m").unwrap_or(&lower).to_string();
+    let no_sizes = strip_param_size_tokens(&lower);
+    let key: String = no_sizes.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    let version: Vec<u32> = digit_group_re()
+        .find_iter(&no_sizes)
+        .filter_map(|m| m.as_str().parse::<u32>().ok())
+        .collect();
+    (key, version)
+}
+
+fn version_lt(a: &[u32], b: &[u32]) -> bool {
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x < y;
+        }
+    }
+    false
+}
+
+/// Старые поколения не участвуют в автовыборе: внутри каждого семейства
+/// остаются только записи с максимальной версией (`swe-1.x` проигрывают
+/// `swe-2.1`, `gemini-3.5/3.6/3.7` — `3.8`, `gpt-5.x` — `gpt-6.x`).
+/// Ручной выбор старых моделей это не трогает — фильтр живёт только в flex.
+/// Пул никогда не пустеет: максимум семейства всегда выживает, а безверсионные
+/// записи вообще не фильтруются.
+fn filter_current_generations(pool: Vec<BackendModelEntry>) -> Vec<BackendModelEntry> {
+    let mut max_per_family: HashMap<String, Vec<u32>> = HashMap::new();
+    let keyed: Vec<(String, Vec<u32>)> = pool
+        .iter()
+        .map(|m| generation_key_version(&m.native_id))
+        .collect();
+    for (key, ver) in &keyed {
+        if ver.is_empty() {
+            continue;
+        }
+        let update = match max_per_family.get(key) {
+            Some(cur) => version_lt(cur, ver),
+            None => true,
+        };
+        if update {
+            max_per_family.insert(key.clone(), ver.clone());
+        }
+    }
+    let filtered: Vec<BackendModelEntry> = pool
+        .into_iter()
+        .zip(keyed.iter())
+        .filter(|(_, (key, ver))| {
+            ver.is_empty()
+                || max_per_family
+                    .get(key)
+                    .map(|max| !version_lt(ver, max))
+                    .unwrap_or(true)
+        })
+        .map(|(m, _)| m)
+        .collect();
+    filtered
 }
 
 /// Geo-blocked providers fail with an opaque precondition error; tell the
@@ -512,7 +645,16 @@ fn flex_score(
         // penalty: they lose to every other free model (ties at exactly zero)
         // and to a healthy-quota cheap subscription, but still beat burning
         // real quota — they are the greeting-grade last resort, not a target.
-        0 => effective_cost * 3.0 + if is_weak_free_endpoint(m) { 0.015 } else { 0.0 },
+        0 => {
+            // Скоростной класс — заметный плюс в low-тире: задачи там простые,
+            // и ответ flash/nano-модели за секунду ценнее мифического выигрыша
+            // в качестве, которого на «привете» всё равно не видно. Бонус меньше
+            // штрафа слабых эндпоинтов и не перевешивает реальную стоимость
+            // платных — он раскладывает только бесплатные между собой: быстрый
+            // надёжный free, затем быстрый kilo-free, затем медленный free.
+            let fast_bonus = if is_fast_class_model(m) { 0.02 } else { 0.0 };
+            effective_cost * 3.0 + if is_weak_free_endpoint(m) { 0.015 } else { 0.0 } - fast_bonus
+        }
         1 => (api_price - median_api_price).abs() + effective_cost * 0.7 - ctx * 0.1,
         _ => -api_price + effective_cost * 1.5 - ctx * 0.2,
     }
@@ -559,6 +701,7 @@ fn flex_candidates(
     settings: &AppSettings,
     request: Option<&UnifiedTurnRequest>,
     tier: ThoughtLevel,
+    speed: Option<SpeedMode>,
 ) -> Vec<BackendModelEntry> {
     let has_images = request
         .map(|r| r.messages.iter().any(|m| !m.images.is_empty()))
@@ -595,6 +738,23 @@ fn flex_candidates(
         let filtered: Vec<BackendModelEntry> = pool
             .iter()
             .filter(|m| !is_weak_free_endpoint(m))
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            pool = filtered;
+        }
+    }
+    // Старые поколения каждого семейства выбывают из автовыбора — ручной
+    // выбор в каталоге они не трогают.
+    pool = filter_current_generations(pool);
+    // Явно запрошенный быстрый режим сужает пул до скоростных моделей —
+    // иначе «fast» в адресе flex выбирал бы случайную медленную модель,
+    // которая этот режим даже не умеет. Фоллбэк на полный пул, если быстрых
+    // нет вовсе: медленный ответ лучше отсутствия ответа.
+    if matches!(speed, Some(SpeedMode::Fast) | Some(SpeedMode::Ultrafast)) {
+        let filtered: Vec<BackendModelEntry> = pool
+            .iter()
+            .filter(|m| speed_capable(m))
             .cloned()
             .collect();
         if !filtered.is_empty() {
@@ -674,9 +834,39 @@ pub struct BackendRouter {
     /// `provider:account-id` — та же схема, что и ключи бэкендов). Обновляется
     /// UI-запросами и фоновой задачей; Flex читает их при выборе модели.
     quota_snapshots: Arc<RwLock<HashMap<String, AccountQuotaReport>>>,
+    /// Липкий выбор flex по разговору: ключ — отпечаток первого
+    /// пользовательского сообщения (+ cwd), значение — (backend_key,
+    /// native_id, момент выбора). Без него каждый ход диалога — новый
+    /// автовыбор, и собеседник меняет модель прямо посреди разговора:
+    /// на «ты какая модель» один бэкенд отвечает SWE, а через реплику
+    /// другой уверенно называет себя Claude. Липкость консистентна, но не
+    /// вечна: провалившийся кандидат ротируется и победитель перезаписывает
+    /// запись, а через час запись протухает.
+    flex_sticky: Mutex<HashMap<String, (String, String, std::time::Instant)>>,
     settings: Arc<RwLock<AppSettings>>,
     log: LogFn,
     warmup_lock: Mutex<()>,
+}
+
+/// Ключ липкости разговора. Первое пользовательское сообщение стабильно на
+/// протяжении всего диалога — агентские клиенты шлют историю целиком, — а cwd
+/// отделяет параллельные проекты друг от друга. Коллизия одинаковых опенеров
+/// («привет» в двух разных чатах) безвредна: такие диалоги всё равно получили
+/// бы одинаковый автовыбор.
+fn flex_conversation_key(req: &UnifiedTurnRequest) -> Option<String> {
+    let first_user = req
+        .messages
+        .iter()
+        .find(|m| m.role.eq_ignore_ascii_case("user"))?;
+    if first_user.text.trim().is_empty() {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some(cwd) = &req.cwd {
+        cwd.hash(&mut h);
+    }
+    first_user.text.trim().to_lowercase().hash(&mut h);
+    Some(format!("{:x}", h.finish()))
 }
 
 fn model_cache_path() -> std::path::PathBuf {
@@ -802,6 +992,7 @@ impl BackendRouter {
             backends: RwLock::new(Vec::new()),
             model_cache: RwLock::new(load_model_cache()),
             quota_snapshots: Arc::new(RwLock::new(HashMap::new())),
+            flex_sticky: Mutex::new(HashMap::new()),
             settings,
             log,
             warmup_lock: Mutex::new(()),
@@ -1357,6 +1548,20 @@ impl BackendRouter {
                 persist_model_cache(&cache);
             }
         }
+        // Отражения собственного каталога выбрасываются целиком: бэкенд,
+        // чей провайдер смотрит обратно на этот прокси, сообщает наши же
+        // алиасы как свои модели — сотня записей-петель, дублирующих прямые
+        // модели с лишним хопом через агента-посредника.
+        let before = all.len();
+        all.retain(|m| !is_reflected_catalog_echo(&m.native_id));
+        let echoed = before - all.len();
+        if echoed > 0 {
+            (self.log)(
+                "info",
+                "catalog",
+                &format!("Отброшено отражённых записей каталога: {echoed} (собственные алиасы, вернувшиеся через бэкенд-петлю)"),
+            );
+        }
         let settings = self.settings.read().await.clone();
         if settings.flex_enabled && !all.is_empty() {
             let max_input = all
@@ -1407,7 +1612,7 @@ impl BackendRouter {
                     .into_iter()
                     .filter(|m| !is_model_disabled(&s, m))
                     .collect();
-                let pool = flex_candidates(&all_models, &s, None, tier);
+                let pool = flex_candidates(&all_models, &s, None, tier, speed);
                 let quotas = self.quota_snapshots.read().await.clone();
                 let choice = choose_flex_model(&s, &pool, tier, &quotas)
                     .ok_or_else(|| "Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string())?;
@@ -1667,6 +1872,7 @@ impl BackendRouter {
             req.requested_speed = speed;
         }
         let client_effort = req.requested_effort;
+        let convo_key = flex_conversation_key(&req);
         let all_models: Vec<_> = self
             .list_models()
             .await
@@ -1685,7 +1891,7 @@ impl BackendRouter {
             if cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
                 break;
             }
-            let mut pool = flex_candidates(&all_models, &s, Some(&req), tier);
+            let mut pool = flex_candidates(&all_models, &s, Some(&req), tier, req.requested_speed);
             pool.retain(|m| {
                 !excluded_keys.contains(&m.backend_key)
                     && !excluded_pairs
@@ -1696,7 +1902,26 @@ impl BackendRouter {
             // предыдущей ошибки уже деградировал окна сбойного аккаунта, и
             // пересчёт честно отталкивает от него всю семью моделей.
             let quotas = self.quota_snapshots.read().await.clone();
-            let Some(choice) = choose_flex_model(&s, &pool, tier, &quotas) else {
+            // Липкий выбор разговора идёт перед автовыбором: если модель прошлого
+            // хода всё ещё в пуле (не отключена, не выбыла ротацией, тянет контекст),
+            // диалог продолжается на ней — собеседник не меняет модель посреди
+            // разговора. Провал липкого кандидата ротируется как обычно, а
+            // победитель перезаписывает запись ниже.
+            let sticky_choice = if let Some(key) = &convo_key {
+                let sticky = self.flex_sticky.lock().await;
+                sticky.get(key).and_then(|(bk, nid, at)| {
+                    if at.elapsed() < std::time::Duration::from_secs(3600) {
+                        pool.iter()
+                            .find(|m| &m.backend_key == bk && m.native_id.eq_ignore_ascii_case(nid))
+                            .cloned()
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let Some(choice) = sticky_choice.or_else(|| choose_flex_model(&s, &pool, tier, &quotas)) else {
                 break;
             };
             let Some(backend) = backends.iter().find(|b| b.key() == choice.backend_key).cloned() else {
@@ -1758,6 +1983,22 @@ impl BackendRouter {
 
             match backend.run_turn(&native_id, &req, attempt_sink, cancel.clone()).await {
                 Ok(turn) => {
+                    // Победитель запоминается для следующих ходов разговора —
+                    // в том числе после ротации, чтобы диалог не прыгал обратно
+                    // на модель, которая уже провалилась в нём.
+                    if let Some(key) = &convo_key {
+                        let mut sticky = self.flex_sticky.lock().await;
+                        if sticky.len() >= 512 {
+                            sticky.retain(|_, (_, _, at)| at.elapsed() < std::time::Duration::from_secs(3600));
+                            if sticky.len() >= 512 {
+                                sticky.clear();
+                            }
+                        }
+                        sticky.insert(
+                            key.clone(),
+                            (bkey.clone(), native_id.clone(), std::time::Instant::now()),
+                        );
+                    }
                     return Ok(RunTurnOutput {
                         turn,
                         backend_key: bkey,
@@ -2374,17 +2615,17 @@ mod tests {
             flex_test_model("kilo/nvidia/nemotron:free", BackendKind::Custom, true, 128_000),
         ];
         for tier in [ThoughtLevel::None, ThoughtLevel::Minimal, ThoughtLevel::Low] {
-            let got = flex_candidates(&pool, &settings, None, tier);
+            let got = flex_candidates(&pool, &settings, None, tier, None);
             assert_eq!(got.len(), 3, "tier {} keeps weak free for greetings", tier.as_str());
         }
         for tier in [ThoughtLevel::Medium, ThoughtLevel::High, ThoughtLevel::Max] {
-            let got = flex_candidates(&pool, &settings, None, tier);
+            let got = flex_candidates(&pool, &settings, None, tier, None);
             assert_eq!(got.len(), 1, "tier {} drops weak openrouter endpoints", tier.as_str());
             assert_eq!(got[0].native_id, "swe-2-1-medium");
         }
         // если kilo — единственное, что есть, фильтр не применяется: слабый выбор лучше пустого
         let only_kilo = vec![flex_test_model("kilo/openrouter/free", BackendKind::Custom, true, 128_000)];
-        let got = flex_candidates(&only_kilo, &settings, None, ThoughtLevel::High);
+        let got = flex_candidates(&only_kilo, &settings, None, ThoughtLevel::High, None);
         assert_eq!(got.len(), 1, "weak endpoint survives when it is the only capacity");
     }
 
@@ -2536,12 +2777,16 @@ mod tests {
         let router = BackendRouter::new(settings.clone(), log);
         router.model_cache.write().await.clear();
 
-        for i in 0..6 {
+        // Буквенные суффиксы вместо цифровых: цифры в id читались бы как
+        // поколения одного семейства, и фильтр свежих поколений оставил бы
+        // из шести кандидатов одного — тесту нужен полный пул.
+        for i in 0..6u8 {
             let key = format!("bk-{i}");
+            let suffix = (b'a' + i) as char;
             router.backends.write().await.push(fake_backend(&settings, &router.log, &key));
-            let mut entry = flex_test_model(&format!("free-model-{i}"), BackendKind::Devin, true, 262_144);
+            let mut entry = flex_test_model(&format!("free-model-{suffix}"), BackendKind::Devin, true, 262_144);
             entry.backend_key = key.clone();
-            entry.qualified_id = format!("free-model-{i}");
+            entry.qualified_id = format!("free-model-{suffix}");
             router.model_cache.write().await.insert(key, vec![entry]);
         }
 
@@ -2550,5 +2795,160 @@ mod tests {
         let picks = logs.lock().unwrap().iter().filter(|m| m.contains("выбрана «")).count();
         assert_eq!(picks, 4, "rotation stops at the attempt ceiling, not at the pool size");
         assert!(err.message.contains("перебрал 4 кандидатов"), "the ceiling note reaches the client: {}", err.message);
+    }
+
+    #[test]
+    fn reflected_catalog_echo_detected_by_gateway_prefix() {
+        assert!(is_reflected_catalog_echo("claude-fable-acp-de--epseek-v4-flash-high"));
+        assert!(is_reflected_catalog_echo("claude-fable-acp-swe-2-1-medium"));
+        assert!(!is_reflected_catalog_echo("swe-2-1-medium"));
+        assert!(!is_reflected_catalog_echo("deepseek-v4-flash-high"));
+        assert!(!is_reflected_catalog_echo("kilo/openrouter/free"));
+    }
+
+    #[test]
+    fn generation_filter_drops_old_generations_but_keeps_newest() {
+        let settings = AppSettings::default();
+        let pool = vec![
+            flex_test_model("swe-1-6", BackendKind::Devin, true, 262_144),
+            flex_test_model("swe-1-7-medium", BackendKind::Devin, true, 262_144),
+            flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
+            flex_test_model("gemini-3-5-flash-medium", BackendKind::Devin, false, 262_144),
+            flex_test_model("gemini-3-8-flash-medium", BackendKind::Devin, false, 262_144),
+            flex_test_model("adaptive", BackendKind::Devin, true, 262_144),
+        ];
+        let got = flex_candidates(&pool, &settings, None, ThoughtLevel::Low, None);
+        let ids: Vec<&str> = got.iter().map(|m| m.native_id.as_str()).collect();
+        assert!(ids.contains(&"swe-2-1-medium"), "newest generation stays: {ids:?}");
+        assert!(!ids.contains(&"swe-1-6"), "swe-1.6 is an old generation: {ids:?}");
+        assert!(!ids.contains(&"swe-1-7-medium"), "swe-1.7 is an old generation: {ids:?}");
+        assert!(ids.contains(&"gemini-3-8-flash-medium"), "newest flash stays: {ids:?}");
+        assert!(!ids.contains(&"gemini-3-5-flash-medium"), "gemini-3.5 is old: {ids:?}");
+        assert!(ids.contains(&"adaptive"), "versionless entries never drop: {ids:?}");
+    }
+
+    #[test]
+    fn generation_filter_treats_dotted_and_dashed_versions_as_one_family() {
+        let (key_a, ver_a) = generation_key_version("gemini-3-8-flash-medium");
+        let (key_b, ver_b) = generation_key_version("gemini-3.8-flash");
+        assert_eq!(key_a, key_b, "dash and dot separators are the same family");
+        assert_eq!(ver_a, ver_b, "same version regardless of separators");
+    }
+
+    #[test]
+    fn generation_filter_ignores_param_sizes() {
+        // `30b`/`a3b` — класс веса, а не поколение: без вырезания nano проигрывал
+        // бы более «новой» 550b хотя это просто большая модель той же линейки.
+        let (key, ver) = generation_key_version("kilo/nvidia/nemotron-3-ultra-550b-a55b:free");
+        assert_eq!(ver, vec![3], "only the real generation digit remains, got {ver:?} for key {key}");
+        let (_, ver_lfm) = generation_key_version("kilo/liquid/lfm-3-1.7b:free");
+        assert_eq!(ver_lfm, vec![3], "1.7b is a size, not a version: {ver_lfm:?}");
+    }
+
+    #[test]
+    fn generation_filter_keeps_speed_variants_as_separate_families() {
+        // flash — отдельный класс: хотя swe-2-flash старше swe-2-1 по версии,
+        // это другой семейный ключ, и единственный быстрый SWE не выбывает.
+        let settings = AppSettings::default();
+        let pool = vec![
+            flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
+            flex_test_model("swe-2-flash-medium", BackendKind::Devin, true, 262_144),
+        ];
+        let got = flex_candidates(&pool, &settings, None, ThoughtLevel::Low, None);
+        assert_eq!(got.len(), 2, "flash variant is a separate family and survives");
+    }
+
+    #[test]
+    fn fast_class_detection_uses_tokens_not_substrings() {
+        for (id, expected) in [
+            ("swe-2-flash-medium", true),
+            ("gemini-3-8-flash-medium", true),
+            ("nemotron-3-5-lightning-high", true),
+            ("nemotron-3-nano-omni:free", true),
+            ("gpt-5-4-mini-low", true),
+            ("claude-haiku-5-5-medium", true),
+            ("minimax-m2", false),
+            ("swe-2-1-medium", false),
+            ("claude-opus-5-5-medium", false),
+        ] {
+            let m = flex_test_model(id, BackendKind::Devin, true, 262_144);
+            assert_eq!(is_fast_class_model(&m), expected, "id {id}");
+        }
+    }
+
+    #[test]
+    fn flex_candidates_filter_to_speed_capable_when_fast_requested() {
+        let settings = AppSettings::default();
+        let mut speedster = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
+        speedster.supported_speeds = vec![SpeedMode::Standard, SpeedMode::Fast];
+        let pool = vec![
+            speedster,
+            flex_test_model("big-slow-model", BackendKind::Devin, true, 262_144),
+        ];
+        let got = flex_candidates(&pool, &settings, None, ThoughtLevel::Low, Some(SpeedMode::Fast));
+        assert_eq!(got.len(), 1, "only the fast-capable model survives");
+        assert_eq!(got[0].native_id, "swe-2-1-medium");
+        // без запроса скорости фильтра нет
+        let got = flex_candidates(&pool, &settings, None, ThoughtLevel::Low, None);
+        assert_eq!(got.len(), 2);
+        // flash-модель скоростная по классу, даже без явных fast-режимов бэкенда
+        let flashy = vec![
+            flex_test_model("gemini-3-8-flash-medium", BackendKind::Devin, true, 262_144),
+            flex_test_model("big-slow-model", BackendKind::Devin, true, 262_144),
+        ];
+        let got = flex_candidates(&flashy, &settings, None, ThoughtLevel::Low, Some(SpeedMode::Fast));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].native_id, "gemini-3-8-flash-medium");
+        // пустой результат фильтра не применяется: медленный ответ лучше пустого
+        let slow_only = vec![flex_test_model("big-slow-model", BackendKind::Devin, true, 262_144)];
+        let got = flex_candidates(&slow_only, &settings, None, ThoughtLevel::Low, Some(SpeedMode::Fast));
+        assert_eq!(got.len(), 1);
+    }
+
+    #[test]
+    fn low_tier_prefers_fast_free_over_slow_free_and_fast_kilo_over_slow_free() {
+        let settings = AppSettings::default();
+        let fast_free = flex_test_model("swe-2-flash-medium", BackendKind::Devin, true, 262_144);
+        let slow_free = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
+        let kilo_fast_free = flex_test_model("kilo/nvidia/nemotron-3-nano:free", BackendKind::Custom, true, 128_000);
+
+        let chosen = choose_flex_model(&settings, &[fast_free.clone(), slow_free.clone()], ThoughtLevel::Low, &HashMap::new()).expect("choice");
+        assert_eq!(chosen.native_id, "swe-2-flash-medium", "fast free beats slow free in low tier");
+
+        let chosen = choose_flex_model(&settings, &[kilo_fast_free.clone(), slow_free.clone()], ThoughtLevel::Low, &HashMap::new()).expect("choice");
+        assert_eq!(chosen.native_id, "kilo/nvidia/nemotron-3-nano:free", "fast kilo free beats slow free for greetings");
+
+        let chosen = choose_flex_model(&settings, &[fast_free.clone(), kilo_fast_free.clone()], ThoughtLevel::Low, &HashMap::new()).expect("choice");
+        assert_eq!(chosen.native_id, "swe-2-flash-medium", "reliable fast free still beats flaky fast free");
+    }
+
+    #[test]
+    fn flex_conversation_key_is_stable_across_turns() {
+        fn req_with(msgs: &[&str]) -> UnifiedTurnRequest {
+            UnifiedTurnRequest {
+                model: Some("flex".into()),
+                system: String::new(),
+                messages: msgs
+                    .iter()
+                    .map(|t| crate::types::NormalizedMessage {
+                        role: "user".into(),
+                        text: t.to_string(),
+                        images: vec![],
+                    })
+                    .collect(),
+                requested_effort: None,
+                thinking_disabled: false,
+                thinking_budget: None,
+                requested_speed: None,
+                cwd: None,
+            }
+        }
+        let turn1 = flex_conversation_key(&req_with(&["привет"]));
+        let turn2 = flex_conversation_key(&req_with(&["привет", "а теперь задача"]));
+        let turn3 = flex_conversation_key(&req_with(&["привет", "а теперь задача", "и ещё одна"]));
+        assert_eq!(turn1, turn2, "same first user message means same conversation");
+        assert_eq!(turn2, turn3, "key stays stable as the conversation grows");
+        let other = flex_conversation_key(&req_with(&["сделай рефакторинг"]));
+        assert_ne!(turn1, other, "different opener is a different conversation");
     }
 }
