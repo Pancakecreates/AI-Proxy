@@ -49,6 +49,13 @@ use tokio::sync::{Mutex, RwLock};
 const TRAY_WIDTH: f64 = 264.0;
 const TRAY_HEIGHT: f64 = 236.0;
 
+// Last content size reported by the tray webview, in logical pixels. The
+// frontend measures synchronously because rAF/ResizeObserver are throttled
+// in hidden WebView2 windows; the stored size is applied right before every
+// show so the popup never renders with a black strip under the content.
+pub(crate) static TRAY_CONTENT_SIZE: std::sync::Mutex<Option<(f64, f64)>> =
+    std::sync::Mutex::new(None);
+
 #[cfg(target_os = "windows")]
 fn round_window_corners(win: &WebviewWindow) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -80,6 +87,12 @@ fn position_and_show_tray_window(
         .flatten()
         .map(|m| m.scale_factor())
         .unwrap_or(1.0);
+    // Apply the newest reported content size before positioning: the webview
+    // may have been hidden (and thus unable to resize itself) when the
+    // content last changed.
+    if let Some((cw, ch)) = TRAY_CONTENT_SIZE.lock().ok().and_then(|g| *g) {
+        let _ = win.set_size(tauri::LogicalSize::new(cw, ch));
+    }
     // The frontend shrinks the popup to the content size; positioning uses
     // the real physical size, otherwise the popup would float too far from
     // the icon.
@@ -457,6 +470,7 @@ pub fn run() {
             commands::get_autostart,
             commands::hide_main_window,
             commands::show_main_window,
+            commands::tray_content_size,
             commands::quit_app,
             commands::test_external_provider,
             commands::test_proxy_connection,

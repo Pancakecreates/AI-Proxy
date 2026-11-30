@@ -1745,6 +1745,21 @@ pub fn show_main_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn tray_content_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    // Clamp against aberrant measurements: a broken value must not blow the
+    // popup up to a screen-sized black rectangle.
+    let w = width.clamp(180.0, 480.0);
+    let h = height.clamp(60.0, 700.0);
+    if let Ok(mut guard) = crate::TRAY_CONTENT_SIZE.lock() {
+        *guard = Some((w, h));
+    }
+    if let Some(win) = app.get_webview_window("tray") {
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn quit_app(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     if let Some(tray) = app.get_webview_window("tray") {
         let _ = tray.hide();

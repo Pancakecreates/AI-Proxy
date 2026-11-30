@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ExternalLink, Power, RotateCw } from "lucide-react";
 import { Switch } from "./components/ui/Switch";
 import { I18nProvider, useI18n } from "./i18n";
@@ -26,27 +26,42 @@ const TrayMenuInner: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  useLayoutEffect(() => {
+  // The window starts hidden, and hidden WebView2 windows throttle both
+  // requestAnimationFrame and ResizeObserver delivery — so a rAF-based resize
+  // may never run and the popup stays at its initial height with a black
+  // strip under the content. Synchronous layout queries work even while
+  // hidden, so measure with getBoundingClientRect after every render and
+  // report the size to Rust, which applies it before every show.
+  const lastReportedSize = useRef<{ w: number; h: number } | null>(null);
+  const reportSize = () => {
     const el = rootRef.current;
     if (!el) return;
-    let frame = 0;
-    const syncWindowSize = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const rect = el.getBoundingClientRect();
-        const width = Math.ceil(rect.width);
-        const height = Math.ceil(rect.height);
-        if (width > 0 && height > 0) {
-          getCurrentWindow().setSize(new LogicalSize(width, height)).catch(() => {});
-        }
-      });
-    };
-    syncWindowSize();
-    const observer = new ResizeObserver(syncWindowSize);
+    const rect = el.getBoundingClientRect();
+    const width = Math.ceil(rect.width);
+    const height = Math.ceil(rect.height);
+    if (width <= 0 || height <= 0) return;
+    const prev = lastReportedSize.current;
+    if (prev && prev.w === width && prev.h === height) return;
+    lastReportedSize.current = { w: width, h: height };
+    invoke("tray_content_size", { width, height }).catch(() => {});
+  };
+
+  useLayoutEffect(() => {
+    reportSize();
+  });
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(reportSize);
     observer.observe(el);
+    document.fonts?.ready.then(() => reportSize()).catch(() => {});
+    const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) reportSize();
+    });
     return () => {
-      cancelAnimationFrame(frame);
       observer.disconnect();
+      unlistenFocus.then((f) => f()).catch(() => {});
     };
   }, []);
 
