@@ -7,7 +7,7 @@ use crate::models::{
 use crate::pricing::{calculate_costs, error_turn_counters, estimate_tokens_from_chars};
 use crate::router::{BackendRouter, RunTurnError, RunTurnOutput};
 use crate::types::{
-    AppSettings, ImageAttachment, NormalizedMessage, PartialUsage, RequestLogEntry, UnifiedTurnRequest,
+    AppSettings, ImageAttachment, NormalizedMessage, PartialUsage, RequestLogEntry, SpeedMode, UnifiedTurnRequest,
 };
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -1283,7 +1283,10 @@ struct ResponsesStreamAssembler {
     rs_id: String,
     rs_index: u32,
     rs_open: bool,
-    rs_text: String,
+    rs_summary_index: u32,
+    rs_part_text: String,
+    rs_parts: Vec<String>,
+    rs_pending_break: bool,
     msg_id: String,
     msg_index: u32,
     msg_open: bool,
@@ -1301,7 +1304,10 @@ impl ResponsesStreamAssembler {
             rs_id: String::new(),
             rs_index: 0,
             rs_open: false,
-            rs_text: String::new(),
+            rs_summary_index: 0,
+            rs_part_text: String::new(),
+            rs_parts: Vec::new(),
+            rs_pending_break: false,
             msg_id,
             msg_index: 0,
             msg_open: false,
@@ -1317,6 +1323,9 @@ impl ResponsesStreamAssembler {
         self.rs_index = self.next_index;
         self.next_index += 1;
         self.rs_open = true;
+        self.rs_summary_index = 0;
+        self.rs_part_text.clear();
+        self.rs_parts.clear();
         emit("response.output_item.added", json!({
             "type": "response.output_item.added",
             "output_index": self.rs_index,
@@ -1331,30 +1340,56 @@ impl ResponsesStreamAssembler {
         }));
     }
 
-    fn close_reasoning(&mut self, emit: &dyn Fn(&str, Value)) {
-        if !self.rs_open {
-            return;
-        }
-        self.rs_open = false;
-        let text = std::mem::take(&mut self.rs_text);
+    /// Закрывает текущую summary-part и открывает следующую внутри того же
+    /// reasoning item'а. Бэкенды делят мышление на секции (статусы, шаги,
+    /// инструменты) — у настоящих OpenAI-моделей каждая такая секция идёт
+    /// отдельной part, и клиент рендерит их раздельными блоками.
+    fn advance_reasoning_part(&mut self, emit: &dyn Fn(&str, Value)) {
+        self.close_current_part(emit);
+        self.rs_summary_index += 1;
+        emit("response.reasoning_summary_part.added", json!({
+            "type": "response.reasoning_summary_part.added",
+            "item_id": self.rs_id,
+            "output_index": self.rs_index,
+            "summary_index": self.rs_summary_index,
+            "part": { "type": "summary_text", "text": "" }
+        }));
+    }
+
+    fn close_current_part(&mut self, emit: &dyn Fn(&str, Value)) {
+        let text = std::mem::take(&mut self.rs_part_text);
         emit("response.reasoning_summary_text.done", json!({
             "type": "response.reasoning_summary_text.done",
             "item_id": self.rs_id,
             "output_index": self.rs_index,
-            "summary_index": 0,
+            "summary_index": self.rs_summary_index,
             "text": text
         }));
         emit("response.reasoning_summary_part.done", json!({
             "type": "response.reasoning_summary_part.done",
             "item_id": self.rs_id,
             "output_index": self.rs_index,
-            "summary_index": 0,
+            "summary_index": self.rs_summary_index,
             "part": { "type": "summary_text", "text": text }
         }));
+        self.rs_parts.push(text);
+    }
+
+    fn close_reasoning(&mut self, emit: &dyn Fn(&str, Value)) {
+        if !self.rs_open {
+            return;
+        }
+        self.rs_open = false;
+        self.close_current_part(emit);
+        let summary: Vec<Value> = self
+            .rs_parts
+            .iter()
+            .map(|text| json!({ "type": "summary_text", "text": text }))
+            .collect();
         let item = json!({
             "id": self.rs_id,
             "type": "reasoning",
-            "summary": [{ "type": "summary_text", "text": text }]
+            "summary": summary
         });
         emit("response.output_item.done", json!({
             "type": "response.output_item.done",
@@ -1431,13 +1466,65 @@ impl ResponsesStreamAssembler {
         if !self.rs_open {
             self.open_reasoning(emit);
         }
-        self.rs_text.push_str(chunk);
+        self.push_reasoning_text(chunk, emit);
+    }
+
+    /// Кладёт текст в открытый reasoning item, деля его на summary-part'ы
+    /// по абзацным границам (\n\n): производители мышления (комментарии
+    /// codex, статусные мысли Devin, строки инструментов) выставляют пустую
+    /// строку ровно на семантических seam'ах, поэтому каждая секция едет
+    /// отдельной part — как у настоящих OpenAI reasoning summary.
+    fn push_reasoning_text(&mut self, text: &str, emit: &dyn Fn(&str, Value)) {
+        let mut rest = text;
+        loop {
+            match rest.find("\n\n") {
+                Some(pos) => {
+                    let (segment, tail) = rest.split_at(pos);
+                    self.emit_reasoning_segment(segment, emit);
+                    // схлопываем серию пустых строк в одну границу part'а
+                    let mut t = &tail[2..];
+                    while let Some(stripped) = t.strip_prefix('\n') {
+                        t = stripped;
+                    }
+                    if t.is_empty() {
+                        // Граница в самом конце чанка: применить её сейчас
+                        // нек к чему, но терять нельзя — следующий текст
+                        // обязан начать новую part, иначе секции склеятся.
+                        if !self.rs_part_text.trim().is_empty() {
+                            self.rs_pending_break = true;
+                        }
+                        return;
+                    }
+                    if !self.rs_part_text.trim().is_empty() {
+                        self.advance_reasoning_part(emit);
+                    }
+                    rest = t;
+                }
+                None => {
+                    self.emit_reasoning_segment(rest, emit);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn emit_reasoning_segment(&mut self, segment: &str, emit: &dyn Fn(&str, Value)) {
+        if segment.is_empty() {
+            return;
+        }
+        if self.rs_pending_break {
+            self.rs_pending_break = false;
+            if !segment.trim().is_empty() && !self.rs_part_text.trim().is_empty() {
+                self.advance_reasoning_part(emit);
+            }
+        }
+        self.rs_part_text.push_str(segment);
         emit("response.reasoning_summary_text.delta", json!({
             "type": "response.reasoning_summary_text.delta",
             "item_id": self.rs_id,
             "output_index": self.rs_index,
-            "summary_index": 0,
-            "delta": chunk
+            "summary_index": self.rs_summary_index,
+            "delta": segment
         }));
     }
 
@@ -1483,14 +1570,7 @@ impl ResponsesStreamAssembler {
         }
         let text = std::mem::take(&mut self.late_rs_text);
         self.open_reasoning(emit);
-        self.rs_text = text.clone();
-        emit("response.reasoning_summary_text.delta", json!({
-            "type": "response.reasoning_summary_text.delta",
-            "item_id": self.rs_id,
-            "output_index": self.rs_index,
-            "summary_index": 0,
-            "delta": text
-        }));
+        self.push_reasoning_text(&text, emit);
         self.close_reasoning(emit);
     }
 
@@ -1574,6 +1654,18 @@ async fn openai_responses_handler(
             .and_then(|r| r.get("effort"))
             .and_then(|v| v.as_str()),
     );
+    // Скоростной тир приходит top-level полем service_tier — так codex-core
+    // сериализует выбор скорости в Responses API. Облачные тиры OpenAI
+    // (auto/default/flex/priority) скоростью не являются и игнорируются.
+    let requested_speed = parsed
+        .get("service_tier")
+        .or_else(|| parsed.get("serviceTier"))
+        .and_then(|v| v.as_str())
+        .and_then(|tier| match tier.to_ascii_lowercase().as_str() {
+            "fast" => Some(SpeedMode::Fast),
+            "ultrafast" => Some(SpeedMode::Ultrafast),
+            _ => None,
+        });
     let unified = UnifiedTurnRequest {
         model: requested_model.clone(),
         system: instructions,
@@ -1581,7 +1673,7 @@ async fn openai_responses_handler(
         requested_effort,
         thinking_disabled: false,
         thinking_budget: None,
-        requested_speed: None,
+        requested_speed,
         cwd: None,
     };
     let est_in_chars = estimate_request_chars(&unified);
@@ -1983,6 +2075,53 @@ mod tests {
         let (_events, items) = collect_stream(|_asm, _emit| {});
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["type"], "message");
+    }
+
+    #[test]
+    fn assembler_paragraph_boundaries_split_summary_parts() {
+        let (events, items) = collect_stream(|asm, emit| {
+            asm.on_thinking("первый шаг", emit);
+            asm.on_thinking("\n\nвторой шаг", emit);
+            asm.on_text("ответ", emit);
+        });
+        // каждая секция мышления — отдельная summary-part с растущим индексом,
+        // как у настоящих OpenAI reasoning summary: клиент рендерит их раздельно
+        let indices: Vec<u64> = events.iter()
+            .filter(|(n, _)| n == "response.reasoning_summary_text.delta")
+            .map(|(_, v)| v["summary_index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(indices, vec![0, 1], "дельты секций должны идти в разные part'ы: {indices:?}");
+        assert_eq!(items[0]["type"], "reasoning");
+        let parts: Vec<&str> = items[0]["summary"].as_array().unwrap()
+            .iter().map(|p| p["text"].as_str().unwrap()).collect();
+        assert_eq!(parts, vec!["первый шаг", "второй шаг"]);
+    }
+
+    #[test]
+    fn assembler_trailing_boundary_applies_to_next_chunk() {
+        let (_events, items) = collect_stream(|asm, emit| {
+            // строка инструмента заканчивается пустой строкой — граница в конце
+            // чанка не должна теряться, следующий статус идёт в новую part
+            asm.on_thinking("\n\n[Codex tool] Run ls...\n\n", emit);
+            asm.on_thinking("Смотрю на экран", emit);
+            asm.on_text("ответ", emit);
+        });
+        let parts: Vec<&str> = items[0]["summary"].as_array().unwrap()
+            .iter().map(|p| p["text"].as_str().unwrap()).collect();
+        assert_eq!(parts, vec!["[Codex tool] Run ls...", "Смотрю на экран"], "parts: {parts:?}");
+        // ведущая граница в начале потока не порождает пустую первую секцию
+        assert!(!parts[0].is_empty());
+    }
+
+    #[test]
+    fn assembler_collapsed_blank_runs_make_one_boundary() {
+        let (_events, items) = collect_stream(|asm, emit| {
+            asm.on_thinking("один\n\n\n\n\nдва", emit);
+            asm.on_text("ответ", emit);
+        });
+        let parts: Vec<&str> = items[0]["summary"].as_array().unwrap()
+            .iter().map(|p| p["text"].as_str().unwrap()).collect();
+        assert_eq!(parts, vec!["один", "два"]);
     }
 
     fn make_test_state(api_key: Option<String>) -> HttpSharedState {

@@ -40,6 +40,11 @@ struct TurnState {
     assistant_text: String,
     thinking_text: String,
     commentary_items: HashSet<String>,
+    /// Источник последней мысли (reasoning/commentary item). Каждый такой
+    /// item — законченный статус или секция: когда начинается следующий,
+    /// без разделителя его текст склеивается с предыдущим в одно предложение
+    /// («туда.Есть папка»), а markdown-рендерер клиента это уже не разорвёт.
+    last_thinking_source: Option<String>,
     tool_activity: ToolActivityTracker,
     input_tokens: u64,
     output_tokens: u64,
@@ -47,6 +52,42 @@ struct TurnState {
     measured: bool,
     sink: Option<StreamSink>,
     done_tx: Option<oneshot::Sender<Result<(), String>>>,
+}
+
+/// Разделитель перед новой секцией мышления. Одиночный \n markdown
+/// схлопывает в пробел или вовсе выбрасывает, поэтому граница абзаца —
+/// пустая строка; недостающие переводы строк достраиваем до \n\n.
+fn thinking_break(existing: &str) -> &'static str {
+    if existing.is_empty() || existing.ends_with("\n\n") {
+        ""
+    } else if existing.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    }
+}
+
+fn push_thinking(active: &mut TurnState, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    active.thinking_text.push_str(text);
+    if let Some(s) = &active.sink {
+        let _ = s.send(StreamEvent::Thinking(text.to_string()));
+    }
+}
+
+/// Переключает активный источник мышления: при смене item'а вставляет
+/// абзацную границу, чтобы статусы разных шагов не склеивались.
+fn switch_thinking_source(active: &mut TurnState, key: &str) {
+    if key.is_empty() || active.last_thinking_source.as_deref() == Some(key) {
+        return;
+    }
+    let br = thinking_break(&active.thinking_text);
+    if !br.is_empty() {
+        push_thinking(active, br);
+    }
+    active.last_thinking_source = Some(key.to_string());
 }
 
 pub struct CodexBackend {
@@ -507,27 +548,28 @@ impl CodexBackend {
                 }
             }
             "item/reasoning/summaryPartAdded" => {
-                active.thinking_text.push_str("\n\n");
-                if let Some(s) = &active.sink {
-                    let _ = s.send(StreamEvent::Thinking("\n\n".to_string()));
+                // Граница summary-part: абзацный разделитель, но не в начале
+                // потока — иначе первая секция открывается пустой строкой.
+                let br = thinking_break(&active.thinking_text);
+                if !br.is_empty() {
+                    push_thinking(active, br);
                 }
+                let key = format!("rs:{}", params.get("itemId").and_then(|v| v.as_str()).unwrap_or(""));
+                active.last_thinking_source = Some(key);
             }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 if let Some(delta) = params.get("delta").and_then(|v| v.as_str()) {
-                    active.thinking_text.push_str(delta);
-                    if let Some(s) = &active.sink {
-                        let _ = s.send(StreamEvent::Thinking(delta.to_string()));
-                    }
+                    let key = format!("rs:{}", params.get("itemId").and_then(|v| v.as_str()).unwrap_or(""));
+                    switch_thinking_source(active, &key);
+                    push_thinking(active, delta);
                 }
             }
             "item/agentMessage/delta" => {
                 if let Some(delta) = params.get("delta").and_then(|v| v.as_str()) {
                     let item_id = params.get("itemId").and_then(|v| v.as_str()).unwrap_or("");
                     if !item_id.is_empty() && active.commentary_items.contains(item_id) {
-                        active.thinking_text.push_str(delta);
-                        if let Some(s) = &active.sink {
-                            let _ = s.send(StreamEvent::Thinking(delta.to_string()));
-                        }
+                        switch_thinking_source(active, item_id);
+                        push_thinking(active, delta);
                     } else {
                         active.assistant_text.push_str(delta);
                         if let Some(s) = &active.sink {
@@ -555,10 +597,7 @@ impl CodexBackend {
                                     let _ = s.send(StreamEvent::Text(line));
                                 }
                             } else {
-                                active.thinking_text.push_str(&line);
-                                if let Some(s) = &active.sink {
-                                    let _ = s.send(StreamEvent::Thinking(line));
-                                }
+                                push_thinking(active, &line);
                             }
                         }
                     }
@@ -592,10 +631,7 @@ impl CodexBackend {
                                     let _ = s.send(StreamEvent::Text(line));
                                 }
                             } else {
-                                active.thinking_text.push_str(&line);
-                                if let Some(s) = &active.sink {
-                                    let _ = s.send(StreamEvent::Thinking(line));
-                                }
+                                push_thinking(active, &line);
                             }
                         }
                     }
@@ -1018,6 +1054,7 @@ impl CodexBackend {
                 assistant_text: String::new(),
                 thinking_text: String::new(),
                 commentary_items: HashSet::new(),
+                last_thinking_source: None,
                 tool_activity: ToolActivityTracker::new(),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -1247,6 +1284,66 @@ base_url = "https://api.example.com/v1"
         let (provider, url) = parse_codex_provider_base_url(config).expect("parsed");
         assert_eq!(provider, "real");
         assert_eq!(url, "http://localhost:8788/v1");
+    }
+
+    #[tokio::test]
+    async fn commentary_items_are_separated_by_paragraph_breaks() {
+        let backend = test_backend();
+        let (tx, _rx) = oneshot::channel();
+        backend.active_turns.lock().await.insert(
+            "thread-1".to_string(),
+            TurnState {
+                turn_id: None,
+                assistant_text: String::new(),
+                thinking_text: String::new(),
+                commentary_items: HashSet::new(),
+                last_thinking_source: None,
+                tool_activity: ToolActivityTracker::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                measured: false,
+                sink: None,
+                done_tx: Some(tx),
+            },
+        );
+        // Два commentary item'а — это два разных статуса агента. Раньше их
+        // дельты склеивались без единого разделителя («туда.Есть папка»),
+        // и markdown в клиенте уже не мог их разорвать.
+        backend
+            .handle_incoming(json!({
+                "method": "item/started",
+                "params": { "threadId": "thread-1", "item": { "id": "c1", "type": "agentMessage", "phase": "commentary" } }
+            }))
+            .await;
+        backend
+            .handle_incoming(json!({
+                "method": "item/agentMessage/delta",
+                "params": { "threadId": "thread-1", "itemId": "c1", "delta": "Первый статус." }
+            }))
+            .await;
+        backend
+            .handle_incoming(json!({
+                "method": "item/started",
+                "params": { "threadId": "thread-1", "item": { "id": "c2", "type": "agentMessage", "phase": "commentary" } }
+            }))
+            .await;
+        backend
+            .handle_incoming(json!({
+                "method": "item/agentMessage/delta",
+                "params": { "threadId": "thread-1", "itemId": "c2", "delta": "Второй статус." }
+            }))
+            .await;
+        // продолжение того же item'а разделителя не добавляет
+        backend
+            .handle_incoming(json!({
+                "method": "item/agentMessage/delta",
+                "params": { "threadId": "thread-1", "itemId": "c2", "delta": " продолжается." }
+            }))
+            .await;
+        let turns = backend.active_turns.lock().await;
+        let st = turns.get("thread-1").unwrap();
+        assert_eq!(st.thinking_text, "Первый статус.\n\nВторой статус. продолжается.");
     }
 
     #[test]

@@ -930,6 +930,15 @@ pub fn format_codex_catalog(
             .collect();
         let default_level = "medium";
         let tokens = if m.max_input_tokens > 0 { m.max_input_tokens } else { 272_000 };
+        // Скоростные тиры в форме родного каталога OpenAI: app-server
+        // транслирует additional_speed_tiers в model/list, и клиент показывает
+        // переключатель скорости. Без поля выбрать fast/ultrafast в UI нечем.
+        let speed_tiers: Vec<&str> = m
+            .supported_speeds
+            .iter()
+            .filter(|s| **s != SpeedMode::Standard)
+            .map(|s| s.as_str())
+            .collect();
         let mut entry = json!({
             "slug": slug,
             "display_name": if m.display_name.is_empty() { slug } else { &m.display_name },
@@ -945,6 +954,7 @@ pub fn format_codex_catalog(
             "experimental_supported_tools": [],
             "context_window": tokens,
             "max_context_window": tokens,
+            "additional_speed_tiers": speed_tiers,
             "input_modalities": if m.supports_images { json!(["text", "image"]) } else { json!(["text"]) },
         });
         if let Some(tpl) = instructions_template {
@@ -1143,6 +1153,16 @@ mod tests {
         let zero_ctx = vec![entry("x", vec![], false, 0)];
         let zero_cat = format_codex_catalog(&zero_ctx, None, false);
         assert_eq!(zero_cat["models"][0]["context_window"], 272_000);
+
+        // скоростные тиры рекламируются в форме родного каталога OpenAI —
+        // иначе клиенту нечем показать переключатель скорости
+        let mut speedy = entry("speedy", vec![], false, 128_000);
+        speedy.supported_speeds = vec![SpeedMode::Standard, SpeedMode::Fast, SpeedMode::Ultrafast];
+        let mut plain_entry = entry("plain", vec![], false, 128_000);
+        plain_entry.supported_speeds = vec![SpeedMode::Standard];
+        let cat = format_codex_catalog(&[speedy, plain_entry], None, false);
+        assert_eq!(cat["models"][0]["additional_speed_tiers"], json!(["fast", "ultrafast"]));
+        assert_eq!(cat["models"][1]["additional_speed_tiers"], json!([]));
     }
 
     #[test]

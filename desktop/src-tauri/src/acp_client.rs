@@ -30,6 +30,37 @@ pub enum StreamEvent {
 pub type StreamSink = mpsc::UnboundedSender<StreamEvent>;
 pub type LogFn = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
+fn devin_thought_chunk(kind: BackendKind, existing: &str, chunk: &str) -> String {
+    if kind != BackendKind::Devin || existing.is_empty() || chunk.is_empty() {
+        return chunk.to_string();
+    }
+    if existing.chars().last().map_or(false, |c| c.is_whitespace())
+        || chunk.chars().next().map_or(false, |c| c.is_whitespace())
+    {
+        return chunk.to_string();
+    }
+    if !ends_status_sentence(existing) || !starts_status_sentence(chunk) {
+        return chunk.to_string();
+    }
+    format!("\n\n{chunk}")
+}
+
+fn ends_status_sentence(text: &str) -> bool {
+    for c in text.chars().rev() {
+        if matches!(c, '"' | '\'' | ')' | ']' | '}' | '»' | '”') {
+            continue;
+        }
+        return matches!(c, '.' | '!' | '?' | '…' | ':' | ';');
+    }
+    false
+}
+
+fn starts_status_sentence(text: &str) -> bool {
+    text.chars()
+        .next()
+        .map_or(false, |c| c.is_uppercase() || c.is_ascii_digit() || matches!(c, '«' | '[' | '(' | '`'))
+}
+
 #[derive(Clone)]
 pub struct AcpEndpointConfig {
     pub key: String,
@@ -1054,6 +1085,7 @@ impl AcpBackend {
         let sink_clone = sink.clone();
         let show_tools = settings.show_tools;
         let backend_label = self.cfg.label.clone();
+        let backend_kind = self.cfg.kind;
 
         let collector = tokio::spawn(async move {
             let mut assistant_text = String::new();
@@ -1125,9 +1157,10 @@ impl AcpBackend {
                     }
                 } else if kind == "agent_thought_chunk" {
                     if let Some(txt) = upd.get("content").and_then(|c| c.get("text")).and_then(|t| t.as_str()) {
-                        thinking_text.push_str(txt);
+                        let chunk = devin_thought_chunk(backend_kind, &thinking_text, txt);
+                        thinking_text.push_str(&chunk);
                         if let Some(s) = &sink_clone {
-                            let _ = s.send(StreamEvent::Thinking(txt.to_string()));
+                            let _ = s.send(StreamEvent::Thinking(chunk));
                         }
                     }
                 } else if kind == "agent_message_chunk" {
@@ -1367,6 +1400,51 @@ mod tests {
             settings,
             log,
         )
+    }
+
+    #[test]
+    fn devin_thought_chunks_get_markdown_paragraph_boundaries() {
+        assert_eq!(devin_thought_chunk(BackendKind::Devin, "", "Первый шаг."), "Первый шаг.");
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Devin, "Первый шаг.", "Второй шаг."),
+            "\n\nВторой шаг."
+        );
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Devin, "Замерю отказ.", "93 миллисекунды."),
+            "\n\n93 миллисекунды."
+        );
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Devin, "Гляну в файл.", "`config.toml` важен."),
+            "\n\n`config.toml` важен."
+        );
+    }
+
+    #[test]
+    fn devin_thought_chunk_boundaries_do_not_break_token_streams() {
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Devin, "split", "token"),
+            "token"
+        );
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Devin, "Первый шаг. ", "Второй шаг."),
+            "Второй шаг."
+        );
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Devin, "Первый шаг.\n", "Второй шаг."),
+            "Второй шаг."
+        );
+    }
+
+    #[test]
+    fn non_devin_thought_chunks_stay_byte_exact() {
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Custom, "Первый шаг.", "Второй шаг."),
+            "Второй шаг."
+        );
+        assert_eq!(
+            devin_thought_chunk(BackendKind::Antigravity, "Первый шаг.", "Второй шаг."),
+            "Второй шаг."
+        );
     }
 
     #[tokio::test]

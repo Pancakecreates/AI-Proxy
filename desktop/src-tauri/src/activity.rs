@@ -210,7 +210,7 @@ impl ToolActivityTracker {
             return None;
         }
         state.last_progress = Some(message.clone());
-        Some(format!("\n[{backend_label} tool progress] {message}\n"))
+        Some(format!("\n\n[{backend_label} tool progress] {message}\n\n"))
     }
 
     pub fn codex_tool_line(&mut self, backend_label: &str, item: &Value, started: bool) -> Option<String> {
@@ -406,9 +406,9 @@ fn format_activity_line(backend_label: &str, state: &ToolActivityState, terminal
         let output = output_preview(&state.output)
             .map(|preview| format!("\n  output: {preview}"))
             .unwrap_or_default();
-        format!("\n[{backend_label} tool {status}] {title}{detail}{output}\n")
+        format!("\n\n[{backend_label} tool {status}] {title}{detail}{output}\n\n")
     } else {
-        format!("\n[{backend_label} tool] {title}{detail}...\n")
+        format!("\n\n[{backend_label} tool] {title}{detail}...\n\n")
     }
 }
 
@@ -515,7 +515,7 @@ impl PlanActivityTracker {
                 return None;
             }
             self.fingerprints.insert(plan_id, fingerprint);
-            return Some(format!("\n[{backend_label} plan] plan removed\n"));
+            return Some(format!("\n\n[{backend_label} plan] plan removed\n\n"));
         }
 
         let legacy_plan = if kind == "plan" {
@@ -577,7 +577,7 @@ impl PlanActivityTracker {
                 .unwrap_or_else(|| "plan updated".to_string()),
             _ => "plan updated".to_string(),
         };
-        Some(format!("\n[{backend_label} plan] {summary}\n"))
+        Some(format!("\n\n[{backend_label} plan] {summary}\n\n"))
     }
 }
 
