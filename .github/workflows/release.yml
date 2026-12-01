@@ -23,9 +23,19 @@ on:
         required: false
         default: "all"
         type: string
+      attempt:
+        description: "Internal auto-retry counter (leave at 0 for manual runs)"
+        required: false
+        default: "0"
+        type: string
 
 permissions:
   contents: write
+  actions: write
+
+concurrency:
+  group: release-desktop
+  cancel-in-progress: false
 
 jobs:
   create-release:
@@ -71,7 +81,7 @@ jobs:
 
   build-windows:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || inputs.platforms == 'windows' }}
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'windows') }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -151,7 +161,7 @@ jobs:
 
   build-macos:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || inputs.platforms == 'macos' }}
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -209,7 +219,7 @@ jobs:
 
   build-linux:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || inputs.platforms == 'linux' }}
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -273,3 +283,94 @@ jobs:
           releaseName: ${{ inputs.version }}
           releaseDraft: false
           prerelease: ${{ inputs.prerelease }}
+
+  # GitHub-hosted macOS runners are capacity-constrained: jobs often sit in the
+  # queue ~15 minutes and get cancelled by GitHub ("not acquired by Runner")
+  # without executing a single step. Re-running is the only fix, so this job
+  # verifies the release artifacts and re-dispatches the missing platforms
+  # automatically, bounded by the attempt input.
+  verify-release:
+    needs: [create-release, build-windows, build-macos, build-linux]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify artifacts and re-dispatch cancelled platforms
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_NOTES: ${{ inputs.notes }}
+          INPUT_ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          set -u
+          VER="$INPUT_VERSION"
+          TAG="v$VER"
+          ATTEMPT="${INPUT_ATTEMPT:-0}"
+          MAX_ATTEMPTS=3
+
+          if [ "$INPUT_PLATFORMS" = "all" ]; then
+            REQ="windows macos linux"
+          else
+            REQ="$(printf '%s' "$INPUT_PLATFORMS" | tr ',' ' ')"
+          fi
+
+          JOBS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100")"
+          ASSETS="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name' 2>/dev/null || true)"
+
+          retriable=""
+          problems=""
+          for p in $REQ; do
+            case "$p" in
+              windows) JOB="build-windows"; MATCH="AI-Proxy-Setup-$VER-x64.exe";;
+              macos)   JOB="build-macos";   MATCH="AI.Proxy_${VER}_universal.dmg";;
+              linux)   JOB="build-linux";   MATCH="AI.Proxy_${VER}_amd64.AppImage";;
+              *) echo "::warning::Unknown platform '$p'"; continue;;
+            esac
+            if printf '%s\n' "$ASSETS" | grep -qxF "$MATCH"; then
+              echo "$p: artifact present ($MATCH)"
+              continue
+            fi
+            INFO="$(printf '%s' "$JOBS_JSON" | jq -r --arg n "$JOB" '[.jobs[] | select(.name==$n)] as $m | if ($m | length) > 0 then "\($m[0].conclusion // "none") \(($m[0].steps // []) | length)" else "absent 0" end')"
+            CONCL="${INFO%% *}"
+            STEPS="${INFO##* }"
+            echo "$p: artifact MISSING ($MATCH), job conclusion=$CONCL steps=$STEPS"
+            # Only capacity-cancelled jobs (cancelled before the first step) are
+            # retried: a cancelled-never-started job proves nothing about the
+            # code, while failures and mid-flight manual cancels must not loop.
+            if [ "$CONCL" = "cancelled" ] && [ "$STEPS" = "0" ]; then
+              retriable="$retriable $p"
+            else
+              problems="$problems $p($CONCL)"
+            fi
+          done
+
+          retriable="$(printf '%s' "$retriable" | xargs || true)"
+          problems="$(printf '%s' "$problems" | xargs || true)"
+
+          if [ -n "$problems" ]; then
+            echo "::error::Platforms missing artifacts without auto-retry:$problems"
+          fi
+
+          if [ -z "$retriable" ] && [ -z "$problems" ]; then
+            echo "All requested platform artifacts are present on $TAG."
+            exit 0
+          fi
+
+          if [ -n "$retriable" ]; then
+            if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+              PLAT_CSV="$(printf '%s' "$retriable" | tr ' ' ',')"
+              NEXT=$((ATTEMPT + 1))
+              echo "Re-dispatching cancelled platforms '$PLAT_CSV' (attempt $NEXT of $MAX_ATTEMPTS)"
+              gh workflow run release.yml --repo "$GITHUB_REPOSITORY" \
+                -f version="$VER" \
+                -f platforms="$PLAT_CSV" \
+                -f attempt="$NEXT" \
+                -f prerelease="$INPUT_PRERELEASE" \
+                -f notes="$INPUT_NOTES"
+              echo "::warning::Re-dispatched a follow-up run for:$retriable — this run stays incomplete by design."
+            else
+              echo "::error::Retry budget exhausted (attempt $ATTEMPT of $MAX_ATTEMPTS); still missing:$retriable"
+            fi
+          fi
+          exit 1
