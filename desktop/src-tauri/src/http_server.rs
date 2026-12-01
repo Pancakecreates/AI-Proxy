@@ -1266,6 +1266,240 @@ async fn openai_chat_handler(
     }
 }
 
+/// Машина состояния сборки Responses SSE-стрима.
+///
+/// codex-core роутит reasoning-дельты позиционно: они попадают в UI только
+/// когда открыт reasoning output item (response.output_item.added с
+/// type=reasoning), а сами дельты без summary_index парсер молча дропает.
+/// Мышление поэтому нельзя просто кидать в стрим — его надо оборачивать в
+/// отдельный reasoning item по спеке. Мышление, пришедшее после начала текста
+/// (interleaving в агентских бэкендах), буферизуем: два item'а одновременно
+/// открытыми держать нельзя, поэтому позднее мышление уходит отдельным
+/// reasoning item'ом после закрытия message.
+struct ResponsesStreamAssembler {
+    next_index: u32,
+    rs_base: String,
+    rs_seq: u32,
+    rs_id: String,
+    rs_index: u32,
+    rs_open: bool,
+    rs_text: String,
+    msg_id: String,
+    msg_index: u32,
+    msg_open: bool,
+    msg_closed: bool,
+    late_rs_text: String,
+    done_items: Vec<(u32, Value)>,
+}
+
+impl ResponsesStreamAssembler {
+    fn new(msg_id: String, resp_id: &str) -> Self {
+        Self {
+            next_index: 0,
+            rs_base: resp_id.replacen("resp_", "rs_", 1),
+            rs_seq: 0,
+            rs_id: String::new(),
+            rs_index: 0,
+            rs_open: false,
+            rs_text: String::new(),
+            msg_id,
+            msg_index: 0,
+            msg_open: false,
+            msg_closed: false,
+            late_rs_text: String::new(),
+            done_items: Vec::new(),
+        }
+    }
+
+    fn open_reasoning(&mut self, emit: &dyn Fn(&str, Value)) {
+        self.rs_seq += 1;
+        self.rs_id = format!("{}_{}", self.rs_base, self.rs_seq);
+        self.rs_index = self.next_index;
+        self.next_index += 1;
+        self.rs_open = true;
+        emit("response.output_item.added", json!({
+            "type": "response.output_item.added",
+            "output_index": self.rs_index,
+            "item": { "id": self.rs_id, "type": "reasoning", "summary": [] }
+        }));
+        emit("response.reasoning_summary_part.added", json!({
+            "type": "response.reasoning_summary_part.added",
+            "item_id": self.rs_id,
+            "output_index": self.rs_index,
+            "summary_index": 0,
+            "part": { "type": "summary_text", "text": "" }
+        }));
+    }
+
+    fn close_reasoning(&mut self, emit: &dyn Fn(&str, Value)) {
+        if !self.rs_open {
+            return;
+        }
+        self.rs_open = false;
+        let text = std::mem::take(&mut self.rs_text);
+        emit("response.reasoning_summary_text.done", json!({
+            "type": "response.reasoning_summary_text.done",
+            "item_id": self.rs_id,
+            "output_index": self.rs_index,
+            "summary_index": 0,
+            "text": text
+        }));
+        emit("response.reasoning_summary_part.done", json!({
+            "type": "response.reasoning_summary_part.done",
+            "item_id": self.rs_id,
+            "output_index": self.rs_index,
+            "summary_index": 0,
+            "part": { "type": "summary_text", "text": text }
+        }));
+        let item = json!({
+            "id": self.rs_id,
+            "type": "reasoning",
+            "summary": [{ "type": "summary_text", "text": text }]
+        });
+        emit("response.output_item.done", json!({
+            "type": "response.output_item.done",
+            "output_index": self.rs_index,
+            "item": item
+        }));
+        self.done_items.push((self.rs_index, item));
+    }
+
+    fn open_message(&mut self, emit: &dyn Fn(&str, Value)) {
+        if self.msg_open || self.msg_closed {
+            return;
+        }
+        self.msg_index = self.next_index;
+        self.next_index += 1;
+        self.msg_open = true;
+        emit("response.output_item.added", json!({
+            "type": "response.output_item.added",
+            "output_index": self.msg_index,
+            "item": { "id": self.msg_id, "type": "message", "status": "in_progress", "role": "assistant", "content": [] }
+        }));
+        emit("response.content_part.added", json!({
+            "type": "response.content_part.added",
+            "item_id": self.msg_id,
+            "output_index": self.msg_index,
+            "content_index": 0,
+            "part": { "type": "output_text", "text": "", "annotations": [] }
+        }));
+    }
+
+    fn close_message(&mut self, full_text: &str, emit: &dyn Fn(&str, Value)) {
+        if !self.msg_open {
+            return;
+        }
+        self.msg_open = false;
+        self.msg_closed = true;
+        emit("response.output_text.done", json!({
+            "type": "response.output_text.done",
+            "item_id": self.msg_id,
+            "output_index": self.msg_index,
+            "content_index": 0,
+            "text": full_text
+        }));
+        emit("response.content_part.done", json!({
+            "type": "response.content_part.done",
+            "item_id": self.msg_id,
+            "output_index": self.msg_index,
+            "content_index": 0,
+            "part": { "type": "output_text", "text": full_text, "annotations": [] }
+        }));
+        let item = json!({
+            "id": self.msg_id,
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": full_text, "annotations": [] }]
+        });
+        emit("response.output_item.done", json!({
+            "type": "response.output_item.done",
+            "output_index": self.msg_index,
+            "item": item
+        }));
+        self.done_items.push((self.msg_index, item));
+    }
+
+    fn on_thinking(&mut self, chunk: &str, emit: &dyn Fn(&str, Value)) {
+        if chunk.is_empty() {
+            return;
+        }
+        if self.msg_open || self.msg_closed {
+            self.late_rs_text.push_str(chunk);
+            return;
+        }
+        if !self.rs_open {
+            self.open_reasoning(emit);
+        }
+        self.rs_text.push_str(chunk);
+        emit("response.reasoning_summary_text.delta", json!({
+            "type": "response.reasoning_summary_text.delta",
+            "item_id": self.rs_id,
+            "output_index": self.rs_index,
+            "summary_index": 0,
+            "delta": chunk
+        }));
+    }
+
+    fn on_text(&mut self, chunk: &str, emit: &dyn Fn(&str, Value)) {
+        if chunk.is_empty() {
+            return;
+        }
+        if self.rs_open {
+            self.close_reasoning(emit);
+        }
+        if !self.msg_open && !self.msg_closed {
+            self.open_message(emit);
+        }
+        emit("response.output_text.delta", json!({
+            "type": "response.output_text.delta",
+            "item_id": self.msg_id,
+            "output_index": self.msg_index,
+            "content_index": 0,
+            "delta": chunk
+        }));
+    }
+
+    /// Закрывает всё открытое в конце хода. Message item гарантированно
+    /// существует — иначе клиенту не из чего собирать ответ.
+    fn finish(&mut self, assistant_text: &str, emit: &dyn Fn(&str, Value)) {
+        if self.rs_open {
+            self.close_reasoning(emit);
+        }
+        if !self.msg_open && !self.msg_closed {
+            self.open_message(emit);
+        }
+        if self.msg_open {
+            self.close_message(assistant_text, emit);
+        }
+    }
+
+    /// Позднее мышление уходит отдельным reasoning item'ом после message:
+    /// события идут подряд, но это валидный по спеке поток — клиент покажет
+    /// trailing-секцию reasoning, а контент не теряется.
+    fn flush_late_reasoning(&mut self, emit: &dyn Fn(&str, Value)) {
+        if self.late_rs_text.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.late_rs_text);
+        self.open_reasoning(emit);
+        self.rs_text = text.clone();
+        emit("response.reasoning_summary_text.delta", json!({
+            "type": "response.reasoning_summary_text.delta",
+            "item_id": self.rs_id,
+            "output_index": self.rs_index,
+            "summary_index": 0,
+            "delta": text
+        }));
+        self.close_reasoning(emit);
+    }
+
+    fn into_output_items(mut self) -> Vec<Value> {
+        self.done_items.sort_by_key(|(idx, _)| *idx);
+        self.done_items.into_iter().map(|(_, item)| item).collect()
+    }
+}
+
 async fn openai_responses_handler(
     State(state): State<HttpSharedState>,
     headers: HeaderMap,
@@ -1473,19 +1707,10 @@ async fn openai_responses_handler(
                 "type": "response.created",
                 "response": { "id": resp_id_bg, "object": "response", "created_at": created_at, "status": "in_progress", "model": model_label_bg, "output": [] }
             }));
-            emit("response.output_item.added", json!({
-                "type": "response.output_item.added",
-                "output_index": 0,
-                "item": { "id": msg_id_bg, "type": "message", "status": "in_progress", "role": "assistant", "content": [] }
-            }));
-            emit("response.content_part.added", json!({
-                "type": "response.content_part.added",
-                "item_id": msg_id_bg,
-                "output_index": 0,
-                "content_index": 0,
-                "part": { "type": "output_text", "text": "", "annotations": [] }
-            }));
+            // Message item не открываем заранее: если первым придёт мышление,
+            // reasoning item должен встать на output_index 0 до него.
 
+            let mut asm = ResponsesStreamAssembler::new(msg_id_bg.clone(), &resp_id_bg);
             let cancel_token = crate::cancel::CancelToken::new();
             let router_fut = state_bg.router.run_turn(unified, Some(tx), Some(cancel_token.clone()));
             tokio::pin!(router_fut);
@@ -1514,20 +1739,11 @@ async fn openai_responses_handler(
                         match ev {
                             Some(StreamEvent::Thinking(chunk)) if !chunk.is_empty() => {
                                 partial.note_streamed_text(chunk.len());
-                                emit("response.reasoning_summary_text.delta", json!({
-                                    "type": "response.reasoning_summary_text.delta",
-                                    "delta": chunk
-                                }));
+                                asm.on_thinking(&chunk, &emit);
                             }
                             Some(StreamEvent::Text(chunk)) if !chunk.is_empty() => {
                                 partial.note_streamed_text(chunk.len());
-                                emit("response.output_text.delta", json!({
-                                    "type": "response.output_text.delta",
-                                    "item_id": msg_id_bg,
-                                    "output_index": 0,
-                                    "content_index": 0,
-                                    "delta": chunk
-                                }));
+                                asm.on_text(&chunk, &emit);
                             }
                             Some(StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu }) => {
                                 latest_in = input_tokens;
@@ -1548,17 +1764,12 @@ async fn openai_responses_handler(
                 match ev {
                     StreamEvent::Text(chunk) => {
                         partial.note_streamed_text(chunk.len());
-                        if !chunk.is_empty() {
-                            emit("response.output_text.delta", json!({
-                                "type": "response.output_text.delta",
-                                "item_id": msg_id_bg,
-                                "output_index": 0,
-                                "content_index": 0,
-                                "delta": chunk
-                            }));
-                        }
+                        asm.on_text(&chunk, &emit);
                     }
-                    StreamEvent::Thinking(chunk) => partial.note_streamed_text(chunk.len()),
+                    StreamEvent::Thinking(chunk) => {
+                        partial.note_streamed_text(chunk.len());
+                        asm.on_thinking(&chunk, &emit);
+                    }
                     StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
                         latest_in = input_tokens;
                         latest_out = output_tokens;
@@ -1578,35 +1789,13 @@ async fn openai_responses_handler(
                     let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else if latest_out > 0 { latest_out } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
                     let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok);
 
-                    emit("response.output_text.done", json!({
-                        "type": "response.output_text.done",
-                        "item_id": msg_id_bg,
-                        "output_index": 0,
-                        "content_index": 0,
-                        "text": res.assistant_text
-                    }));
                     // Терминальные per-item события спеки Responses API. Без них
                     // Codex не собирает ответ из стрима: он ждёт done-событий,
                     // а не только итогового снимка в response.completed. Раньше
                     // их синтезировал внешний python-шим между Codex и нами.
-                    emit("response.content_part.done", json!({
-                        "type": "response.content_part.done",
-                        "item_id": msg_id_bg,
-                        "output_index": 0,
-                        "content_index": 0,
-                        "part": { "type": "output_text", "text": res.assistant_text, "annotations": [] }
-                    }));
-                    emit("response.output_item.done", json!({
-                        "type": "response.output_item.done",
-                        "output_index": 0,
-                        "item": {
-                            "id": msg_id_bg,
-                            "type": "message",
-                            "status": "completed",
-                            "role": "assistant",
-                            "content": [{ "type": "output_text", "text": res.assistant_text, "annotations": [] }]
-                        }
-                    }));
+                    asm.finish(&res.assistant_text, &emit);
+                    asm.flush_late_reasoning(&emit);
+                    let output_items = asm.into_output_items();
                     emit("response.completed", json!({
                         "type": "response.completed",
                         "response": {
@@ -1615,13 +1804,7 @@ async fn openai_responses_handler(
                             "created_at": created_at,
                             "status": "completed",
                             "model": model_label_bg,
-                            "output": [{
-                                "id": msg_id_bg,
-                                "type": "message",
-                                "status": "completed",
-                                "role": "assistant",
-                                "content": [{ "type": "output_text", "text": res.assistant_text, "annotations": [] }]
-                            }],
+                            "output": output_items,
                             "usage": { "input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": in_tok + out_tok }
                         }
                     }));
@@ -1718,6 +1901,89 @@ mod tests {
     use super::*;
     use crate::acp_client::LogFn;
     use crate::types::AppSettings;
+
+    fn collect_stream(f: impl FnOnce(&mut ResponsesStreamAssembler, &dyn Fn(&str, Value))) -> (Vec<(String, Value)>, Vec<Value>) {
+        use std::sync::Mutex;
+        let events: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+        let emit = |name: &str, data: Value| {
+            events.lock().unwrap().push((name.to_string(), data));
+        };
+        let mut asm = ResponsesStreamAssembler::new("msg_test".into(), "resp_test");
+        f(&mut asm, &emit);
+        asm.finish("final text", &emit);
+        asm.flush_late_reasoning(&emit);
+        let items = asm.into_output_items();
+        (events.into_inner().unwrap(), items)
+    }
+
+    #[test]
+    fn assembler_thinking_first_emits_spec_reasoning_item() {
+        let (events, items) = collect_stream(|asm, emit| {
+            asm.on_thinking("думаю ", emit);
+            asm.on_thinking("глубже", emit);
+            asm.on_text("ответ", emit);
+        });
+        let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+        let rs_added = names.iter().position(|n| *n == "response.output_item.added").unwrap();
+        assert_eq!(events[rs_added].1["item"]["type"], "reasoning");
+        assert_eq!(events[rs_added].1["output_index"], 0);
+        // у reasoning-айтема обязателен summary-массив — иначе serde в codex-core его не разберёт
+        assert!(events[rs_added].1["item"]["summary"].is_array());
+        // дельта мышления несёт summary_index/item_id/output_index — без summary_index
+        // codex-core молча дропает событие, мышление никогда не дойдёт до UI
+        let delta = events.iter().find(|(n, _)| n == "response.reasoning_summary_text.delta").unwrap();
+        assert_eq!(delta.1["summary_index"], 0);
+        assert!(delta.1["item_id"].is_string());
+        assert!(delta.1["output_index"].is_number());
+        // message идёт после reasoning и на следующем индексе
+        let msg_added = events.iter().enumerate()
+            .filter(|(_, (n, _))| *n == "response.output_item.added")
+            .nth(1).unwrap();
+        assert_eq!(msg_added.1.1["item"]["type"], "message");
+        assert_eq!(msg_added.1.1["output_index"], 1);
+        // в итоговом output reasoning предшествует message, summary не пустой
+        assert_eq!(items[0]["type"], "reasoning");
+        assert_eq!(items[0]["summary"][0]["text"], "думаю глубже");
+        assert_eq!(items[1]["type"], "message");
+    }
+
+    #[test]
+    fn assembler_text_only_keeps_message_at_zero() {
+        let (events, items) = collect_stream(|asm, emit| {
+            asm.on_text("просто ответ", emit);
+        });
+        assert!(events.iter().all(|(n, _)| !n.contains("reasoning")));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["type"], "message");
+        let added = events.iter().find(|(n, _)| *n == "response.output_item.added").unwrap();
+        assert_eq!(added.1["output_index"], 0);
+    }
+
+    #[test]
+    fn assembler_late_thinking_becomes_trailing_reasoning_item() {
+        let (events, items) = collect_stream(|asm, emit| {
+            asm.on_text("сначала текст", emit);
+            asm.on_thinking("поздняя мысль", emit);
+        });
+        // позднее мышление не лезет в открытый message, а уходит отдельным reasoning-айтемом после него
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], "message");
+        assert_eq!(items[1]["type"], "reasoning");
+        assert_eq!(items[1]["summary"][0]["text"], "поздняя мысль");
+        // оба output_item.done присутствуют, порядок индексов монотонный
+        let done_indices: Vec<u64> = events.iter()
+            .filter(|(n, _)| *n == "response.output_item.done")
+            .map(|(_, v)| v["output_index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(done_indices, vec![0, 1]);
+    }
+
+    #[test]
+    fn assembler_empty_turn_still_emits_message_item() {
+        let (_events, items) = collect_stream(|_asm, _emit| {});
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["type"], "message");
+    }
 
     fn make_test_state(api_key: Option<String>) -> HttpSharedState {
         let dir = std::env::temp_dir().join(format!("ai-proxy-http-test-{}", uuid::Uuid::new_v4()));
