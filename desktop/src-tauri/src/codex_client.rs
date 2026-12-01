@@ -91,6 +91,135 @@ fn map_codex_sandbox(mode: DevinMode) -> (&'static str, &'static str) {
     }
 }
 
+/// Куда реально смотрит домашняя директория Codex у порождаемого процесса:
+/// явный CODEX_HOME из overrides, затем унаследованный из окружения приложения,
+/// иначе `<home>/.codex` с учётом home-изоляции managed-аккаунтов.
+fn effective_codex_home(env_overrides: &HashMap<String, Option<String>>) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    match env_overrides.get("CODEX_HOME") {
+        Some(Some(v)) if !v.trim().is_empty() => return Some(PathBuf::from(v)),
+        Some(_) => {}
+        None => {
+            if let Some(v) = std::env::var_os("CODEX_HOME") {
+                if !v.is_empty() {
+                    return Some(PathBuf::from(v));
+                }
+            }
+        }
+    }
+    let pick_home = |key: &str| match env_overrides.get(key) {
+        Some(Some(v)) if !v.trim().is_empty() => Some(PathBuf::from(v)),
+        Some(_) => None,
+        None => std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from),
+    };
+    let base = pick_home("USERPROFILE")
+        .or_else(|| pick_home("HOME"))
+        .or_else(dirs::home_dir)?;
+    Some(base.join(".codex"))
+}
+
+/// Минимальный разбор config.toml Codex: верхнеуровневый `model_provider` и
+/// `base_url` его секции `[model_providers.<name>]`. Полноценный TOML-парсер
+/// не нужен — интересуют ровно два ключа; при любой неоднозначности честно
+/// отвечаем None (поведение как раньше, без переопределения).
+fn parse_codex_provider_base_url(config_text: &str) -> Option<(String, String)> {
+    fn unquote(v: &str) -> Option<String> {
+        let v = v.trim();
+        if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+            Some(v[1..v.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\"))
+        } else if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+            Some(v[1..v.len() - 1].to_string())
+        } else {
+            None
+        }
+    }
+    fn strip_comment(line: &str) -> &str {
+        let mut in_dq = false;
+        let mut in_sq = false;
+        let mut prev = '\0';
+        for (i, c) in line.char_indices() {
+            match c {
+                '"' if !in_sq && prev != '\\' => in_dq = !in_dq,
+                '\'' if !in_dq => in_sq = !in_sq,
+                '#' if !in_dq && !in_sq => return &line[..i],
+                _ => {}
+            }
+            prev = c;
+        }
+        line
+    }
+
+    let mut provider: Option<String> = None;
+    let mut section = String::new();
+    let mut base_urls: HashMap<String, String> = HashMap::new();
+    for raw in config_text.lines() {
+        let line = strip_comment(raw).trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim();
+        let value = value.trim();
+        if section.is_empty() && key == "model_provider" {
+            provider = unquote(value);
+            continue;
+        }
+        if let Some(name) = section.strip_prefix("model_providers.") {
+            if key == "base_url" {
+                if let Some(url) = unquote(value) {
+                    let name = name.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+                    base_urls.insert(name, url);
+                }
+            }
+        }
+    }
+    let provider = provider?;
+    let url = base_urls.get(&provider).cloned()?;
+    Some((provider, url))
+}
+
+/// Порт, если URL указывает на loopback (127.0.0.1 / localhost / ::1).
+fn loopback_url_port(url: &str) -> Option<u16> {
+    let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let authority = after_scheme.split('/').next()?;
+    let (host, port_s) = if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let host = &authority[..=end];
+        let port_s = authority[end + 1..].strip_prefix(':')?;
+        (host, port_s)
+    } else {
+        let (host, port_s) = authority.rsplit_once(':')?;
+        (host, port_s)
+    };
+    let host_l = host.to_lowercase();
+    let loopback = host_l == "127.0.0.1" || host_l == "localhost" || host_l == "::1" || host_l == "[::1]";
+    if !loopback {
+        return None;
+    }
+    port_s.trim().parse::<u16>().ok()
+}
+
+/// Если конфиг профиля Codex направляет провайдера обратно в сам прокси
+/// (пользователь осознанно направил интерактивный Codex через AI-Proxy),
+/// бэкенд зацикливается: model/list и все ходы возвращаются в прокси, а не в
+/// OpenAI. Возвращает имя зацикленного провайдера, чтобы процесс бэкенда
+/// хирургически переключить на прямой `openai` — интерактивный конфиг
+/// пользователя при этом не трогаем.
+fn detect_upstream_loop(codex_home: &std::path::Path, proxy_ports: &[u16]) -> Option<String> {
+    let config = std::fs::read_to_string(codex_home.join("config.toml")).ok()?;
+    let (provider, base_url) = parse_codex_provider_base_url(&config)?;
+    let port = loopback_url_port(&base_url)?;
+    if proxy_ports.contains(&port) {
+        Some(provider)
+    } else {
+        None
+    }
+}
+
 impl CodexBackend {
     #[allow(dead_code)]
     pub fn new(executable: String, settings: Arc<RwLock<AppSettings>>, log: LogFn) -> Arc<Self> {
@@ -170,6 +299,31 @@ impl CodexBackend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Разрыв петли: если конфиг этого профиля направляет Codex обратно в сам
+        // прокси, бэкенд обязан идти в OpenAI напрямую — иначе model/list и ходы
+        // реимпортируют собственный каталог прокси вместо моделей ChatGPT-плана.
+        {
+            let (proxy_ports, codex_home) = {
+                let s = self.settings.read().await;
+                (
+                    vec![s.anthropic_port, s.openai_port, s.router_proxy_port],
+                    effective_codex_home(&self.env_overrides),
+                )
+            };
+            if let Some(home) = codex_home {
+                if let Some(provider) = detect_upstream_loop(&home, &proxy_ports) {
+                    (self.log)(
+                        "info",
+                        "codex",
+                        &format!(
+                            "Профиль направляет провайдера «{provider}» обратно в прокси — \
+                             процесс бэкенда переключён на прямой openai, конфиг пользователя не изменён"
+                        ),
+                    );
+                    cmd.args(["-c", "model_provider=\"openai\""]);
+                }
+            }
+        }
         for (k, v_opt) in &self.env_overrides {
             match v_opt {
                 Some(v) => {
@@ -624,7 +778,11 @@ impl CodexBackend {
                                     if !efforts.contains(&norm) {
                                         efforts.push(norm);
                                     }
-                                    wire_map.insert(norm, wire.to_string());
+                                    // Первое wire-значение выигрывает: ultra нормализуется
+                                    // в тот же Max, что и max, иначе более поздний ultra
+                                    // затёр бы точное совпадение и клиент просил бы сильнее,
+                                    // чем выбрал.
+                                    wire_map.entry(norm).or_insert_with(|| wire.to_string());
                                 }
                             }
                         }
@@ -1057,6 +1215,83 @@ mod tests {
     use crate::types::NormalizedMessage;
     use tokio::io::DuplexStream;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn provider_base_url_parses_top_level_provider_and_section() {
+        let config = r#"
+model_provider = "aiproxy"
+model = "claude-fable-acp-flex"
+
+[model_providers.aiproxy]
+base_url = "http://127.0.0.1:8788/v1" # комментарий не мешает
+wire_api = "responses"
+
+[model_providers.other]
+base_url = "https://api.example.com/v1"
+"#;
+        let (provider, url) = parse_codex_provider_base_url(config).expect("parsed");
+        assert_eq!(provider, "aiproxy");
+        assert_eq!(url, "http://127.0.0.1:8788/v1");
+    }
+
+    #[test]
+    fn provider_base_url_none_without_section_match() {
+        let config = "model_provider = \"missing\"\n[model_providers.other]\nbase_url = \"http://127.0.0.1:8788/v1\"\n";
+        assert!(parse_codex_provider_base_url(config).is_none());
+        assert!(parse_codex_provider_base_url("").is_none());
+    }
+
+    #[test]
+    fn provider_base_url_ignores_commented_keys() {
+        let config = "# model_provider = \"decoy\"\nmodel_provider = \"real\"\n[model_providers.real]\nbase_url = \"http://localhost:8788/v1\"\n";
+        let (provider, url) = parse_codex_provider_base_url(config).expect("parsed");
+        assert_eq!(provider, "real");
+        assert_eq!(url, "http://localhost:8788/v1");
+    }
+
+    #[test]
+    fn loopback_port_detection() {
+        assert_eq!(loopback_url_port("http://127.0.0.1:8788/v1"), Some(8788));
+        assert_eq!(loopback_url_port("http://localhost:8787/v1"), Some(8787));
+        assert_eq!(loopback_url_port("http://[::1]:8788/v1"), Some(8788));
+        assert_eq!(loopback_url_port("https://api.openai.com/v1"), None);
+        assert_eq!(loopback_url_port("http://192.168.1.5:8788/v1"), None);
+        assert_eq!(loopback_url_port("http://127.0.0.1/v1"), None);
+    }
+
+    #[test]
+    fn upstream_loop_detected_only_for_proxy_ports() {
+        let dir = std::env::temp_dir().join(format!("aipx-loop-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "model_provider = \"aiproxy\"\n[model_providers.aiproxy]\nbase_url = \"http://127.0.0.1:8788/v1\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_upstream_loop(&dir, &[8787, 8788, 8789]),
+            Some("aiproxy".to_string())
+        );
+        // Другой локальный порт — не петля: может быть честный локальный сервер.
+        assert!(detect_upstream_loop(&dir, &[1234]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upstream_loop_not_detected_for_remote_provider() {
+        let dir = std::env::temp_dir().join(format!("aipx-loop-test-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "model_provider = \"relay\"\n[model_providers.relay]\nbase_url = \"https://relay.example.com/v1\"\n",
+        )
+        .unwrap();
+        assert!(detect_upstream_loop(&dir, &[8787, 8788]).is_none());
+        // Отсутствующий конфиг — тоже не петля.
+        let missing = dir.join("nope");
+        assert!(detect_upstream_loop(&missing, &[8788]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     struct FakeCodexServer {
         task: tokio::task::JoinHandle<()>,
