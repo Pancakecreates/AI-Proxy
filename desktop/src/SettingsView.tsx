@@ -274,13 +274,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <Panel className="overflow-hidden">
           <PanelHeader className="items-start">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <PanelTitle>{t("Обновления приложения")}</PanelTitle>
               <PanelDescription>
                 {t("Обновление скачивается в фоне. После перезапуска новая версия откроется автоматически. Токен, аккаунты и настройки сохраняются.")}
               </PanelDescription>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
               <Button variant="secondary" size="xs" onClick={handleCheckUpdate} disabled={checkingUpdate}>
                 {checkingUpdate ? (
                   <Loader2 className="size-3.5 animate-spin" />
@@ -352,14 +352,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
             {updateMsg && <p className="text-[12px] text-[var(--success)]">{updateMsg}</p>}
             {updateErr && <p className="text-[12px] text-[var(--danger)]">{updateErr}</p>}
-            {updateInfo?.hasUpdate && updateInfo.assetName && (
-              <div className="text-[11px] text-[var(--fg-subtle)]">
-                {updateInfo.assetName}
-                {updateInfo.assetSize
-                  ? ` · ${(updateInfo.assetSize / (1024 * 1024)).toFixed(1)} ${t("МБ")}`
-                  : ""}
-              </div>
-            )}
             {!updateMsg && !updateErr && !updateDownload?.downloading && !updateDownload?.ready && (
               <p className="text-[11px] text-[var(--fg-subtle)]">
                 {t("Проверка идёт через GitHub Releases. Перед установкой приложение закроет прокси.")}
