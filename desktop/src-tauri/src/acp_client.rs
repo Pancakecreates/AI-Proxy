@@ -177,6 +177,126 @@ fn map_mode_for_backend(kind: BackendKind, requested: DevinMode, supported: &[St
     None
 }
 
+/// Allow-правила турбо-посева Antigravity — по одному wildcard на каждое
+/// документированное действие fine-grained пермишенов CLI: команды внутри и
+/// вне песочницы, файлы, веб и MCP.
+const ANTIGRAVITY_TURBO_ALLOW_RULES: [&str; 7] = [
+    "command(*)",
+    "unsandboxed(*)",
+    "write_file(*)",
+    "read_file(*)",
+    "read_url(*)",
+    "execute_url(*)",
+    "mcp(*)",
+];
+
+/// В этих режимах прокси всё равно авто-одобряет каждую эскалацию, поэтому
+/// турбо-посев ничего не ослабляет — он лишь убирает сами эскалации (и их
+/// раундтрипы/зависания) вместе с песочницей, ломающей сетевые команды.
+/// Ask и Plan — осознанно ограничительные режимы, их посев не касается.
+fn antigravity_turbo_enabled(mode: DevinMode) -> bool {
+    matches!(mode, DevinMode::Bypass | DevinMode::AcceptEdits | DevinMode::Smart)
+}
+
+/// Фактический каталог app-data Antigravity: значение `--app-data-dir` из
+/// аргументов запуска, относительные пути резолвятся внутри gemini-dir
+/// (там же лежит и oauth-токен аккаунта). Без флага не угадываем.
+fn antigravity_app_data_dir(profile_dir: &std::path::Path, args: &[String]) -> Option<std::path::PathBuf> {
+    let mut value: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(v) = arg.strip_prefix("--app-data-dir=") {
+            value = Some(v.to_string());
+        } else if arg == "--app-data-dir" {
+            if let Some(v) = args.get(i + 1) {
+                value = Some(v.clone());
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    let value = value?;
+    let p = std::path::PathBuf::from(&value);
+    Some(if p.is_absolute() { p } else { profile_dir.join(p) })
+}
+
+/// Мерджит турбо-ключи в `<app-data>/settings.json` Antigravity, сохраняя
+/// всё, что пишет туда сам CLI (модель, gcp-проект, чужие allow/ask/deny).
+/// turbo=true — проставляет `toolPermission: always-proceed`,
+/// `allowNonWorkspaceAccess` и wildcard allow-правила; turbo=false — снимает
+/// ровно то, что проставил посев, не трогая остальное. Возвращает true,
+/// если файл реально изменился. Битый JSON не перезаписываем — ошибка.
+fn seed_antigravity_settings(settings_path: &std::path::Path, turbo: bool) -> Result<bool, String> {
+    let original_raw = std::fs::read_to_string(settings_path).ok();
+    let original: Value = match &original_raw {
+        Some(text) if !text.trim().is_empty() => match serde_json::from_str::<Value>(text) {
+            Ok(v) if v.is_object() => v,
+            Ok(_) => return Err("settings.json существует, но не является JSON-объектом".into()),
+            Err(e) => return Err(format!("settings.json не читается как JSON: {e}")),
+        },
+        _ => json!({}),
+    };
+    let mut root = original.clone();
+    let obj = root.as_object_mut().ok_or("settings.json не объект")?;
+
+    if turbo {
+        obj.insert("toolPermission".into(), json!("always-proceed"));
+        obj.insert("allowNonWorkspaceAccess".into(), json!(true));
+        let perms = obj.entry("permissions".to_string()).or_insert_with(|| json!({}));
+        if !perms.is_object() {
+            *perms = json!({});
+        }
+        let perms_obj = perms.as_object_mut().ok_or("permissions не объект")?;
+        let allow = perms_obj.entry("allow".to_string()).or_insert_with(|| json!([]));
+        if !allow.is_array() {
+            *allow = json!([]);
+        }
+        let arr = allow.as_array_mut().ok_or("allow не массив")?;
+        for rule in ANTIGRAVITY_TURBO_ALLOW_RULES {
+            if !arr.iter().any(|v| v.as_str() == Some(rule)) {
+                arr.push(json!(rule));
+            }
+        }
+    } else {
+        if obj.get("toolPermission").and_then(|v| v.as_str()) == Some("always-proceed") {
+            obj.remove("toolPermission");
+        }
+        if obj.get("allowNonWorkspaceAccess") == Some(&json!(true)) {
+            obj.remove("allowNonWorkspaceAccess");
+        }
+        let mut drop_perms = false;
+        if let Some(perms) = obj.get_mut("permissions") {
+            if let Some(perms_obj) = perms.as_object_mut() {
+                let mut drop_allow = false;
+                if let Some(allow) = perms_obj.get_mut("allow") {
+                    if let Some(arr) = allow.as_array_mut() {
+                        arr.retain(|v| v.as_str().map_or(true, |s| !ANTIGRAVITY_TURBO_ALLOW_RULES.contains(&s)));
+                    }
+                    drop_allow = allow.as_array().map_or(false, |a| a.is_empty());
+                }
+                if drop_allow {
+                    perms_obj.remove("allow");
+                }
+                drop_perms = perms_obj.is_empty();
+            }
+        }
+        if drop_perms {
+            obj.remove("permissions");
+        }
+    }
+
+    if root == original {
+        return Ok(false);
+    }
+    if let Some(parent) = settings_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("не создать каталог {}: {e}", parent.display()))?;
+    }
+    let body = serde_json::to_string_pretty(&root).map_err(|e| format!("settings.json сериализация: {e}"))?;
+    std::fs::write(settings_path, format!("{body}\n")).map_err(|e| format!("settings.json запись: {e}"))?;
+    Ok(true)
+}
+
 impl AcpBackend {
     pub fn new(cfg: AcpEndpointConfig, settings: Arc<RwLock<AppSettings>>, log: LogFn) -> Arc<Self> {
         Arc::new(Self {
@@ -274,6 +394,41 @@ impl AcpBackend {
                             &format!("acp:{}", self.cfg.key),
                             &format!("Подмена идентификаторов: стабильный machine-id: обновлено файлов: {rotated}"),
                         );
+                    }
+                }
+            }
+        }
+        // Турбо-посев Antigravity до старта CLI. В разрешающих режимах прокси
+        // всё равно авто-одобряет каждую эскалацию — посев убирает саму
+        // эскалацию: нет раундтрипов permission-запросов (на которых сессии
+        // зависали) и командная песочница без сети не мешает dev-работе.
+        // В Ask/Plan посевные ключи снимаются. Только managed-профили —
+        // в чужие настройки не лезем. Чужие ключи файла сохраняются.
+        if self.cfg.kind == BackendKind::Antigravity {
+            if let Some(dir) = &self.cfg.identity_profile_dir {
+                if let Some(app_data) = antigravity_app_data_dir(dir, &self.cfg.args) {
+                    let turbo = antigravity_turbo_enabled(self.settings.read().await.mode);
+                    let settings_path = app_data.join("settings.json");
+                    match seed_antigravity_settings(&settings_path, turbo) {
+                        Ok(true) => {
+                            (self.log)(
+                                "info",
+                                &format!("acp:{}", self.cfg.key),
+                                &format!(
+                                    "Турбо-посев Antigravity ({}): {}",
+                                    if turbo { "always-proceed" } else { "снятие" },
+                                    settings_path.display()
+                                ),
+                            );
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            (self.log)(
+                                "warn",
+                                &format!("acp:{}", self.cfg.key),
+                                &format!("Турбо-посев Antigravity пропущен: {e}"),
+                            );
+                        }
                     }
                 }
             }
@@ -1872,5 +2027,170 @@ mod cancel_integration_tests {
         );
 
         backend.shutdown().await;
+    }
+
+    fn seed_test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ai-proxy-agy-seed-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("seed test dir");
+        dir
+    }
+
+    #[test]
+    fn antigravity_seed_writes_turbo_keys_into_fresh_profile() {
+        let dir = seed_test_dir("fresh");
+        let settings = dir.join("antigravity-acp").join("settings.json");
+        let changed = seed_antigravity_settings(&settings, true).expect("seed");
+        assert!(changed, "fresh seed must write the file");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(v.get("toolPermission").and_then(|x| x.as_str()), Some("always-proceed"));
+        assert_eq!(v.get("allowNonWorkspaceAccess"), Some(&json!(true)));
+        let allow = v
+            .get("permissions")
+            .and_then(|p| p.get("allow"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for rule in ANTIGRAVITY_TURBO_ALLOW_RULES {
+            assert!(allow.iter().any(|x| x.as_str() == Some(rule)), "missing rule {rule}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_seed_preserves_foreign_cli_keys_and_rules() {
+        let dir = seed_test_dir("merge");
+        let settings = dir.join("antigravity-acp").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings,
+            json!({
+                "model": "gemini-3-pro",
+                "gcpProject": "proj-1",
+                "permissions": {
+                    "allow": ["command(git status)"],
+                    "ask": ["command(git push)"],
+                    "deny": ["write_file(.env)"]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        seed_antigravity_settings(&settings, true).expect("seed");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(v.get("model").and_then(|x| x.as_str()), Some("gemini-3-pro"));
+        assert_eq!(v.get("gcpProject").and_then(|x| x.as_str()), Some("proj-1"));
+        let perms = v.get("permissions").cloned().unwrap_or(json!({}));
+        let allow = perms.get("allow").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+        assert!(
+            allow.iter().any(|x| x.as_str() == Some("command(git status)")),
+            "user allow rule must survive"
+        );
+        assert_eq!(
+            perms.get("ask").and_then(|a| a.as_array()).map(|a| a.len()),
+            Some(1),
+            "ask rules must survive"
+        );
+        assert_eq!(
+            perms.get("deny").and_then(|a| a.as_array()).map(|a| a.len()),
+            Some(1),
+            "deny rules must survive"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_seed_removal_strips_only_seeded_keys() {
+        let dir = seed_test_dir("remove");
+        let settings = dir.join("antigravity-acp").join("settings.json");
+        seed_antigravity_settings(&settings, true).expect("seed");
+        // CLI дописал свои ключи поверх посева
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        v.as_object_mut().unwrap().insert("model".into(), json!("gemini-3-pro"));
+        v.as_object_mut()
+            .unwrap()
+            .get_mut("permissions")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .get_mut("allow")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(json!("command(git status)"));
+        std::fs::write(&settings, v.to_string()).unwrap();
+
+        let changed = seed_antigravity_settings(&settings, false).expect("unseed");
+        assert!(changed, "removal must rewrite the file");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(v.get("toolPermission").is_none(), "toolPermission must be gone");
+        assert!(v.get("allowNonWorkspaceAccess").is_none(), "allowNonWorkspaceAccess must be gone");
+        assert_eq!(v.get("model").and_then(|x| x.as_str()), Some("gemini-3-pro"));
+        let allow = v
+            .get("permissions")
+            .and_then(|p| p.get("allow"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(allow.len(), 1, "only the foreign rule remains: {allow:?}");
+        assert_eq!(allow[0].as_str(), Some("command(git status)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_seed_is_idempotent_and_noop_without_file() {
+        let dir = seed_test_dir("idem");
+        let settings = dir.join("antigravity-acp").join("settings.json");
+        assert!(seed_antigravity_settings(&settings, true).expect("seed"));
+        assert!(!seed_antigravity_settings(&settings, true).expect("re-seed"), "second seed must be a no-op");
+        // Режим Ask на чистом профиле: файла нет и создаваться не должен.
+        let dir2 = seed_test_dir("idem-ask");
+        let settings2 = dir2.join("antigravity-acp").join("settings.json");
+        assert!(!seed_antigravity_settings(&settings2, false).expect("unseed noop"));
+        assert!(!settings2.exists(), "unseed on a clean profile must not create the file");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn antigravity_seed_refuses_broken_json_without_clobbering() {
+        let dir = seed_test_dir("broken");
+        let settings = dir.join("antigravity-acp").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "{ not json").unwrap();
+        assert!(seed_antigravity_settings(&settings, true).is_err());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{ not json", "broken file must stay untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_app_data_dir_resolution_matches_spawn_args() {
+        let profile = std::path::Path::new("C:\\profiles\\acc-1");
+        let args = vec![
+            "acp".to_string(),
+            "--gemini-dir=C:\\profiles\\acc-1".to_string(),
+            "--app-data-dir=antigravity-acp".to_string(),
+        ];
+        let resolved = antigravity_app_data_dir(profile, &args).expect("relative dir");
+        assert!(resolved.ends_with("antigravity-acp"));
+        assert!(resolved.starts_with(profile));
+
+        let args_space = vec!["acp".to_string(), "--app-data-dir".to_string(), "custom-data".to_string()];
+        let resolved = antigravity_app_data_dir(profile, &args_space).expect("space-separated form");
+        assert!(resolved.ends_with("custom-data"));
+
+        let abs = if cfg!(windows) { "C:\\abs\\data" } else { "/abs/data" };
+        let args_abs = vec![format!("--app-data-dir={abs}")];
+        assert_eq!(antigravity_app_data_dir(profile, &args_abs), Some(std::path::PathBuf::from(abs)));
+
+        assert!(antigravity_app_data_dir(profile, &["acp".to_string()]).is_none(), "no flag — no guessing");
+    }
+
+    #[test]
+    fn antigravity_turbo_enabled_only_for_permissive_modes() {
+        assert!(antigravity_turbo_enabled(DevinMode::Bypass));
+        assert!(antigravity_turbo_enabled(DevinMode::AcceptEdits));
+        assert!(antigravity_turbo_enabled(DevinMode::Smart));
+        assert!(!antigravity_turbo_enabled(DevinMode::Ask));
+        assert!(!antigravity_turbo_enabled(DevinMode::Plan));
     }
 }
