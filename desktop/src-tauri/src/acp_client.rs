@@ -372,7 +372,20 @@ impl AcpBackend {
     }
 
     async fn handle_incoming(self: &Arc<Self>, msg: Value) {
-        let id = msg.get("id").and_then(|v| v.as_u64());
+        // JSON-RPC разрешает id как число, так и строку. Antigravity шлёт
+        // серверные запросы (session/request_permission) со строковым id —
+        // если читать id только как u64, такой запрос молча выбрасывается,
+        // ответ никогда не уходит и агент ждёт разрешения бесконечно.
+        let id_raw = msg.get("id").cloned().filter(|v| !v.is_null());
+        let id = id_raw
+            .as_ref()
+            .and_then(|v| v.as_u64())
+            .or_else(|| {
+                id_raw
+                    .as_ref()
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+            });
         let method = msg.get("method").and_then(|v| v.as_str());
 
         if let (Some(req_id), None) = (id, method) {
@@ -391,7 +404,7 @@ impl AcpBackend {
             return;
         }
 
-        if let (Some(req_id), Some(m)) = (id, method) {
+        if let (Some(req_id), Some(m)) = (id_raw, method) {
             let mode = self.settings.read().await.mode;
             let result = if m == "session/request_permission" {
                 let allow = mode != DevinMode::Ask;
@@ -1698,6 +1711,165 @@ mod cancel_integration_tests {
             .expect("cancelled turn did not finish")
             .expect("turn task panicked");
         assert!(outcome.is_err(), "cancelled turn unexpectedly succeeded");
+
+        backend.shutdown().await;
+    }
+
+    /// Минимальный ACP agent, который на prompt отвечает запросом разрешения
+    /// со СТРОКОВЫМ id — ровно так ведёт себя Antigravity. Промпт завершается,
+    /// только когда клиент отвечает на запрос разрешения эхом того же id.
+    #[test]
+    fn fake_acp_permission_child() {
+        if std::env::var("AI_PROXY_FAKE_ACP_PERM_CHILD").is_err() {
+            return;
+        }
+        let events_path = std::env::var("AI_PROXY_FAKE_ACP_EVENTS").unwrap_or_default();
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout();
+        let mut prompt_id: Option<Value> = None;
+
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            let method = msg.get("method").and_then(|v| v.as_str());
+            let id = msg.get("id").cloned();
+            match method {
+                Some("initialize") => {
+                    if let Some(id) = id {
+                        write_child_response(&mut stdout, id, json!({ "protocolVersion": 1, "authMethods": [] }));
+                    }
+                }
+                Some("session/new") => {
+                    if let Some(id) = id {
+                        write_child_response(&mut stdout, id, json!({
+                            "sessionId": "fake-session",
+                            "configOptions": []
+                        }));
+                    }
+                }
+                Some("session/prompt") => {
+                    prompt_id = id;
+                    append_child_event(&events_path, "prompt");
+                    write_json_line(&mut stdout, json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": "fake-session",
+                            "options": [
+                                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                            ]
+                        },
+                        "id": "perm-string-1"
+                    }));
+                }
+                None => {
+                    if id.as_ref().and_then(|v| v.as_str()) == Some("perm-string-1") {
+                        let outcome = msg
+                            .get("result")
+                            .and_then(|r| r.get("outcome"))
+                            .cloned()
+                            .unwrap_or(json!({}));
+                        let selected = outcome.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
+                        append_child_event(&events_path, &format!("permission-answered:{selected}"));
+                        if let Some(pid) = prompt_id.take() {
+                            write_child_response(&mut stdout, pid, json!({ "stopReason": "end_turn" }));
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(id) = id {
+                        write_child_response(&mut stdout, id, json!({}));
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn permission_request_with_string_id_is_answered() {
+        let mut env = HashMap::new();
+        env.insert("AI_PROXY_FAKE_ACP_PERM_CHILD".to_string(), Some("1".to_string()));
+        let events_path = std::env::temp_dir()
+            .join(format!("ai-proxy-acp-perm-{}.log", uuid::Uuid::new_v4()))
+            .to_string_lossy()
+            .to_string();
+        env.insert("AI_PROXY_FAKE_ACP_EVENTS".to_string(), Some(events_path.clone()));
+
+        let exe = std::env::current_exe().expect("current test executable");
+        let cfg = AcpEndpointConfig {
+            key: "fake-acp-perm".into(),
+            kind: BackendKind::Custom,
+            label: "Fake ACP Perm".into(),
+            executable: exe.to_string_lossy().to_string(),
+            args: vec![
+                "--nocapture".into(),
+                "--exact".into(),
+                "acp_client::cancel_integration_tests::fake_acp_permission_child".into(),
+            ],
+            env_overrides: env,
+            auth_method_ids: Vec::new(),
+            supports_close_session: true,
+            close_force_meta: false,
+            qualified_prefix: "fake.".into(),
+            description_prefix: "Fake".into(),
+            opencode_filter: None,
+            kilo_filter: None,
+            discovery_cwd: None,
+            identity_profile_dir: None,
+        };
+
+        let app_settings = AppSettings {
+            startup_timeout_ms: 5_000,
+            request_timeout_ms: 5_000,
+            ..Default::default()
+        };
+        let settings = Arc::new(RwLock::new(app_settings));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let backend = AcpBackend::new(cfg, settings, log);
+        backend.models.write().await.push(RawModelEntry {
+            id: "fake-model".into(),
+            name: "Fake Model".into(),
+            supports_images: true,
+            description: None,
+            supported_efforts: Vec::new(),
+            effort_wire_values: HashMap::new(),
+            default_effort: None,
+            supported_speeds: Vec::new(),
+        });
+
+        let req = UnifiedTurnRequest {
+            model: Some("fake-model".into()),
+            system: String::new(),
+            messages: vec![NormalizedMessage {
+                role: "user".into(),
+                text: "run something dangerous".into(),
+                images: Vec::new(),
+            }],
+            requested_effort: None,
+            thinking_disabled: false,
+            thinking_budget: None,
+            requested_speed: None,
+            cwd: Some(std::env::temp_dir().to_string_lossy().to_string()),
+        };
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            backend.run_turn("fake-model", &req, None, None),
+        )
+        .await
+        .expect("turn with pending permission did not finish in time");
+        assert!(
+            outcome.is_ok(),
+            "turn must complete once the permission is answered, got: {:?}",
+            outcome.err()
+        );
+
+        let events = std::fs::read_to_string(&events_path).unwrap_or_default();
+        assert!(
+            events.lines().any(|line| line == "permission-answered:selected"),
+            "permission must be answered with a selected outcome; events: {:?}",
+            events
+        );
 
         backend.shutdown().await;
     }
