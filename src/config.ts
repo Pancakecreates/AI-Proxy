@@ -107,7 +107,9 @@ export function resolveDevinExecutable(explicitPath?: string): string {
  * Resolve the Antigravity (Gemini) CLI executable path from env, OpenBot runtime cache, or PATH.
  */
 export function resolveAntigravityExecutable(explicitPath?: string): string | undefined {
-  return resolveOpenBotRuntimeExecutable("antigravity", "antigravity", [
+  // Официальный бинарь Google называется `agy`; `antigravity` — shim в managed
+  // runtime и имя ранних версий CLI, поэтому пробуется первым.
+  return resolveOpenBotRuntimeExecutable("antigravity", ["antigravity", "agy"], [
     explicitPath,
     process.env.ANTIGRAVITY_PATH,
     process.env.OPENBOT_ANTIGRAVITY_PATH,

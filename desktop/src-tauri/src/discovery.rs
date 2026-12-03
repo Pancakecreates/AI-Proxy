@@ -58,6 +58,12 @@ fn openbot_platform_dir() -> &'static str {
     }
 }
 
+/// Имена бинарника Antigravity CLI при автоопределении: официальный бинарь
+/// Google называется `agy` (`agy.exe` на Windows), `antigravity` — shim-лаунчер
+/// в managed runtime и имя ранних версий CLI. Порядок важен: существующие
+/// установки `antigravity` находятся первыми, поведение не меняется.
+pub(crate) const ANTIGRAVITY_BINARY_NAMES: &[&str] = &["antigravity", "agy"];
+
 pub fn resolve_runtime_executable(
     runtime_name: &str,
     base_exe_names: &[&str],
@@ -239,7 +245,7 @@ pub fn merge_antigravity_accounts(saved: &[AntigravityAccountConfig]) -> Vec<Ant
 pub fn detect_all_runtimes(settings: &AppSettings) -> DetectedRuntimes {
     DetectedRuntimes {
         devin_path: resolve_runtime_executable("devin", &["devin"], settings.devin_path.as_deref()),
-        antigravity_path: resolve_runtime_executable("antigravity", &["antigravity"], settings.antigravity_path.as_deref()),
+        antigravity_path: resolve_runtime_executable("antigravity", ANTIGRAVITY_BINARY_NAMES, settings.antigravity_path.as_deref()),
         opencode_path: resolve_runtime_executable("opencode", &["opencode"], settings.opencode_path.as_deref()),
         grok_path: resolve_runtime_executable("grok", &["grok"], settings.grok_path.as_deref()),
         codex_path: resolve_runtime_executable("codex", &["codex"], settings.codex_path.as_deref()),

@@ -2,7 +2,7 @@ use crate::acp_client::{AcpBackend, AcpEndpointConfig, LogFn, StreamSink};
 use crate::cancel::CancelToken;
 use crate::codex_client::CodexBackend;
 use crate::external_client::ExternalBackend;
-use crate::discovery::resolve_runtime_executable;
+use crate::discovery::{resolve_runtime_executable, ANTIGRAVITY_BINARY_NAMES};
 use crate::models::{
     assign_unique_display_names, decode_gateway_model_id, peel_effort_and_speed_suffixes,
     strip_revision_date_suffix, to_gateway_model_id,
@@ -1200,7 +1200,7 @@ impl BackendRouter {
         }
 
         if s.enable_antigravity {
-            let exe = resolve_runtime_executable("antigravity", &["antigravity"], s.antigravity_path.as_deref());
+            let exe = resolve_runtime_executable("antigravity", ANTIGRAVITY_BINARY_NAMES, s.antigravity_path.as_deref());
             let mut env = HashMap::new();
             env.insert("WSL_DISTRO_NAME".into(), Some("OpenBot".into()));
             env.insert("ANTIGRAVITY_CLI_NO_AUTO_UPDATE".into(), Some("1".into()));

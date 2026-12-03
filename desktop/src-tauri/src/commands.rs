@@ -1,7 +1,7 @@
 use crate::acp_client::{LogFn, StreamEvent};
 use crate::cancel::CancelToken;
 use crate::db::AppDb;
-use crate::discovery::{app_managed_accounts_dir, detect_all_runtimes, read_antigravity_account_email, resolve_runtime_executable};
+use crate::discovery::{app_managed_accounts_dir, detect_all_runtimes, read_antigravity_account_email, resolve_runtime_executable, ANTIGRAVITY_BINARY_NAMES};
 use crate::http_server::{build_http_router, HttpSharedState};
 use crate::models::normalize_effort_value;
 use crate::pricing::{calculate_costs, error_turn_counters, estimate_tokens_from_chars};
@@ -429,7 +429,7 @@ pub const ACCOUNT_PROVIDERS: &[&str] = &[
 fn resolve_provider_exe(s: &AppSettings, provider: &str) -> Option<String> {
     match provider {
         "devin" => resolve_runtime_executable("devin", &["devin"], s.devin_path.as_deref()),
-        "antigravity" => resolve_runtime_executable("antigravity", &["antigravity"], s.antigravity_path.as_deref()),
+        "antigravity" => resolve_runtime_executable("antigravity", ANTIGRAVITY_BINARY_NAMES, s.antigravity_path.as_deref()),
         "opencode" => resolve_runtime_executable("opencode", &["opencode"], s.opencode_path.as_deref()),
         "grok" => resolve_runtime_executable("grok", &["grok"], s.grok_path.as_deref()),
         "codex" => resolve_runtime_executable("codex", &["codex"], s.codex_path.as_deref()),
@@ -867,7 +867,7 @@ pub async fn add_antigravity_account(
     label: Option<String>,
 ) -> Result<AntigravityAccountConfig, String> {
     let s = state.settings.read().await.clone();
-    let exe = resolve_runtime_executable("antigravity", &["antigravity"], s.antigravity_path.as_deref())
+    let exe = resolve_runtime_executable("antigravity", ANTIGRAVITY_BINARY_NAMES, s.antigravity_path.as_deref())
         .ok_or("Antigravity CLI не найден — сначала скачайте или укажите путь к antigravity")?;
 
     let short_id = format!("agy-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
