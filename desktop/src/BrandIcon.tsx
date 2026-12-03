@@ -29,7 +29,7 @@ const BRAND_FILES: Record<string, { src: string; ink?: boolean }> = {
   cline: { src: "/brands/cline-icon.svg", ink: true },
   kimi: { src: "/brands/kimi-icon.svg", ink: true },
   kilo: { src: "/brands/kilo.svg" },
-  flex: { src: "/brands/flex.svg" },
+  flex: { src: "/brands/flex.svg", ink: true },
 };
 
 const FALLBACK_TINTS: Record<string, { bg: string; fg: string }> = {

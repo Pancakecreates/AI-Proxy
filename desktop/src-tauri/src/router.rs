@@ -836,16 +836,44 @@ pub struct BackendRouter {
     quota_snapshots: Arc<RwLock<HashMap<String, AccountQuotaReport>>>,
     /// Липкий выбор flex по разговору: ключ — отпечаток первого
     /// пользовательского сообщения (+ cwd), значение — (backend_key,
-    /// native_id, момент выбора). Без него каждый ход диалога — новый
+    /// native_id, tier_rank, момент выбора). Без него каждый ход диалога — новый
     /// автовыбор, и собеседник меняет модель прямо посреди разговора:
     /// на «ты какая модель» один бэкенд отвечает SWE, а через реплику
     /// другой уверенно называет себя Claude. Липкость консистентна, но не
-    /// вечна: провалившийся кандидат ротируется и победитель перезаписывает
-    /// запись, а через час запись протухает.
-    flex_sticky: Mutex<HashMap<String, (String, String, std::time::Instant)>>,
+    /// вечна: если тир задачи вырос, квота просела (<5%), кандидат провалился
+    /// или прошёл час — выбор пересчитывается.
+    flex_sticky: Mutex<HashMap<String, (String, String, u8, std::time::Instant)>>,
     settings: Arc<RwLock<AppSettings>>,
     log: LogFn,
     warmup_lock: Mutex<()>,
+}
+
+fn flex_sticky_still_valid(
+    saved_rank: u8,
+    current_rank: u8,
+    backend_key: &str,
+    native_id: &str,
+    saved_at: std::time::Instant,
+    quotas: &HashMap<String, AccountQuotaReport>,
+) -> bool {
+    if saved_at.elapsed() >= std::time::Duration::from_secs(3600) {
+        return false;
+    }
+    // Если диалог начался с «привет» (Low), а затем перешёл к реальной задаче
+    // (Medium/High), не держим весь разговор на слабой/приветственной модели.
+    if current_rank > saved_rank {
+        return false;
+    }
+    // Если квота липкого аккаунта упала ниже 5%, пересчитываем выбор заранее,
+    // не дожидаясь реального 429 на очередном ходе.
+    if quotas
+        .get(backend_key)
+        .and_then(|r| quota_cost_factor(r, native_id))
+        .is_some_and(|(factor, _)| factor >= 1.0)
+    {
+        return false;
+    }
+    true
 }
 
 /// Ключ липкости разговора. Первое пользовательское сообщение стабильно на
@@ -1907,10 +1935,11 @@ impl BackendRouter {
             // диалог продолжается на ней — собеседник не меняет модель посреди
             // разговора. Провал липкого кандидата ротируется как обычно, а
             // победитель перезаписывает запись ниже.
+            let current_rank = flex_tier_rank(tier);
             let sticky_choice = if let Some(key) = &convo_key {
                 let sticky = self.flex_sticky.lock().await;
-                sticky.get(key).and_then(|(bk, nid, at)| {
-                    if at.elapsed() < std::time::Duration::from_secs(3600) {
+                sticky.get(key).and_then(|(bk, nid, saved_rank, at)| {
+                    if flex_sticky_still_valid(*saved_rank, current_rank, bk, nid, *at, &quotas) {
                         pool.iter()
                             .find(|m| &m.backend_key == bk && m.native_id.eq_ignore_ascii_case(nid))
                             .cloned()
@@ -1989,14 +2018,14 @@ impl BackendRouter {
                     if let Some(key) = &convo_key {
                         let mut sticky = self.flex_sticky.lock().await;
                         if sticky.len() >= 512 {
-                            sticky.retain(|_, (_, _, at)| at.elapsed() < std::time::Duration::from_secs(3600));
+                            sticky.retain(|_, (_, _, _, at)| at.elapsed() < std::time::Duration::from_secs(3600));
                             if sticky.len() >= 512 {
                                 sticky.clear();
                             }
                         }
                         sticky.insert(
                             key.clone(),
-                            (bkey.clone(), native_id.clone(), std::time::Instant::now()),
+                            (bkey.clone(), native_id.clone(), flex_tier_rank(tier), std::time::Instant::now()),
                         );
                     }
                     return Ok(RunTurnOutput {
@@ -2950,5 +2979,27 @@ mod tests {
         assert_eq!(turn2, turn3, "key stays stable as the conversation grows");
         let other = flex_conversation_key(&req_with(&["сделай рефакторинг"]));
         assert_ne!(turn1, other, "different opener is a different conversation");
+    }
+
+    #[test]
+    fn flex_sticky_invalidates_on_tier_escalation_or_low_quota() {
+        let now = std::time::Instant::now();
+        let empty = HashMap::new();
+        assert!(flex_sticky_still_valid(0, 0, "opencode", "big-pickle", now, &empty));
+        assert!(flex_sticky_still_valid(2, 1, "antigravity", "claude-opus-4-6", now, &empty));
+        assert!(
+            !flex_sticky_still_valid(0, 2, "opencode", "big-pickle", now, &empty),
+            "escalating from Low greeting to High task must re-score instead of sticking to greeting model"
+        );
+
+        let mut low_quota = HashMap::new();
+        low_quota.insert(
+            "antigravity".to_string(),
+            quota_report("antigravity", 3.0, vec!["claude".into()]),
+        );
+        assert!(
+            !flex_sticky_still_valid(2, 2, "antigravity", "claude-opus-4-6", now, &low_quota),
+            "sticky entry must yield when remaining quota drops below 5%"
+        );
     }
 }
