@@ -109,12 +109,21 @@ export interface RouterProxyStatus {
   error: string | null;
 }
 
+export type ExternalApiFormat = "openai" | "anthropic";
+
+export interface ExternalManualModel {
+  id: string;
+  name?: string | null;
+}
+
 export interface ExternalProviderConfig {
   id: string;
   displayName: string;
   baseUrl: string;
   apiKey: string | null;
   enabled: boolean;
+  apiFormat?: ExternalApiFormat;
+  manualModels?: ExternalManualModel[];
   proxyMode: ProxyMode;
   proxyUrl: string | null;
   extraHeaders: Record<string, string>;

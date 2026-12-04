@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { CheckCircle2, AlertCircle, Loader2, Pencil, Plus, Trash2, Globe, MonitorCog } from "lucide-react";
-import type { AppSettings, ExternalProviderConfig, ProxyMode, SystemProxyState } from "./types";
+import type {
+  AppSettings,
+  ExternalApiFormat,
+  ExternalManualModel,
+  ExternalProviderConfig,
+  ProxyMode,
+  SystemProxyState,
+} from "./types";
 import { useI18n } from "./i18n";
 import {
   Button,
@@ -32,6 +39,8 @@ interface DraftState {
   displayName: string;
   baseUrl: string;
   apiKey: string;
+  apiFormat: ExternalApiFormat;
+  manualModels: ExternalManualModel[];
   proxyMode: ProxyMode;
   proxyUrl: string;
   maxOutputTokens: number | null;
@@ -43,6 +52,8 @@ const emptyDraft = (): DraftState => ({
   displayName: "",
   baseUrl: "",
   apiKey: "",
+  apiFormat: "openai",
+  manualModels: [],
   proxyMode: "inherit",
   proxyUrl: "",
   maxOutputTokens: null,
@@ -73,11 +84,28 @@ function draftFromConfig(cfg: ExternalProviderConfig): DraftState {
     displayName: cfg.displayName,
     baseUrl: cfg.baseUrl,
     apiKey: cfg.apiKey ?? "",
+    apiFormat: cfg.apiFormat ?? "openai",
+    manualModels: (cfg.manualModels ?? []).map((m) => ({ id: m.id, name: m.name ?? "" })),
     proxyMode: cfg.proxyMode,
     proxyUrl: cfg.proxyUrl ?? "",
     maxOutputTokens: cfg.maxOutputTokens,
     extraHeadersText: headersToText(cfg.extraHeaders ?? {}),
   };
+}
+
+function cleanManualModels(models: ExternalManualModel[]): ExternalManualModel[] {
+  const out: ExternalManualModel[] = [];
+  const seen = new Set<string>();
+  for (const m of models) {
+    const id = m.id.trim();
+    if (!id) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = (m.name ?? "").trim();
+    out.push({ id, name: name || null });
+  }
+  return out;
 }
 
 function configFromDraft(draft: DraftState, enabled: boolean): ExternalProviderConfig {
@@ -95,6 +123,8 @@ function configFromDraft(draft: DraftState, enabled: boolean): ExternalProviderC
     baseUrl: draft.baseUrl.trim(),
     apiKey: draft.apiKey.trim() || null,
     enabled,
+    apiFormat: draft.apiFormat,
+    manualModels: cleanManualModels(draft.manualModels),
     proxyMode: draft.proxyMode,
     proxyUrl: draft.proxyUrl.trim() || null,
     extraHeaders: parseHeaders(draft.extraHeadersText),
@@ -180,7 +210,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
         <div>
           <PanelTitle>{t("Сторонние API")}</PanelTitle>
           <PanelDescription>
-            {t("OpenAI-совместимые провайдеры по base URL и ключу: OpenRouter, Together, Fireworks, локальные серверы и другие. Их модели появляются в общем каталоге и доступны обоим протоколам прокси.")}
+            {t("OpenAI- и Anthropic-совместимые провайдеры по base URL и ключу: Anthropic, OpenRouter, Together, локальные серверы и другие. Внутренний Claude-ID выдаётся автоматически; модели берутся из /models или задаются вручную.")}
           </PanelDescription>
         </div>
         {!draft && (
@@ -210,8 +240,16 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
             <div key={p.id} className="flex items-center gap-3 px-3 py-2.5">
               <Globe size={15} className="shrink-0 text-[var(--fg-muted)]" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium text-[var(--fg)]">{p.displayName}</div>
-                <div className="truncate text-xs text-[var(--fg-muted)]">{p.baseUrl}</div>
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-sm font-medium text-[var(--fg)]">{p.displayName}</span>
+                  <span className="shrink-0 rounded bg-[var(--bg)] px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--fg-muted)]">
+                    {(p.apiFormat ?? "openai") === "anthropic" ? "Anthropic" : "OpenAI"}
+                  </span>
+                </div>
+                <div className="truncate text-xs text-[var(--fg-muted)]">
+                  {p.baseUrl}
+                  {(p.manualModels?.length ?? 0) > 0 && ` · ${p.manualModels!.length} ${t("вручную")}`}
+                </div>
               </div>
               <div className="flex items-center gap-1.5">
                 <Switch
@@ -234,12 +272,23 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
       {draft && (
         <div className="mt-3 rounded-md bg-[var(--bg-subtle)] p-4">
           <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2">
+              <span className="mb-1 block text-xs text-[var(--fg-muted)]">{t("Формат API")}</span>
+              <Segmented
+                value={draft.apiFormat}
+                onChange={(v) => setDraft({ ...draft, apiFormat: v as ExternalApiFormat })}
+                options={[
+                  { value: "openai", label: "OpenAI (/chat/completions)" },
+                  { value: "anthropic", label: "Anthropic (/v1/messages)" },
+                ]}
+              />
+            </div>
             <label className="block">
               <span className="mb-1 block text-xs text-[var(--fg-muted)]">{t("Название")}</span>
               <Input
                 value={draft.displayName}
                 onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
-                placeholder="OpenRouter"
+                placeholder={draft.apiFormat === "anthropic" ? "Anthropic" : "OpenRouter"}
               />
             </label>
             <label className="block">
@@ -247,7 +296,11 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
               <Input
                 value={draft.baseUrl}
                 onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
-                placeholder="https://openrouter.ai/api/v1"
+                placeholder={
+                  draft.apiFormat === "anthropic"
+                    ? "https://api.anthropic.com/v1"
+                    : "https://openrouter.ai/api/v1"
+                }
               />
             </label>
             <label className="col-span-2 block">
@@ -256,7 +309,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
                 type="password"
                 value={draft.apiKey}
                 onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-                placeholder="sk-or-..."
+                placeholder={draft.apiFormat === "anthropic" ? "sk-ant-..." : "sk-or-..."}
               />
             </label>
             <div className="col-span-2">
@@ -303,6 +356,71 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
                 className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--fg)] outline-none focus:border-[var(--accent)]"
               />
             </label>
+            <div className="col-span-2">
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-xs text-[var(--fg-muted)]">
+                  {t("Модели вручную")} <span className="text-[var(--fg-subtle)]">{t("(если /models не отдаёт список)")}</span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      manualModels: [...draft.manualModels, { id: "", name: "" }],
+                    })
+                  }
+                >
+                  <Plus size={12} />
+                  {t("Добавить модель")}
+                </Button>
+              </div>
+              {draft.manualModels.length > 0 && (
+                <div className="space-y-2">
+                  {draft.manualModels.map((m, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <Input
+                        value={m.id}
+                        onChange={(e) => {
+                          const next = [...draft.manualModels];
+                          next[idx] = { id: e.target.value, name: m.name ?? "" };
+                          setDraft({ ...draft, manualModels: next });
+                        }}
+                        placeholder={
+                          draft.apiFormat === "anthropic" ? "claude-sonnet-4-5" : "gpt-4o"
+                        }
+                        className="flex-1"
+                      />
+                      <Input
+                        value={m.name ?? ""}
+                        onChange={(e) => {
+                          const next = [...draft.manualModels];
+                          next[idx] = { id: m.id, name: e.target.value };
+                          setDraft({ ...draft, manualModels: next });
+                        }}
+                        placeholder={t("Название (необязательно)")}
+                        className="flex-1"
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setDraft({
+                            ...draft,
+                            manualModels: draft.manualModels.filter((_, i) => i !== idx),
+                          });
+                        }}
+                      >
+                        <Trash2 size={13} className="text-[var(--danger)]" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="mt-1 text-[11px] text-[var(--fg-subtle)]">
+                {t("Внутренний Claude-ID (claude-fable-acp-…) прокси сгенерирует автоматически.")}
+              </p>
+            </div>
           </div>
 
           {testResult && (

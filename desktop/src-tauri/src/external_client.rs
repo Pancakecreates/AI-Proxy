@@ -3,8 +3,9 @@ use crate::cancel::CancelToken;
 use crate::models::{infer_max_input_tokens, infer_model_brand, to_gateway_model_id};
 use crate::net::{build_client, effective_proxy_for, normalize_base_url};
 use crate::types::{
-    AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, ExternalProviderConfig,
-    NormalizedMessage, TurnResult, TurnUsage, UnifiedTurnRequest,
+    AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, ExternalApiFormat,
+    ExternalProviderConfig, NormalizedMessage, ThoughtLevel, TurnResult, TurnUsage,
+    UnifiedTurnRequest,
 };
 use futures::StreamExt;
 use serde_json::{json, Value};
@@ -57,8 +58,31 @@ impl ExternalBackend {
 
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         let mut out = req;
-        if let Some(key) = self.cfg.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-            out = out.header("Authorization", format!("Bearer {key}"));
+        let key = self
+            .cfg
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty());
+        match self.cfg.api_format {
+            ExternalApiFormat::Openai => {
+                if let Some(k) = key {
+                    out = out.header("Authorization", format!("Bearer {k}"));
+                }
+            }
+            ExternalApiFormat::Anthropic => {
+                if let Some(k) = key {
+                    out = out.header("x-api-key", k);
+                }
+                let has_version = self
+                    .cfg
+                    .extra_headers
+                    .keys()
+                    .any(|h| h.trim().eq_ignore_ascii_case("anthropic-version"));
+                if !has_version {
+                    out = out.header("anthropic-version", "2023-06-01");
+                }
+            }
         }
         for (k, v) in &self.cfg.extra_headers {
             if !k.trim().is_empty() {
@@ -66,6 +90,111 @@ impl ExternalBackend {
             }
         }
         out
+    }
+
+    fn build_entry(&self, id: String, name: String, ctx: u64) -> BackendModelEntry {
+        let qualified_slug = format!("ext-{}.{}", self.cfg.id, id);
+        let gateway_id = to_gateway_model_id(&qualified_slug);
+        let display = crate::models::strip_effort_display_noise(&name);
+        BackendModelEntry {
+            id: id.clone(),
+            name: display.clone(),
+            display_name: display,
+            gateway_id,
+            supports_images: true,
+            description: self.cfg.display_name.clone(),
+            backend_key: self.key.clone(),
+            backend_kind: BackendKind::External,
+            backend_label: self.cfg.display_name.clone(),
+            native_id: id.clone(),
+            qualified_id: format!("{}/{id}", self.key),
+            brand: infer_model_brand(&id, BackendKind::External).to_string(),
+            max_input_tokens: ctx,
+            max_tokens: 8192,
+            supported_efforts: Vec::new(),
+            supported_speeds: Vec::new(),
+            is_free: false,
+        }
+    }
+
+    fn manual_entries(&self) -> Vec<BackendModelEntry> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for m in &self.cfg.manual_models {
+            let id = m.id.trim().to_string();
+            if id.is_empty() || !seen.insert(id.to_lowercase()) {
+                continue;
+            }
+            let name = m
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&id)
+                .to_string();
+            let ctx = infer_max_input_tokens(&id);
+            out.push(self.build_entry(id, name, ctx));
+        }
+        out
+    }
+
+    async fn fetch_remote_models(&self, base: &str, client: &reqwest::Client) -> Result<Vec<BackendModelEntry>, String> {
+        let url = format!("{base}/models");
+        let resp = self
+            .apply_auth(client.get(&url))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| format!("{e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let detail = extract_api_error(&body)
+                .unwrap_or_else(|| body.chars().take(200).collect::<String>());
+            return Err(format!("HTTP {status} при запросе списка моделей: {detail}"));
+        }
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Некорректный JSON списка моделей: {e}"))?;
+        let data = payload
+            .get("data")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if data.is_empty() {
+            return Err("Провайдер вернул пустой список моделей".to_string());
+        }
+
+        let entries: Vec<BackendModelEntry> = data
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id").and_then(|v| v.as_str())?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = item
+                    .get("display_name")
+                    .or_else(|| item.get("name"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&id)
+                    .to_string();
+                let ctx = item
+                    .get("context_length")
+                    .or_else(|| item.get("context_window"))
+                    .or_else(|| item.get("max_input_tokens"))
+                    .or_else(|| item.get("top_provider").and_then(|tp| tp.get("context_length")))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or_else(|| infer_max_input_tokens(&id));
+                Some(self.build_entry(id, name, ctx))
+            })
+            .collect();
+
+        if entries.is_empty() {
+            return Err("Не удалось распознать ни одной модели в ответе провайдера".to_string());
+        }
+        Ok(entries)
     }
 
     pub async fn warm_up(&self, force: bool) -> Result<Vec<BackendModelEntry>, String> {
@@ -79,94 +208,37 @@ impl ExternalBackend {
 
         let base = self.base_url()?;
         let client = self.client().await?;
-        let url = format!("{base}/models");
-        let resp = self
-            .apply_auth(client.get(&url))
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|e| format!("{e}"))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            let detail = extract_api_error(&body)
-                .unwrap_or_else(|| body.chars().take(200).collect::<String>());
-            let msg = format!("HTTP {status} при запросе списка моделей: {detail}");
-            *self.last_error.write().await = Some(msg.clone());
-            return Err(msg);
-        }
-        let payload: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Некорректный JSON списка моделей: {e}"))?;
-        let data = payload
-            .get("data")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if data.is_empty() {
-            let msg = "Провайдер вернул пустой список моделей".to_string();
-            *self.last_error.write().await = Some(msg.clone());
-            return Err(msg);
-        }
+        let manual = self.manual_entries();
 
-        let entries: Vec<BackendModelEntry> = data
-            .iter()
-            .filter_map(|item| {
-                let id = item.get("id").and_then(|v| v.as_str())?.trim().to_string();
-                if id.is_empty() {
-                    return None;
+        let (entries, used_manual_fallback) = match self.fetch_remote_models(&base, &client).await {
+            Ok(mut remote) => {
+                for m in manual {
+                    if !remote
+                        .iter()
+                        .any(|r| r.native_id.eq_ignore_ascii_case(&m.native_id))
+                    {
+                        remote.push(m);
+                    }
                 }
-                let name = item
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&id)
-                    .to_string();
-                let ctx = item
-                    .get("context_length")
-                    .or_else(|| item.get("context_window"))
-                    .or_else(|| item.get("max_input_tokens"))
-                    .or_else(|| item.get("top_provider").and_then(|tp| tp.get("context_length")))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or_else(|| infer_max_input_tokens(&id));
-                let gateway = to_gateway_model_id(&id);
-                let display = crate::models::strip_effort_display_noise(&name);
-                Some(BackendModelEntry {
-                    id: id.clone(),
-                    name: display.clone(),
-                    display_name: display,
-                    gateway_id: format!("{}-{}", self.cfg.id, gateway),
-                    supports_images: true,
-                    description: self.cfg.display_name.clone(),
-                    backend_key: self.key.clone(),
-                    backend_kind: BackendKind::External,
-                    backend_label: self.cfg.display_name.clone(),
-                    native_id: id.clone(),
-                    qualified_id: format!("{}/{id}", self.key),
-                    brand: infer_model_brand(&id, BackendKind::External).to_string(),
-                    max_input_tokens: ctx,
-                    max_tokens: 8192,
-                    supported_efforts: Vec::new(),
-                    supported_speeds: Vec::new(),
-                    is_free: false,
-                })
-            })
-            .collect();
-
-        if entries.is_empty() {
-            let msg = "Не удалось распознать ни одной модели в ответе провайдера".to_string();
-            *self.last_error.write().await = Some(msg.clone());
-            return Err(msg);
-        }
+                (remote, false)
+            }
+            Err(err) => {
+                if manual.is_empty() {
+                    *self.last_error.write().await = Some(err.clone());
+                    return Err(err);
+                }
+                (self.manual_entries(), true)
+            }
+        };
 
         *self.last_error.write().await = None;
         let count = entries.len();
         *self.models.write().await = entries.clone();
+        let suffix = if used_manual_fallback { " (вручную)" } else { "" };
         (self.log)(
             "info",
             &self.key,
-            &format!("Каталог {}: {} моделей", self.cfg.display_name, count),
+            &format!("Каталог {}: {} моделей{suffix}", self.cfg.display_name, count),
         );
         Ok(entries)
     }
@@ -199,57 +271,95 @@ impl ExternalBackend {
     ) -> Result<TurnResult, String> {
         let base = self.base_url()?;
         let client = self.client().await?;
+        let max_tokens = self.cfg.max_output_tokens.filter(|v| *v > 0).unwrap_or(16384);
 
-        let mut messages: Vec<Value> = Vec::new();
-        if !req.system.trim().is_empty() {
-            messages.push(json!({ "role": "system", "content": req.system }));
-        }
-        for m in &req.messages {
-            messages.push(openai_message(m));
-        }
-
-        let mut body = json!({
-            "model": native_model_id,
-            "messages": messages,
-            "stream": true,
-            "stream_options": { "include_usage": true },
-            "max_tokens": self.cfg.max_output_tokens.filter(|v| *v > 0).unwrap_or(16384),
-        });
-        if !req.thinking_disabled {
-            if let Some(effort) = req.requested_effort {
-                let mapped = match effort {
-                    crate::types::ThoughtLevel::Minimal => Some("minimal"),
-                    crate::types::ThoughtLevel::Low => Some("low"),
-                    crate::types::ThoughtLevel::Medium => Some("medium"),
-                    crate::types::ThoughtLevel::High
-                    | crate::types::ThoughtLevel::Xhigh
-                    | crate::types::ThoughtLevel::Max => Some("high"),
-                    crate::types::ThoughtLevel::None => None,
-                };
-                if let Some(val) = mapped {
-                    body["reasoning_effort"] = json!(val);
+        let (endpoint, body) = match self.cfg.api_format {
+            ExternalApiFormat::Openai => {
+                let mut messages: Vec<Value> = Vec::new();
+                if !req.system.trim().is_empty() {
+                    messages.push(json!({ "role": "system", "content": req.system }));
                 }
+                for m in &req.messages {
+                    messages.push(openai_message(m));
+                }
+                let mut body = json!({
+                    "model": native_model_id,
+                    "messages": messages,
+                    "stream": true,
+                    "stream_options": { "include_usage": true },
+                    "max_tokens": max_tokens,
+                });
+                if !req.thinking_disabled {
+                    if let Some(effort) = req.requested_effort {
+                        let mapped = match effort {
+                            ThoughtLevel::Minimal => Some("minimal"),
+                            ThoughtLevel::Low => Some("low"),
+                            ThoughtLevel::Medium => Some("medium"),
+                            ThoughtLevel::High | ThoughtLevel::Xhigh | ThoughtLevel::Max => Some("high"),
+                            ThoughtLevel::None => None,
+                        };
+                        if let Some(val) = mapped {
+                            body["reasoning_effort"] = json!(val);
+                        }
+                    }
+                }
+                ("chat/completions", body)
             }
-        }
+            ExternalApiFormat::Anthropic => {
+                let messages: Vec<Value> = req.messages.iter().map(anthropic_message).collect();
+                let mut body = json!({
+                    "model": native_model_id,
+                    "messages": messages,
+                    "stream": true,
+                    "max_tokens": max_tokens,
+                });
+                if !req.system.trim().is_empty() {
+                    body["system"] = json!(req.system);
+                }
+                if !req.thinking_disabled {
+                    let budget = req.thinking_budget.or_else(|| match req.requested_effort {
+                        Some(ThoughtLevel::Minimal) => Some(1024),
+                        Some(ThoughtLevel::Low) => Some(2048),
+                        Some(ThoughtLevel::Medium) => Some(4096),
+                        Some(ThoughtLevel::High) => Some(8192),
+                        Some(ThoughtLevel::Xhigh) => Some(16384),
+                        Some(ThoughtLevel::Max) => Some(32768),
+                        Some(ThoughtLevel::None) | None => None,
+                    });
+                    if let Some(raw_budget) = budget {
+                        if max_tokens > 2048 {
+                            let clamped = raw_budget.clamp(1024, (max_tokens as u64) - 1024);
+                            body["thinking"] = json!({
+                                "type": "enabled",
+                                "budget_tokens": clamped,
+                            });
+                        }
+                    }
+                }
+                ("messages", body)
+            }
+        };
 
         self.in_flight.fetch_add(1, Ordering::Relaxed);
         let result = self
-            .stream_completion(&client, &base, &body, native_model_id, sink, cancel)
+            .stream_completion(&client, &base, endpoint, &body, native_model_id, sink, cancel)
             .await;
         self.in_flight.fetch_sub(1, Ordering::Relaxed);
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_completion(
         &self,
         client: &reqwest::Client,
         base: &str,
+        endpoint: &str,
         body: &Value,
         native_model_id: &str,
         sink: Option<StreamSink>,
         cancel: Option<Arc<CancelToken>>,
     ) -> Result<TurnResult, String> {
-        let url = format!("{base}/chat/completions");
+        let url = format!("{base}/{endpoint}");
         if cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             return Err("Запрос отменён".to_string());
         }
@@ -327,18 +437,39 @@ impl ExternalBackend {
                 let Ok(event) = serde_json::from_str::<Value>(payload) else {
                     continue;
                 };
-                process_event(
-                    &event,
-                    &mut assistant,
-                    &mut thinking,
-                    &mut finish_reason,
-                    &mut usage_in,
-                    &mut usage_out,
-                    &mut cache_read,
-                    &mut reasoning_tokens,
-                    &mut usage_seen,
-                    &sink,
-                );
+                match self.cfg.api_format {
+                    ExternalApiFormat::Openai => {
+                        process_event(
+                            &event,
+                            &mut assistant,
+                            &mut thinking,
+                            &mut finish_reason,
+                            &mut usage_in,
+                            &mut usage_out,
+                            &mut cache_read,
+                            &mut reasoning_tokens,
+                            &mut usage_seen,
+                            &sink,
+                        );
+                    }
+                    ExternalApiFormat::Anthropic => {
+                        if let Some(err_msg) = process_anthropic_event(
+                            &event,
+                            &mut assistant,
+                            &mut thinking,
+                            &mut finish_reason,
+                            &mut usage_in,
+                            &mut usage_out,
+                            &mut cache_read,
+                            &mut usage_seen,
+                            &sink,
+                        ) {
+                            if assistant.is_empty() && thinking.is_empty() {
+                                return Err(err_msg);
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -455,6 +586,88 @@ fn process_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn process_anthropic_event(
+    event: &Value,
+    assistant: &mut String,
+    thinking: &mut String,
+    finish_reason: &mut String,
+    usage_in: &mut u64,
+    usage_out: &mut u64,
+    cache_read: &mut u64,
+    usage_seen: &mut bool,
+    sink: &Option<StreamSink>,
+) -> Option<String> {
+    let kind = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match kind {
+        "message_start" => {
+            if let Some(usage) = event.get("message").and_then(|m| m.get("usage")) {
+                if let Some(v) = usage.get("input_tokens").and_then(|x| x.as_u64()) {
+                    *usage_in = v;
+                    *usage_seen = true;
+                }
+                if let Some(v) = usage.get("cache_read_input_tokens").and_then(|x| x.as_u64()) {
+                    *cache_read = v;
+                }
+            }
+        }
+        "content_block_delta" => {
+            if let Some(delta) = event.get("delta") {
+                let delta_type = delta.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                match delta_type {
+                    "text_delta" => {
+                        if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
+                            if !text.is_empty() {
+                                assistant.push_str(text);
+                                if let Some(s) = sink {
+                                    let _ = s.send(StreamEvent::Text(text.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    "thinking_delta" => {
+                        if let Some(text) = delta.get("thinking").and_then(|v| v.as_str()) {
+                            if !text.is_empty() {
+                                thinking.push_str(text);
+                                if let Some(s) = sink {
+                                    let _ = s.send(StreamEvent::Thinking(text.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "message_delta" => {
+            if let Some(sr) = event
+                .get("delta")
+                .and_then(|d| d.get("stop_reason"))
+                .and_then(|v| v.as_str())
+            {
+                if finish_reason.is_empty() {
+                    *finish_reason = sr.to_string();
+                }
+            }
+            if let Some(usage) = event.get("usage") {
+                if let Some(v) = usage.get("output_tokens").and_then(|x| x.as_u64()) {
+                    *usage_out = v;
+                    *usage_seen = true;
+                }
+            }
+        }
+        "error" => {
+            let msg = event
+                .get("error")
+                .and_then(|e| e.get("message").and_then(|m| m.as_str()))
+                .unwrap_or("Ошибка потока Anthropic");
+            return Some(msg.to_string());
+        }
+        _ => {}
+    }
+    None
+}
+
 fn openai_message(m: &NormalizedMessage) -> Value {
     let role = if m.role == "assistant" { "assistant" } else { "user" };
     if m.images.is_empty() {
@@ -472,6 +685,32 @@ fn openai_message(m: &NormalizedMessage) -> Value {
     }
     if parts.is_empty() {
         parts.push(json!({ "type": "text", "text": "" }));
+    }
+    json!({ "role": role, "content": parts })
+}
+
+fn anthropic_message(m: &NormalizedMessage) -> Value {
+    let role = if m.role == "assistant" { "assistant" } else { "user" };
+    if m.images.is_empty() {
+        let text = if m.text.is_empty() { " " } else { m.text.as_str() };
+        return json!({ "role": role, "content": text });
+    }
+    let mut parts: Vec<Value> = Vec::new();
+    for img in &m.images {
+        parts.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": img.mime_type,
+                "data": img.data,
+            }
+        }));
+    }
+    if !m.text.is_empty() {
+        parts.push(json!({ "type": "text", "text": m.text }));
+    }
+    if parts.is_empty() {
+        parts.push(json!({ "type": "text", "text": " " }));
     }
     json!({ "role": role, "content": parts })
 }
@@ -598,6 +837,8 @@ mod tests {
                 base_url: base_url.into(),
                 api_key: Some("test-key".into()),
                 enabled: true,
+                api_format: ExternalApiFormat::Openai,
+                manual_models: Vec::new(),
                 proxy_mode: crate::types::ProxyMode::Disabled,
                 proxy_url: None,
                 extra_headers: Default::default(),
@@ -615,9 +856,141 @@ mod tests {
         let models = backend.warm_up(true).await.expect("warm up");
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].native_id, "mock-model-1");
+        assert!(models[0].gateway_id.starts_with("claude-fable-acp-"));
+        assert!(crate::models::is_claude_desktop_compatible_id(&models[0].gateway_id));
         assert_eq!(models[0].max_input_tokens, 128000);
         assert!(models.iter().any(|m| m.native_id == "vendor/mock-model-2"));
+        assert!(models.iter().all(|m| m.gateway_id.starts_with("claude-fable-acp-")));
         assert!(backend.get_status().await.ready);
+    }
+
+    #[tokio::test]
+    async fn warm_up_falls_back_to_manual_models_when_endpoint_missing() {
+        use axum::{http::StatusCode, routing::get, Router};
+        let app = Router::new().route("/v1/models", get(|| async { StatusCode::NOT_FOUND }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let backend = ExternalBackend::new(
+            ExternalProviderConfig {
+                id: "manual".into(),
+                display_name: "Manual".into(),
+                base_url: format!("http://{addr}"),
+                api_key: None,
+                enabled: true,
+                api_format: ExternalApiFormat::Anthropic,
+                manual_models: vec![crate::types::ExternalManualModel {
+                    id: "claude-sonnet-4-5".into(),
+                    name: Some("My Sonnet".into()),
+                }],
+                proxy_mode: crate::types::ProxyMode::Disabled,
+                proxy_url: None,
+                extra_headers: Default::default(),
+                max_output_tokens: None,
+            },
+            settings,
+            log,
+        );
+        let models = backend.warm_up(true).await.expect("manual fallback");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].native_id, "claude-sonnet-4-5");
+        assert_eq!(models[0].display_name, "My Sonnet");
+        assert!(models[0].gateway_id.starts_with("claude-fable-acp-"));
+        assert!(crate::models::decode_gateway_model_id(&models[0].gateway_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn anthropic_warm_up_and_streaming_turn() {
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+
+        async fn models(headers: HeaderMap) -> Json<Value> {
+            assert_eq!(headers.get("x-api-key").and_then(|v| v.to_str().ok()), Some("ant-key"));
+            assert_eq!(headers.get("anthropic-version").and_then(|v| v.to_str().ok()), Some("2023-06-01"));
+            Json(json!({
+                "data": [
+                    { "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6" }
+                ]
+            }))
+        }
+
+        async fn messages(headers: HeaderMap) -> impl axum::response::IntoResponse {
+            assert_eq!(headers.get("x-api-key").and_then(|v| v.to_str().ok()), Some("ant-key"));
+            let events = [
+                json!({"type":"message_start","message":{"usage":{"input_tokens":20,"cache_read_input_tokens":5}}}),
+                json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"дума"}}),
+                json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"Готово"}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}),
+                json!({"type":"message_stop"}),
+            ];
+            let mut body = String::new();
+            for e in events {
+                body.push_str(&format!("data: {e}\n\n"));
+            }
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], body)
+        }
+
+        let app = Router::new()
+            .route("/v1/models", get(models))
+            .route("/v1/messages", post(messages));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let backend = ExternalBackend::new(
+            ExternalProviderConfig {
+                id: "ant".into(),
+                display_name: "Anthropic Custom".into(),
+                base_url: format!("http://{addr}"),
+                api_key: Some("ant-key".into()),
+                enabled: true,
+                api_format: ExternalApiFormat::Anthropic,
+                manual_models: Vec::new(),
+                proxy_mode: crate::types::ProxyMode::Disabled,
+                proxy_url: None,
+                extra_headers: Default::default(),
+                max_output_tokens: None,
+            },
+            settings,
+            log,
+        );
+
+        let listed = backend.warm_up(true).await.expect("anthropic warm_up");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].display_name, "Claude Opus 4.6");
+        assert!(listed[0].gateway_id.starts_with("claude-fable-acp-"));
+
+        let req = UnifiedTurnRequest {
+            model: Some("claude-opus-4-6".into()),
+            system: "sys".into(),
+            messages: vec![NormalizedMessage {
+                role: "user".into(),
+                text: "hi".into(),
+                images: vec![],
+            }],
+            requested_effort: Some(ThoughtLevel::Medium),
+            thinking_disabled: false,
+            thinking_budget: None,
+            requested_speed: None,
+            cwd: None,
+        };
+        let turn = backend
+            .run_turn("claude-opus-4-6", &req, None, None)
+            .await
+            .expect("anthropic turn");
+        assert_eq!(turn.assistant_text, "Готово");
+        assert_eq!(turn.thinking_text, "дума");
+        assert_eq!(turn.usage.input_tokens, 20);
+        assert_eq!(turn.usage.output_tokens, 7);
+        assert_eq!(turn.usage.cache_read_tokens, 5);
     }
 
     #[tokio::test]

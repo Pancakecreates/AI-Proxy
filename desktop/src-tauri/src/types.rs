@@ -274,6 +274,27 @@ impl Default for ProxyMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalApiFormat {
+    Openai,
+    Anthropic,
+}
+
+impl Default for ExternalApiFormat {
+    fn default() -> Self {
+        Self::Openai
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalManualModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalProviderConfig {
@@ -284,6 +305,10 @@ pub struct ExternalProviderConfig {
     pub api_key: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub api_format: ExternalApiFormat,
+    #[serde(default)]
+    pub manual_models: Vec<ExternalManualModel>,
     #[serde(default)]
     pub proxy_mode: ProxyMode,
     #[serde(default)]
