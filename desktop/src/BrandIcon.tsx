@@ -46,6 +46,25 @@ const SparkGlyph: React.FC<{ size: number }> = ({ size }) => (
   </svg>
 );
 
+export function resolveBackendBrand(kind: string, ...hints: Array<string | null | undefined>): string {
+  const normalizedKind = kind.trim().toLowerCase();
+  if (normalizedKind !== "custom" && normalizedKind !== "external" && normalizedKind in BRAND_FILES) {
+    return normalizedKind;
+  }
+
+  for (const hint of hints) {
+    if (!hint) continue;
+    const tokens = hint.toLowerCase().split(/[^a-z0-9-]+/).filter(Boolean);
+    for (const token of tokens) {
+      if (token in BRAND_FILES) {
+        return token;
+      }
+    }
+  }
+
+  return normalizedKind || kind;
+}
+
 export const BrandIcon: React.FC<BrandIconProps> = ({ brand, size = 18, className = "" }) => {
   const key = brand.toLowerCase();
   const asset = BRAND_FILES[key];
