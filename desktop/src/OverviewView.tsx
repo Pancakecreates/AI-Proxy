@@ -13,6 +13,8 @@ interface OverviewViewProps {
   usage: UsageSummary | null;
   onWarmUp: () => void;
   warmingUp: boolean;
+  onWarmUpBackend: (backendKey: string) => void;
+  warmingUpBackendKey: string | null;
   onNavigate: (tab: string) => void;
 }
 
@@ -210,6 +212,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   usage,
   onWarmUp,
   warmingUp,
+  onWarmUpBackend,
+  warmingUpBackendKey,
   onNavigate,
 }) => {
   const { t, lang } = useI18n();
@@ -353,6 +357,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       danger={Boolean(b.error)}
                       label={b.error ? t("Ошибка") : b.ready ? t("Готов") : t("Спит")}
                     />
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => onWarmUpBackend(b.key)}
+                      disabled={warmingUp || warmingUpBackendKey !== null}
+                      title={t("Обновить модели провайдера")}
+                      aria-label={t("Обновить модели провайдера")}
+                      className="text-[var(--fg-subtle)] hover:text-[var(--fg)]"
+                    >
+                      <RefreshCw className={`size-3 ${warmingUpBackendKey === b.key ? "animate-spin" : ""}`} />
+                    </Button>
                   </div>
                 </div>
               ))

@@ -2,7 +2,7 @@ use crate::acp_client::{AcpBackend, AcpEndpointConfig, LogFn, StreamSink};
 use crate::cancel::CancelToken;
 use crate::codex_client::CodexBackend;
 use crate::external_client::ExternalBackend;
-use crate::discovery::{resolve_runtime_executable, ANTIGRAVITY_BINARY_NAMES};
+use crate::discovery::{resolve_cursor_executable, resolve_runtime_executable, ANTIGRAVITY_BINARY_NAMES};
 use crate::models::{
     assign_unique_display_names, decode_gateway_model_id, peel_effort_and_speed_suffixes,
     strip_revision_date_suffix, to_gateway_model_id,
@@ -1300,7 +1300,7 @@ impl BackendRouter {
             push_acp(&mut next, &self.settings, &self.log, &s, exe, AcpBase {
                 provider: "grok",
                 kind: BackendKind::Grok,
-                label: "Grok",
+                label: "Grok Build",
                 args: vec![
                     "--no-auto-update".into(),
                     "--permission-mode".into(),
@@ -1376,7 +1376,7 @@ impl BackendRouter {
         }
 
         if s.enable_cursor {
-            let exe = resolve_runtime_executable("cursor", &["cursor-agent", "agent"], s.cursor_path.as_deref());
+            let exe = resolve_cursor_executable(s.cursor_path.as_deref());
             push_acp(&mut next, &self.settings, &self.log, &s, exe, AcpBase {
                 provider: "cursor",
                 kind: BackendKind::Cursor,
@@ -1543,6 +1543,22 @@ impl BackendRouter {
         });
         join_all(tasks).await;
         self.list_models().await
+    }
+
+    pub async fn warm_up_one(&self, backend_key: &str, force: bool) -> Result<Vec<BackendModelEntry>, String> {
+        let _lock = self.warmup_lock.lock().await;
+        let target = self
+            .backends
+            .read()
+            .await
+            .iter()
+            .find(|b| b.key() == backend_key)
+            .cloned()
+            .ok_or_else(|| format!("Бэкенд «{backend_key}» не найден"))?;
+        if let Err(e) = target.warm_up(force).await {
+            (self.log)("warn", target.key(), &format!("Ошибка прогрева: {e}"));
+        }
+        Ok(self.list_models().await)
     }
 
     pub async fn list_models(&self) -> Vec<BackendModelEntry> {

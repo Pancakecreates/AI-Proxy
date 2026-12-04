@@ -385,6 +385,8 @@ const content = () => {
           usage={usage}
           onWarmUp={() => {}}
           warmingUp={false}
+          onWarmUpBackend={() => {}}
+          warmingUpBackendKey={null}
           onNavigate={() => {}}
         />
       );

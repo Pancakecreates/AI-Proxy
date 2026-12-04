@@ -438,6 +438,7 @@ pub fn run() {
             commands::stop_proxy,
             commands::restart_proxy,
             commands::warm_up_backends,
+            commands::warm_up_backend,
             commands::list_models,
             commands::get_settings,
             commands::save_settings,

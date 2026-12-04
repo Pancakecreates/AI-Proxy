@@ -118,6 +118,38 @@ pub fn resolve_runtime_executable(
     None
 }
 
+/// Grok Build ships `agent.exe` alongside `grok.exe` inside `~/.grok/bin/`.
+/// Reject that binary when probing for Cursor's `agent`, otherwise AI-Proxy
+/// treats Grok Build as Cursor Agent and tries to launch `agent acp`.
+fn is_grok_build_binary(path: &Path) -> bool {
+    let in_grok_dir = path
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".grok"));
+    let has_grok_sibling = path
+        .parent()
+        .map(|dir| dir.join("grok.exe").exists() || dir.join("grok").exists())
+        .unwrap_or(false);
+    in_grok_dir || has_grok_sibling
+}
+
+pub fn resolve_cursor_executable(explicit: Option<&str>) -> Option<String> {
+    if let Some(cand) = explicit {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(p) = resolve_runtime_executable("cursor", &["cursor-agent"], None) {
+        return Some(p);
+    }
+    if let Some(p) = crate::procenv::resolve_executable("agent") {
+        if !is_grok_build_binary(&p) {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
 pub fn read_antigravity_account_email(app_data_path: &Path) -> Option<String> {
     let token_file = app_data_path.join("antigravity-oauth-token");
     let raw = fs::read_to_string(token_file).ok()?;
@@ -250,7 +282,7 @@ pub fn detect_all_runtimes(settings: &AppSettings) -> DetectedRuntimes {
         grok_path: resolve_runtime_executable("grok", &["grok"], settings.grok_path.as_deref()),
         codex_path: resolve_runtime_executable("codex", &["codex"], settings.codex_path.as_deref()),
         copilot_path: resolve_runtime_executable("copilot", &["copilot"], settings.copilot_path.as_deref()),
-        cursor_path: resolve_runtime_executable("cursor", &["cursor-agent", "agent"], settings.cursor_path.as_deref()),
+        cursor_path: resolve_cursor_executable(settings.cursor_path.as_deref()),
         cline_path: resolve_runtime_executable("cline", &["cline"], settings.cline_path.as_deref()),
         mistral_path: resolve_runtime_executable("mistral", &["vibe-acp", "vibe"], settings.mistral_path.as_deref()),
         kimi_path: resolve_runtime_executable("kimi", &["kimi"], settings.kimi_path.as_deref()),
@@ -261,8 +293,15 @@ pub fn detect_all_runtimes(settings: &AppSettings) -> DetectedRuntimes {
 
 #[cfg(test)]
 mod tests {
-    use super::simplify_unc_path;
+    use super::{is_grok_build_binary, simplify_unc_path};
     use std::path::Path;
+
+    #[test]
+    fn ignores_grok_build_agent_binary() {
+        assert!(is_grok_build_binary(Path::new(r"C:\Users\Admin\.grok\bin\agent.exe")));
+        assert!(is_grok_build_binary(Path::new("/home/user/.grok/bin/agent")));
+        assert!(!is_grok_build_binary(Path::new(r"C:\Users\Admin\AppData\Local\cursor\agent.exe")));
+    }
 
     #[test]
     fn strips_windows_extended_length_prefix() {

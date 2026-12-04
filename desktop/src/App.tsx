@@ -98,6 +98,7 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
   const [runtimes, setRuntimes] = useState<DetectedRuntimes | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [warmingUp, setWarmingUp] = useState(false);
+  const [warmingUpBackendKey, setWarmingUpBackendKey] = useState<string | null>(null);
   const [chatPreselectModel, setChatPreselectModel] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadState | null>(null);
@@ -304,6 +305,17 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
     }
   };
 
+  const handleWarmUpBackend = async (backendKey: string) => {
+    setWarmingUpBackendKey(backendKey);
+    try {
+      const m = await invoke<BackendModelEntry[]>("warm_up_backend", { backendKey, force: true });
+      setModels(m);
+      setStatus(await invoke<ProxyRuntimeStatus>("get_proxy_status"));
+    } finally {
+      setWarmingUpBackendKey(null);
+    }
+  };
+
   const handleToggleAutostart = async (enabled: boolean) => {
     await invoke("set_autostart", { enabled });
   };
@@ -413,6 +425,8 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
               usage={usage}
               onWarmUp={handleWarmUp}
               warmingUp={warmingUp}
+              onWarmUpBackend={handleWarmUpBackend}
+              warmingUpBackendKey={warmingUpBackendKey}
               onNavigate={(tb) => setTab(tb as TabId)}
             />
           )}

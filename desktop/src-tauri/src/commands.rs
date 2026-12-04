@@ -262,6 +262,18 @@ pub async fn warm_up_backends(
 }
 
 #[tauri::command]
+pub async fn warm_up_backend(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    backend_key: String,
+    force: bool,
+) -> Result<Vec<BackendModelEntry>, String> {
+    let models = state.router.warm_up_one(&backend_key, force).await?;
+    let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
+    Ok(models)
+}
+
+#[tauri::command]
 pub async fn list_models(state: State<'_, Arc<AppState>>) -> Result<Vec<BackendModelEntry>, String> {
     Ok(state.router.list_models().await)
 }
