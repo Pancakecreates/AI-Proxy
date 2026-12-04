@@ -375,6 +375,8 @@ fn counting_sink(
                 crate::acp_client::StreamEvent::Text(t) => !t.is_empty(),
                 crate::acp_client::StreamEvent::Thinking(t) => !t.is_empty(),
                 crate::acp_client::StreamEvent::Usage { .. } => false,
+                crate::acp_client::StreamEvent::ThinkingSignature(_) => false,
+                crate::acp_client::StreamEvent::ToolUse { .. } => true,
             };
             if is_content {
                 counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2514,12 +2516,14 @@ mod tests {
                 role: "user".into(),
                 text: text.into(),
                 images: vec![],
+                ..Default::default()
             }],
             requested_effort: None,
             thinking_disabled: false,
             thinking_budget: None,
             requested_speed: None,
             cwd: None,
+            ..Default::default()
         }
     }
 
@@ -2963,6 +2967,7 @@ mod tests {
                         role: "user".into(),
                         text: t.to_string(),
                         images: vec![],
+                        ..Default::default()
                     })
                     .collect(),
                 requested_effort: None,
@@ -2970,6 +2975,7 @@ mod tests {
                 thinking_budget: None,
                 requested_speed: None,
                 cwd: None,
+                ..Default::default()
             }
         }
         let turn1 = flex_conversation_key(&req_with(&["привет"]));

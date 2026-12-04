@@ -1532,6 +1532,7 @@ pub async fn send_chat_message(
             role: m.role.clone(),
             text: m.content.clone(),
             images: Vec::new(),
+            ..Default::default()
         })
         .collect();
 
@@ -1545,6 +1546,7 @@ pub async fn send_chat_message(
         thinking_budget: None,
         requested_speed: None,
         cwd: None,
+        ..Default::default()
     };
 
     let mut est_chars = system_prompt.len();
@@ -1571,6 +1573,15 @@ pub async fn send_chat_message(
                     partial_stream.lock().await.note_streamed_text(chunk.len());
                     let _ = app_stream.emit("chat-stream", json!({ "chatId": cid_stream, "kind": "text", "chunk": chunk }));
                 }
+                // В песочнице инструменты не выполняются — вызов upstream'а
+                // показываем текстом, чтобы пользователь видел, что модель
+                // хотела сделать.
+                StreamEvent::ToolUse { name, input_json, .. } => {
+                    partial_stream.lock().await.note_streamed_text(input_json.len());
+                    let chunk = format!("\n\n[Tool Call: {name}]\n{input_json}");
+                    let _ = app_stream.emit("chat-stream", json!({ "chatId": cid_stream, "kind": "text", "chunk": chunk }));
+                }
+                StreamEvent::ThinkingSignature(_) => {}
                 StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
                     partial_stream.lock().await.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                     let _ = app_stream.emit("chat-stream", json!({ "chatId": cid_stream, "kind": "usage", "inputTokens": input_tokens, "outputTokens": output_tokens }));

@@ -926,7 +926,7 @@ impl CodexBackend {
         let fingerprints: Vec<String> = req
             .messages
             .iter()
-            .map(|m| message_fingerprint(&m.role, &m.text, m.images.len()))
+            .map(|m| message_fingerprint(&m.role, &m.flattened_text(), m.images.len()))
             .collect();
 
         let model_rec = self
@@ -1016,15 +1016,17 @@ impl CodexBackend {
         let mut text_chunks = Vec::new();
         let mut images = Vec::new();
         if delta.len() == 1 && delta[0].role == "user" {
-            if !delta[0].text.is_empty() {
-                text_chunks.push(delta[0].text.clone());
+            let flat = delta[0].flattened_text();
+            if !flat.is_empty() {
+                text_chunks.push(flat);
             }
             images.extend(delta[0].images.clone());
         } else {
             for m in delta {
                 let lbl = if m.role == "assistant" { "Assistant" } else { "User" };
-                if !m.text.is_empty() {
-                    text_chunks.push(format!("[{lbl}]\n{}", m.text));
+                let flat = m.flattened_text();
+                if !flat.is_empty() {
+                    text_chunks.push(format!("[{lbl}]\n{flat}"));
                 }
                 images.extend(m.images.clone());
             }
@@ -1184,6 +1186,8 @@ impl CodexBackend {
                     },
                     assistant_text: st.assistant_text,
                     thinking_text: st.thinking_text,
+                    tool_calls: Vec::new(),
+                    thinking_signature: None,
                 })
             }
             Err(e) => {
@@ -1528,12 +1532,14 @@ base_url = "https://api.example.com/v1"
                     role: "user".into(),
                     text: "start".into(),
                     images: Vec::new(),
+                    ..Default::default()
                 }],
                 requested_effort: None,
                 thinking_disabled: false,
                 thinking_budget: None,
                 requested_speed: None,
                 cwd: Some(std::env::temp_dir().to_string_lossy().to_string()),
+                ..Default::default()
             };
             backend.run_turn("fake-model", &req, sink, Some(cancel)).await
         })

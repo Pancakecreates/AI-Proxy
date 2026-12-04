@@ -7,7 +7,9 @@ use crate::models::{
 use crate::pricing::{calculate_costs, error_turn_counters, estimate_tokens_from_chars};
 use crate::router::{BackendRouter, RunTurnError, RunTurnOutput};
 use crate::types::{
-    AppSettings, ImageAttachment, NormalizedMessage, PartialUsage, RequestLogEntry, SpeedMode, UnifiedTurnRequest,
+    AppSettings, ImageAttachment, NormalizedMessage, NormalizedThinkingBlock, NormalizedTool,
+    NormalizedToolCall, NormalizedToolChoice, NormalizedToolResult, PartialUsage, RequestLogEntry,
+    SpeedMode, UnifiedTurnRequest, THINKING_SIGNATURE_PLACEHOLDER,
 };
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -25,13 +27,11 @@ use std::time::Instant;
 use tokio::sync::{mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
-// Anthropic thinking blocks carry a server-generated cryptographic signature.
-// The proxy terminates the protocol on both ends and strips inbound thinking
-// blocks from history, so the signature is never validated by anyone — but
-// clients parse the field structurally, so a syntactically valid placeholder
-// is emitted for protocol compliance.
-const THINKING_SIGNATURE_PLACEHOLDER: &str =
-    "ErcBCkYIAxgCIkA3cHJveHktdGVybWluYXRlZC10aGlua2luZy1ibG9jay1zaWduYXR1cmUtcGxhY2Vob2xkZXISAA==";
+// Подпись-заглушка вынесена в types.rs: Anthropic thinking blocks несут
+// криптографическую подпись сервера. Прокси отдаёт клиенту настоящую подпись,
+// если её прислал upstream, а иначе заглушку — она синтаксически валидна для
+// клиентов, но при проксировании обратно в Anthropic-формат такие блоки
+// отбрасываются.
 
 #[derive(Clone)]
 pub struct HttpSharedState {
@@ -198,18 +198,31 @@ fn extract_anthropic_system(val: Option<&Value>) -> String {
     parts.join("\n\n").trim().to_string()
 }
 
-fn normalize_anthropic_content(val: Option<&Value>) -> (String, Vec<ImageAttachment>) {
+/// Результат разбора content'а Anthropic-сообщения: чистый текст без
+/// tool-маркеров плюс структурированные инструментные данные. Для executor
+/// бэкендов текст восстанавливается через NormalizedMessage::flattened_text.
+#[derive(Default)]
+struct AnthropicContent {
+    text: String,
+    images: Vec<ImageAttachment>,
+    thinking_blocks: Vec<NormalizedThinkingBlock>,
+    tool_calls: Vec<NormalizedToolCall>,
+    tool_results: Vec<NormalizedToolResult>,
+}
+
+fn normalize_anthropic_content(val: Option<&Value>) -> AnthropicContent {
+    let mut out = AnthropicContent::default();
     let Some(v) = val else {
-        return (String::new(), Vec::new());
+        return out;
     };
     if let Some(s) = v.as_str() {
-        return (s.to_string(), Vec::new());
+        out.text = s.to_string();
+        return out;
     }
     let Some(arr) = v.as_array() else {
-        return (String::new(), Vec::new());
+        return out;
     };
     let mut text_parts = Vec::new();
-    let mut images = Vec::new();
     for block in arr {
         let kind = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match kind {
@@ -226,7 +239,7 @@ fn normalize_anthropic_content(val: Option<&Value>) -> (String, Vec<ImageAttachm
                                 .get("media_type")
                                 .and_then(|m| m.as_str())
                                 .unwrap_or("image/png");
-                            images.push(ImageAttachment {
+                            out.images.push(ImageAttachment {
                                 data: data.to_string(),
                                 mime_type: mime.to_string(),
                             });
@@ -234,22 +247,133 @@ fn normalize_anthropic_content(val: Option<&Value>) -> (String, Vec<ImageAttachm
                     }
                 }
             }
+            "thinking" => {
+                let text = block.get("thinking").and_then(|x| x.as_str()).unwrap_or("");
+                if !text.is_empty() {
+                    out.thinking_blocks.push(NormalizedThinkingBlock {
+                        text: text.to_string(),
+                        signature: block
+                            .get("signature")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    });
+                }
+            }
             "tool_use" => {
                 let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
                 let inp = block.get("input").cloned().unwrap_or(json!({}));
-                text_parts.push(format!("[Tool Call: {name}]\n{inp}"));
+                out.tool_calls.push(NormalizedToolCall {
+                    id: block
+                        .get("id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    name: name.to_string(),
+                    input_json: inp.to_string(),
+                });
             }
             "tool_result" => {
                 let is_err = block.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false);
-                let (nested_txt, nested_imgs) = normalize_anthropic_content(block.get("content"));
-                let prefix = if is_err { "[Tool Error]" } else { "[Tool Result]" };
-                text_parts.push(format!("{prefix}\n{nested_txt}"));
-                images.extend(nested_imgs);
+                let nested = normalize_anthropic_content(block.get("content"));
+                out.tool_results.push(NormalizedToolResult {
+                    tool_use_id: block
+                        .get("tool_use_id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    text: nested.text,
+                    is_error: is_err,
+                });
+                out.images.extend(nested.images);
             }
             _ => {}
         }
     }
-    (text_parts.join("\n\n").trim().to_string(), images)
+    out.text = text_parts.join("\n\n").trim().to_string();
+    out
+}
+
+/// tools из Anthropic-запроса: массив {name, description?, input_schema}.
+fn parse_anthropic_tools(val: Option<&Value>) -> Vec<NormalizedTool> {
+    let mut out = Vec::new();
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for t in arr {
+        let Some(name) = t.get("name").and_then(|n| n.as_str()) else {
+            continue;
+        };
+        out.push(NormalizedTool {
+            name: name.to_string(),
+            description: t
+                .get("description")
+                .and_then(|d| d.as_str())
+                .unwrap_or("")
+                .to_string(),
+            input_schema: t.get("input_schema").cloned().unwrap_or(json!({ "type": "object" })),
+        });
+    }
+    out
+}
+
+/// tools из OpenAI-запросов. Chat Completions кладёт описание внутрь
+/// function{}, Responses API — плоско рядом с type:"function".
+fn parse_openai_tools(val: Option<&Value>) -> Vec<NormalizedTool> {
+    let mut out = Vec::new();
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for t in arr {
+        let f = t.get("function").unwrap_or(t);
+        let Some(name) = f.get("name").and_then(|n| n.as_str()) else {
+            continue;
+        };
+        out.push(NormalizedTool {
+            name: name.to_string(),
+            description: f
+                .get("description")
+                .and_then(|d| d.as_str())
+                .unwrap_or("")
+                .to_string(),
+            input_schema: f
+                .get("parameters")
+                .or_else(|| f.get("input_schema"))
+                .cloned()
+                .unwrap_or(json!({ "type": "object" })),
+        });
+    }
+    out
+}
+
+fn parse_anthropic_tool_choice(val: Option<&Value>) -> Option<NormalizedToolChoice> {
+    let v = val?;
+    match v.get("type").and_then(|t| t.as_str())? {
+        "auto" => Some(NormalizedToolChoice::Auto),
+        "none" => Some(NormalizedToolChoice::None),
+        "any" => Some(NormalizedToolChoice::Any),
+        "tool" => v
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map(|n| NormalizedToolChoice::Tool(n.to_string())),
+        _ => None,
+    }
+}
+
+fn parse_openai_tool_choice(val: Option<&Value>) -> Option<NormalizedToolChoice> {
+    let v = val?;
+    if let Some(s) = v.as_str() {
+        return match s {
+            "auto" => Some(NormalizedToolChoice::Auto),
+            "none" => Some(NormalizedToolChoice::None),
+            "required" => Some(NormalizedToolChoice::Any),
+            _ => None,
+        };
+    }
+    v.get("function")
+        .and_then(|f| f.get("name"))
+        .and_then(|n| n.as_str())
+        .map(|n| NormalizedToolChoice::Tool(n.to_string()))
 }
 
 fn normalize_openai_content(val: Option<&Value>) -> (String, Vec<ImageAttachment>) {
@@ -295,10 +419,22 @@ fn normalize_openai_content(val: Option<&Value>) -> (String, Vec<ImageAttachment
     (text_parts.join("\n\n").trim().to_string(), images)
 }
 
+/// Канонический (Anthropic-стиль) stop_reason в словарь OpenAI Chat.
+fn openai_finish_reason(stop_reason: &str) -> &'static str {
+    match stop_reason {
+        "max_tokens" => "length",
+        "tool_use" => "tool_calls",
+        _ => "stop",
+    }
+}
+
 fn estimate_request_chars(req: &UnifiedTurnRequest) -> usize {
     let mut c = req.system.len();
     for m in &req.messages {
-        c += m.text.len() + m.images.len() * 2800;
+        c += m.flattened_text().len() + m.images.len() * 2800;
+    }
+    for t in &req.tools {
+        c += t.name.len() + t.description.len() + t.input_schema.to_string().len();
     }
     c
 }
@@ -460,10 +596,18 @@ async fn count_tokens_handler(
     let mut msg_len = 0usize;
     if let Some(arr) = parsed.get("messages").and_then(|v| v.as_array()) {
         for m in arr {
-            let (t, imgs) = normalize_anthropic_content(m.get("content"));
-            msg_len += t.len() + imgs.len() * 2800;
+            let c = normalize_anthropic_content(m.get("content"));
+            msg_len += c.text.len()
+                + c.images.len() * 2800
+                + c.tool_calls.iter().map(|t| t.input_json.len() + t.name.len()).sum::<usize>()
+                + c.tool_results.iter().map(|t| t.text.len()).sum::<usize>()
+                + c.thinking_blocks.iter().map(|t| t.text.len()).sum::<usize>();
         }
     }
+    msg_len += parse_anthropic_tools(parsed.get("tools"))
+        .iter()
+        .map(|t| t.name.len() + t.description.len() + t.input_schema.to_string().len())
+        .sum::<usize>();
     Json(json!({ "input_tokens": estimate_tokens_from_chars(sys_len + msg_len).max(1) })).into_response()
 }
 
@@ -503,10 +647,24 @@ async fn anthropic_messages_handler(
         .iter()
         .map(|m| {
             let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user").to_string();
-            let (text, images) = normalize_anthropic_content(m.get("content"));
-            NormalizedMessage { role, text, images }
+            let c = normalize_anthropic_content(m.get("content"));
+            NormalizedMessage {
+                role,
+                text: c.text,
+                images: c.images,
+                thinking_blocks: c.thinking_blocks,
+                tool_calls: c.tool_calls,
+                tool_results: c.tool_results,
+            }
         })
         .collect();
+
+    let tools = parse_anthropic_tools(parsed.get("tools"));
+    let tool_choice = parse_anthropic_tool_choice(parsed.get("tool_choice"));
+    let max_tokens = parsed
+        .get("max_tokens")
+        .and_then(|v| v.as_u64())
+        .map(|v| v.min(u32::MAX as u64) as u32);
 
     let prompt_preview = messages
         .last()
@@ -543,6 +701,9 @@ async fn anthropic_messages_handler(
         thinking_budget,
         requested_speed: None,
         cwd: cwd_hdr,
+        tools,
+        tool_choice,
+        max_tokens,
     };
     let est_in_chars = estimate_request_chars(&unified);
     let is_stream = parsed.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -562,11 +723,19 @@ async fn anthropic_messages_handler(
                     content.push(json!({
                         "type": "thinking",
                         "thinking": res.thinking_text,
-                        "signature": THINKING_SIGNATURE_PLACEHOLDER
+                        "signature": res.thinking_signature.as_deref().unwrap_or(THINKING_SIGNATURE_PLACEHOLDER)
                     }));
                 }
                 if !res.assistant_text.is_empty() {
                     content.push(json!({ "type": "text", "text": res.assistant_text }));
+                }
+                for call in &res.tool_calls {
+                    content.push(json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": serde_json::from_str::<Value>(&call.input_json).unwrap_or(json!({})),
+                    }));
                 }
 
                 let in_tok = if res.usage.input_tokens > 0 {
@@ -685,20 +854,27 @@ async fn anthropic_messages_handler(
             let mut latest_in = 0u64;
             let mut latest_out = 0u64;
             let mut partial = PartialUsage::default();
+            // Настоящая подпись thinking-блока от upstream'а; consume'ится
+            // при закрытии блока, вместо неё — заглушка.
+            let mut thinking_sig: Option<String> = None;
             let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             keepalive.tick().await;
 
             let close_block = |sse_tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
                                active_type: &mut Option<&'static str>,
-                               active_idx: usize| {
+                               active_idx: usize,
+                               thinking_sig: &mut Option<String>| {
                 if let Some(kind) = *active_type {
                     if kind == "thinking" {
+                        let sig = thinking_sig
+                            .take()
+                            .unwrap_or_else(|| THINKING_SIGNATURE_PLACEHOLDER.to_string());
                         let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                             json!({
                                 "type": "content_block_delta",
                                 "index": active_idx,
-                                "delta": { "type": "signature_delta", "signature": THINKING_SIGNATURE_PLACEHOLDER }
+                                "delta": { "type": "signature_delta", "signature": sig }
                             }).to_string()
                         )));
                     }
@@ -713,11 +889,12 @@ async fn anthropic_messages_handler(
                                 sse_tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
                                 next_idx: &mut usize,
                                 active_type: &mut Option<&'static str>,
-                                active_idx: &mut usize| {
+                                active_idx: &mut usize,
+                                thinking_sig: &mut Option<String>| {
                 if *active_type == Some(kind) {
                     return;
                 }
-                close_block(sse_tx, active_type, *active_idx);
+                close_block(sse_tx, active_type, *active_idx, thinking_sig);
                 *active_idx = *next_idx;
                 *next_idx += 1;
                 *active_type = Some(kind);
@@ -733,6 +910,42 @@ async fn anthropic_messages_handler(
                         "content_block": cb
                     })
                     .to_string(),
+                )));
+            };
+
+            // Завершённый вызов инструмента уходит цельным tool_use блоком:
+            // start с id/name, одна input_json_delta с собранными аргументами,
+            // stop. Прогрессивной сборки аргументов нет — upstream-парсер
+            // отдаёт вызов уже целиком.
+            let emit_tool_use = |sse_tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
+                                 next_idx: &mut usize,
+                                 active_type: &mut Option<&'static str>,
+                                 active_idx: &mut usize,
+                                 thinking_sig: &mut Option<String>,
+                                 id: &str,
+                                 name: &str,
+                                 input_json: &str| {
+                close_block(sse_tx, active_type, *active_idx, thinking_sig);
+                let idx = *next_idx;
+                *next_idx += 1;
+                let args = if input_json.is_empty() { "{}" } else { input_json };
+                let _ = sse_tx.send(Ok(Event::default().event("content_block_start").data(
+                    json!({
+                        "type": "content_block_start",
+                        "index": idx,
+                        "content_block": { "type": "tool_use", "id": id, "name": name }
+                    })
+                    .to_string(),
+                )));
+                let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
+                    json!({
+                        "type": "content_block_delta",
+                        "index": idx,
+                        "delta": { "type": "input_json_delta", "partial_json": args }
+                    }).to_string()
+                )));
+                let _ = sse_tx.send(Ok(Event::default().event("content_block_stop").data(
+                    json!({ "type": "content_block_stop", "index": idx }).to_string(),
                 )));
             };
 
@@ -754,7 +967,7 @@ async fn anthropic_messages_handler(
                         match ev {
                             Some(StreamEvent::Thinking(chunk)) if !thinking_disabled && !chunk.is_empty() => {
                                 partial.note_streamed_text(chunk.len());
-                                ensure_block("thinking", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
+                                ensure_block("thinking", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx, &mut thinking_sig);
                                 let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                                     json!({
                                         "type": "content_block_delta",
@@ -763,9 +976,12 @@ async fn anthropic_messages_handler(
                                     }).to_string()
                                 )));
                             }
+                            Some(StreamEvent::ThinkingSignature(sig)) if !thinking_disabled => {
+                                thinking_sig = Some(sig);
+                            }
                             Some(StreamEvent::Text(chunk)) if !chunk.is_empty() => {
                                 partial.note_streamed_text(chunk.len());
-                                ensure_block("text", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
+                                ensure_block("text", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx, &mut thinking_sig);
                                 let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                                     json!({
                                         "type": "content_block_delta",
@@ -773,6 +989,10 @@ async fn anthropic_messages_handler(
                                         "delta": { "type": "text_delta", "text": chunk }
                                     }).to_string()
                                 )));
+                            }
+                            Some(StreamEvent::ToolUse { id, name, input_json }) => {
+                                partial.note_streamed_text(input_json.len());
+                                emit_tool_use(&sse_tx, &mut next_idx, &mut active_type, &mut active_idx, &mut thinking_sig, &id, &name, &input_json);
                             }
                             Some(StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu }) => {
                                 latest_in = input_tokens;
@@ -796,7 +1016,7 @@ async fn anthropic_messages_handler(
                 match ev {
                     StreamEvent::Thinking(chunk) if !thinking_disabled && !chunk.is_empty() => {
                         partial.note_streamed_text(chunk.len());
-                        ensure_block("thinking", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
+                        ensure_block("thinking", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx, &mut thinking_sig);
                         let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                             json!({
                                 "type": "content_block_delta",
@@ -805,9 +1025,14 @@ async fn anthropic_messages_handler(
                             }).to_string()
                         )));
                     }
+                    StreamEvent::ThinkingSignature(sig) => {
+                        if !thinking_disabled {
+                            thinking_sig = Some(sig);
+                        }
+                    }
                     StreamEvent::Text(chunk) if !chunk.is_empty() => {
                         partial.note_streamed_text(chunk.len());
-                        ensure_block("text", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx);
+                        ensure_block("text", &sse_tx, &mut next_idx, &mut active_type, &mut active_idx, &mut thinking_sig);
                         let _ = sse_tx.send(Ok(Event::default().event("content_block_delta").data(
                             json!({
                                 "type": "content_block_delta",
@@ -815,6 +1040,10 @@ async fn anthropic_messages_handler(
                                 "delta": { "type": "text_delta", "text": chunk }
                             }).to_string()
                         )));
+                    }
+                    StreamEvent::ToolUse { id, name, input_json } => {
+                        partial.note_streamed_text(input_json.len());
+                        emit_tool_use(&sse_tx, &mut next_idx, &mut active_type, &mut active_idx, &mut thinking_sig, &id, &name, &input_json);
                     }
                     StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
                         latest_in = input_tokens;
@@ -832,7 +1061,7 @@ async fn anthropic_messages_handler(
                     let blabel = out.backend_label;
                     let bkind = out.backend_kind;
                     let eff = out.effective_effort;
-                    close_block(&sse_tx, &mut active_type, active_idx);
+                    close_block(&sse_tx, &mut active_type, active_idx, &mut thinking_sig);
 
                     let in_tok = if res.usage.input_tokens > 0 {
                         res.usage.input_tokens
@@ -892,7 +1121,7 @@ async fn anthropic_messages_handler(
                     );
                 }
                 Err(err) => {
-                    close_block(&sse_tx, &mut active_type, active_idx);
+                    close_block(&sse_tx, &mut active_type, active_idx, &mut thinking_sig);
                     let _ = sse_tx.send(Ok(Event::default().event("error").data(
                         json!({ "type": "error", "error": { "type": "api_error", "message": err.message } }).to_string()
                     )));
@@ -956,14 +1185,67 @@ async fn openai_chat_handler(
             if !text.is_empty() {
                 sys_parts.push(text);
             }
+        } else if role == "tool" {
+            // Результат инструмента — отдельное сообщение в OpenAI-формате;
+            // нормализуется в user-сообщение с tool_results, склейка в одно
+            // происходит на сериализации в Anthropic-формат.
+            messages.push(NormalizedMessage {
+                role: "user".to_string(),
+                text: String::new(),
+                images,
+                thinking_blocks: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_results: vec![NormalizedToolResult {
+                    tool_use_id: m
+                        .get("tool_call_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    text,
+                    is_error: false,
+                }],
+            });
         } else {
+            let tool_calls = if role == "assistant" {
+                m.get("tool_calls")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|c| {
+                                let f = c.get("function")?;
+                                Some(NormalizedToolCall {
+                                    id: c.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    name: f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    input_json: f
+                                        .get("arguments")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("{}")
+                                        .to_string(),
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             messages.push(NormalizedMessage {
                 role: if role == "assistant" { "assistant" } else { "user" }.to_string(),
                 text,
                 images,
+                thinking_blocks: Vec::new(),
+                tool_calls,
+                tool_results: Vec::new(),
             });
         }
     }
+    let tools = parse_openai_tools(parsed.get("tools"));
+    let tool_choice = parse_openai_tool_choice(parsed.get("tool_choice"));
+    let max_tokens = parsed
+        .get("max_tokens")
+        .or_else(|| parsed.get("max_completion_tokens"))
+        .and_then(|v| v.as_u64())
+        .map(|v| v.min(u32::MAX as u64) as u32);
     let prompt_preview = messages.last().map(|m| m.text.chars().take(180).collect::<String>());
     let requested_effort = normalize_effort_value(
         parsed
@@ -980,6 +1262,9 @@ async fn openai_chat_handler(
         thinking_budget: None,
         requested_speed: None,
         cwd: None,
+        tools,
+        tool_choice,
+        max_tokens,
     };
     let est_in_chars = estimate_request_chars(&unified);
     let is_stream = parsed.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1036,6 +1321,20 @@ async fn openai_chat_handler(
                 if !res.thinking_text.is_empty() {
                     msg_obj["reasoning_content"] = json!(res.thinking_text);
                 }
+                if !res.tool_calls.is_empty() {
+                    msg_obj["tool_calls"] = json!(res
+                        .tool_calls
+                        .iter()
+                        .map(|c| json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": if c.input_json.is_empty() { "{}" } else { c.input_json.as_str() },
+                            }
+                        }))
+                        .collect::<Vec<_>>());
+                }
 
                 Json(json!({
                     "id": req_id,
@@ -1045,7 +1344,7 @@ async fn openai_chat_handler(
                     "choices": [{
                         "index": 0,
                         "message": msg_obj,
-                        "finish_reason": if res.stop_reason == "max_tokens" { "length" } else { "stop" }
+                        "finish_reason": openai_finish_reason(&res.stop_reason)
                     }],
                     "usage": {
                         "prompt_tokens": in_tok,
@@ -1095,6 +1394,7 @@ async fn openai_chat_handler(
             keepalive.tick().await;
             let mut rx_open = true;
             let mut downstream_open = true;
+            let mut tool_idx = 0usize;
             let turn_result;
 
             let _ = sse_tx.send(Ok(Event::default().data(
@@ -1144,6 +1444,34 @@ async fn openai_chat_handler(
                                     }).to_string()
                                 )));
                             }
+                            Some(StreamEvent::ToolUse { id, name, input_json }) => {
+                                partial.note_streamed_text(input_json.len());
+                                let idx = tool_idx;
+                                tool_idx += 1;
+                                let _ = sse_tx.send(Ok(Event::default().data(
+                                    json!({
+                                        "id": req_id_bg,
+                                        "object": "chat.completion.chunk",
+                                        "created": created,
+                                        "model": model_label_bg,
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {
+                                                "tool_calls": [{
+                                                    "index": idx,
+                                                    "id": id,
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": name,
+                                                        "arguments": if input_json.is_empty() { "{}" } else { input_json.as_str() }
+                                                    }
+                                                }]
+                                            },
+                                            "finish_reason": null
+                                        }]
+                                    }).to_string()
+                                )));
+                            }
                             Some(StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu }) => {
                                 latest_in = input_tokens;
                                 latest_out = output_tokens;
@@ -1176,11 +1504,40 @@ async fn openai_chat_handler(
                         }
                     }
                     StreamEvent::Thinking(chunk) => partial.note_streamed_text(chunk.len()),
+                    StreamEvent::ToolUse { id, name, input_json } => {
+                        partial.note_streamed_text(input_json.len());
+                        let idx = tool_idx;
+                        tool_idx += 1;
+                        let _ = sse_tx.send(Ok(Event::default().data(
+                            json!({
+                                "id": req_id_bg,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": model_label_bg,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": {
+                                        "tool_calls": [{
+                                            "index": idx,
+                                            "id": id,
+                                            "type": "function",
+                                            "function": {
+                                                "name": name,
+                                                "arguments": if input_json.is_empty() { "{}" } else { input_json.as_str() }
+                                            }
+                                        }]
+                                    },
+                                    "finish_reason": null
+                                }]
+                            }).to_string()
+                        )));
+                    }
                     StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
                         latest_in = input_tokens;
                         latest_out = output_tokens;
                         partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                     }
+                    _ => {}
                 }
             }
 
@@ -1201,7 +1558,7 @@ async fn openai_chat_handler(
                             "object": "chat.completion.chunk",
                             "created": created,
                             "model": model_label_bg,
-                            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+                            "choices": [{ "index": 0, "delta": {}, "finish_reason": openai_finish_reason(&res.stop_reason) }],
                             "usage": { "prompt_tokens": in_tok, "completion_tokens": out_tok, "total_tokens": in_tok + out_tok }
                         }).to_string()
                     )));
@@ -1291,6 +1648,8 @@ struct ResponsesStreamAssembler {
     msg_index: u32,
     msg_open: bool,
     msg_closed: bool,
+    msg_text: String,
+    saw_tool_call: bool,
     late_rs_text: String,
     done_items: Vec<(u32, Value)>,
 }
@@ -1312,6 +1671,8 @@ impl ResponsesStreamAssembler {
             msg_index: 0,
             msg_open: false,
             msg_closed: false,
+            msg_text: String::new(),
+            saw_tool_call: false,
             late_rs_text: String::new(),
             done_items: Vec::new(),
         }
@@ -1538,6 +1899,9 @@ impl ResponsesStreamAssembler {
         if !self.msg_open && !self.msg_closed {
             self.open_message(emit);
         }
+        if self.msg_open {
+            self.msg_text.push_str(chunk);
+        }
         emit("response.output_text.delta", json!({
             "type": "response.output_text.delta",
             "item_id": self.msg_id,
@@ -1547,13 +1911,72 @@ impl ResponsesStreamAssembler {
         }));
     }
 
+    /// function_call — самостоятельный output item по спеке Responses API.
+    /// Upstream-парсер отдаёт вызов целиком, поэтому аргументы едут одной
+    /// дельтой. Открытые reasoning/message закрываются перед ним: два item'а
+    /// одновременно открытыми держать нельзя.
+    fn on_tool_use(&mut self, id: &str, name: &str, input_json: &str, emit: &dyn Fn(&str, Value)) {
+        self.saw_tool_call = true;
+        if self.rs_open {
+            self.close_reasoning(emit);
+        }
+        if self.msg_open {
+            let text = self.msg_text.clone();
+            self.close_message(&text, emit);
+        }
+        let idx = self.next_index;
+        self.next_index += 1;
+        let item_id = format!("fc_{}", uuid::Uuid::new_v4().simple());
+        let args = if input_json.is_empty() { "{}" } else { input_json };
+        emit("response.output_item.added", json!({
+            "type": "response.output_item.added",
+            "output_index": idx,
+            "item": {
+                "id": item_id,
+                "type": "function_call",
+                "status": "in_progress",
+                "call_id": id,
+                "name": name,
+                "arguments": ""
+            }
+        }));
+        emit("response.function_call_arguments.delta", json!({
+            "type": "response.function_call_arguments.delta",
+            "item_id": item_id,
+            "output_index": idx,
+            "delta": args
+        }));
+        emit("response.function_call_arguments.done", json!({
+            "type": "response.function_call_arguments.done",
+            "item_id": item_id,
+            "output_index": idx,
+            "arguments": args
+        }));
+        let item = json!({
+            "id": item_id,
+            "type": "function_call",
+            "status": "completed",
+            "call_id": id,
+            "name": name,
+            "arguments": args
+        });
+        emit("response.output_item.done", json!({
+            "type": "response.output_item.done",
+            "output_index": idx,
+            "item": item
+        }));
+        self.done_items.push((idx, item));
+    }
+
     /// Закрывает всё открытое в конце хода. Message item гарантированно
-    /// существует — иначе клиенту не из чего собирать ответ.
+    /// существует — иначе клиенту не из чего собирать ответ. Исключение —
+    /// чисто инструментальный ответ: там message пуст бы, а function_call
+    /// item'ы уже есть.
     fn finish(&mut self, assistant_text: &str, emit: &dyn Fn(&str, Value)) {
         if self.rs_open {
             self.close_reasoning(emit);
         }
-        if !self.msg_open && !self.msg_closed {
+        if !self.msg_open && !self.msg_closed && !(self.saw_tool_call && assistant_text.is_empty()) {
             self.open_message(emit);
         }
         if self.msg_open {
@@ -1611,14 +2034,20 @@ async fn openai_responses_handler(
         .unwrap_or("")
         .to_string();
 
+    let empty_msg = |role: &str| NormalizedMessage {
+        role: role.into(),
+        text: String::new(),
+        images: Vec::new(),
+        thinking_blocks: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_results: Vec::new(),
+    };
     let mut messages = Vec::new();
     if let Some(inp) = parsed.get("input") {
         if let Some(txt) = inp.as_str() {
-            messages.push(NormalizedMessage {
-                role: "user".into(),
-                text: txt.to_string(),
-                images: Vec::new(),
-            });
+            let mut m = empty_msg("user");
+            m.text = txt.to_string();
+            messages.push(m);
         } else if let Some(arr) = inp.as_array() {
             for item in arr {
                 let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("message");
@@ -1626,26 +2055,60 @@ async fn openai_responses_handler(
                     let role = item.get("role").and_then(|r| r.as_str()).unwrap_or("user");
                     let (text, images) = normalize_openai_content(item.get("content"));
                     if !text.is_empty() || !images.is_empty() {
-                        messages.push(NormalizedMessage {
-                            role: if role == "assistant" { "assistant" } else { "user" }.into(),
-                            text,
-                            images,
-                        });
+                        let mut m = empty_msg(if role == "assistant" { "assistant" } else { "user" });
+                        m.text = text;
+                        m.images = images;
+                        messages.push(m);
                     }
+                } else if item_type == "function_call" {
+                    // Вызов инструмента — отдельный item в Responses API. Склейка
+                    // подряд идущих вызовов в одно assistant-сообщение происходит
+                    // при сериализации в Anthropic-формат.
+                    let mut m = empty_msg("assistant");
+                    m.tool_calls.push(NormalizedToolCall {
+                        id: item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        name: item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        input_json: item
+                            .get("arguments")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("{}")
+                            .to_string(),
+                    });
+                    messages.push(m);
                 } else if item_type == "function_call_output" {
                     let out = item.get("output").and_then(|o| o.as_str()).unwrap_or("");
-                    messages.push(NormalizedMessage {
-                        role: "user".into(),
-                        text: format!("[Tool Result]\n{out}"),
-                        images: Vec::new(),
+                    let mut m = empty_msg("user");
+                    m.tool_results.push(NormalizedToolResult {
+                        tool_use_id: item
+                            .get("call_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        text: out.to_string(),
+                        is_error: false,
                     });
+                    messages.push(m);
                 }
             }
         }
     }
     if messages.is_empty() {
-        messages.push(NormalizedMessage { role: "user".into(), text: "Continue.".into(), images: Vec::new() });
+        let mut m = empty_msg("user");
+        m.text = "Continue.".into();
+        messages.push(m);
     }
+
+    let tools = parse_openai_tools(parsed.get("tools"));
+    let tool_choice = parse_openai_tool_choice(parsed.get("tool_choice"));
+    let max_tokens = parsed
+        .get("max_output_tokens")
+        .and_then(|v| v.as_u64())
+        .map(|v| v.min(u32::MAX as u64) as u32);
 
     let prompt_preview = messages.last().map(|m| m.text.chars().take(180).collect::<String>());
     let requested_effort = normalize_effort_value(
@@ -1675,6 +2138,9 @@ async fn openai_responses_handler(
         thinking_budget: None,
         requested_speed,
         cwd: None,
+        tools,
+        tool_choice,
+        max_tokens,
     };
     let est_in_chars = estimate_request_chars(&unified);
     let is_stream = parsed.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1744,6 +2210,16 @@ async fn openai_responses_handler(
                         "annotations": []
                     }]
                 }));
+                for call in &res.tool_calls {
+                    output.push(json!({
+                        "id": format!("fc_{}", uuid::Uuid::new_v4().simple()),
+                        "type": "function_call",
+                        "status": "completed",
+                        "call_id": call.id,
+                        "name": call.name,
+                        "arguments": if call.input_json.is_empty() { "{}" } else { call.input_json.as_str() },
+                    }));
+                }
 
                 Json(json!({
                     "id": resp_id,
@@ -1837,6 +2313,10 @@ async fn openai_responses_handler(
                                 partial.note_streamed_text(chunk.len());
                                 asm.on_text(&chunk, &emit);
                             }
+                            Some(StreamEvent::ToolUse { id, name, input_json }) => {
+                                partial.note_streamed_text(input_json.len());
+                                asm.on_tool_use(&id, &name, &input_json, &emit);
+                            }
                             Some(StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu }) => {
                                 latest_in = input_tokens;
                                 latest_out = output_tokens;
@@ -1862,11 +2342,16 @@ async fn openai_responses_handler(
                         partial.note_streamed_text(chunk.len());
                         asm.on_thinking(&chunk, &emit);
                     }
+                    StreamEvent::ToolUse { id, name, input_json } => {
+                        partial.note_streamed_text(input_json.len());
+                        asm.on_tool_use(&id, &name, &input_json, &emit);
+                    }
                     StreamEvent::Usage { input_tokens, output_tokens, cache_read_tokens, acu } => {
                         latest_in = input_tokens;
                         latest_out = output_tokens;
                         partial.note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
                     }
+                    _ => {}
                 }
             }
 
@@ -1993,6 +2478,92 @@ mod tests {
     use super::*;
     use crate::acp_client::LogFn;
     use crate::types::AppSettings;
+
+    #[test]
+    fn anthropic_content_parses_structured_tool_blocks() {
+        let content = json!([
+            { "type": "thinking", "thinking": "мысль", "signature": "sig1" },
+            { "type": "text", "text": "посмотрю" },
+            { "type": "tool_use", "id": "toolu_1", "name": "Read", "input": { "path": "a.rs" } }
+        ]);
+        let c = normalize_anthropic_content(Some(&content));
+        assert_eq!(c.text, "посмотрю");
+        assert_eq!(c.tool_calls.len(), 1);
+        assert_eq!(c.tool_calls[0].id, "toolu_1");
+        assert_eq!(c.tool_calls[0].input_json, "{\"path\":\"a.rs\"}");
+        assert_eq!(c.thinking_blocks.len(), 1);
+        assert_eq!(c.thinking_blocks[0].signature, "sig1");
+
+        let result_content = json!([
+            { "type": "tool_result", "tool_use_id": "toolu_1", "content": "file text", "is_error": false }
+        ]);
+        let c = normalize_anthropic_content(Some(&result_content));
+        assert_eq!(c.tool_results.len(), 1);
+        assert_eq!(c.tool_results[0].tool_use_id, "toolu_1");
+        assert_eq!(c.tool_results[0].text, "file text");
+    }
+
+    #[test]
+    fn flattened_text_reconstructs_tool_markers_for_executors() {
+        let mut m = NormalizedMessage {
+            role: "assistant".into(),
+            text: "смотрю".into(),
+            ..Default::default()
+        };
+        m.tool_calls.push(NormalizedToolCall {
+            id: "x".into(),
+            name: "Bash".into(),
+            input_json: "{\"cmd\":\"ls\"}".into(),
+        });
+        let flat = m.flattened_text();
+        assert!(flat.contains("смотрю"));
+        assert!(flat.contains("[Tool Call: Bash]"));
+        assert!(flat.contains("{\"cmd\":\"ls\"}"));
+
+        let mut u = NormalizedMessage { role: "user".into(), ..Default::default() };
+        u.tool_results.push(NormalizedToolResult {
+            tool_use_id: "x".into(),
+            text: "out".into(),
+            is_error: true,
+        });
+        let flat = u.flattened_text();
+        assert!(flat.contains("[Tool Error]"));
+        assert!(flat.contains("out"));
+    }
+
+    #[test]
+    fn tool_choice_and_tools_parse_in_both_shapes() {
+        let anth = parse_anthropic_tools(Some(&json!([
+            { "name": "Read", "description": "d", "input_schema": { "type": "object" } }
+        ])));
+        assert_eq!(anth.len(), 1);
+        assert_eq!(anth[0].name, "Read");
+
+        let chat = parse_openai_tools(Some(&json!([
+            { "type": "function", "function": { "name": "Bash", "parameters": { "type": "object" } } }
+        ])));
+        assert_eq!(chat.len(), 1);
+        assert_eq!(chat[0].name, "Bash");
+
+        let flat = parse_openai_tools(Some(&json!([
+            { "type": "function", "name": "Exec", "parameters": { "type": "object" } }
+        ])));
+        assert_eq!(flat.len(), 1, "responses flat tool shape parses");
+        assert_eq!(flat[0].name, "Exec");
+
+        assert!(matches!(
+            parse_anthropic_tool_choice(Some(&json!({ "type": "tool", "name": "Read" }))),
+            Some(NormalizedToolChoice::Tool(n)) if n == "Read"
+        ));
+        assert!(matches!(
+            parse_openai_tool_choice(Some(&json!("required"))),
+            Some(NormalizedToolChoice::Any)
+        ));
+        assert!(matches!(
+            parse_openai_tool_choice(Some(&json!({ "type": "function", "function": { "name": "X" } }))),
+            Some(NormalizedToolChoice::Tool(n)) if n == "X"
+        ));
+    }
 
     fn collect_stream(f: impl FnOnce(&mut ResponsesStreamAssembler, &dyn Fn(&str, Value))) -> (Vec<(String, Value)>, Vec<Value>) {
         use std::sync::Mutex;

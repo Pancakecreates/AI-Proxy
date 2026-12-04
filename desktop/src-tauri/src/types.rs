@@ -733,6 +733,15 @@ pub struct TurnResult {
     pub usage: TurnUsage,
     pub assistant_text: String,
     pub thinking_text: String,
+    /// Структурированные вызовы инструментов, если upstream ответил tool_calls
+    /// (только stateless API-бэкенды; executor'ы выполняют инструменты сами).
+    #[serde(default)]
+    pub tool_calls: Vec<NormalizedToolCall>,
+    /// Настоящая подпись thinking-блока от Anthropic-совместимого upstream'а —
+    /// отдаётся клиенту вместо заглушки, чтобы история оставалась валидной
+    /// при проксировании обратно.
+    #[serde(default)]
+    pub thinking_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -877,12 +886,44 @@ pub struct ChatMessageRecord {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedMessage {
     pub role: String,
     pub text: String,
     pub images: Vec<ImageAttachment>,
+    /// Мышление ассистента из истории, если клиент вернул thinking-блоки.
+    /// Проксируется upstream как есть; блоки с нашей подписью-заглушкой
+    /// при отправке в Anthropic-формате выкидываются (они невалидны).
+    #[serde(default)]
+    pub thinking_blocks: Vec<NormalizedThinkingBlock>,
+    /// Структурированные вызовы инструментов в сообщении ассистента.
+    #[serde(default)]
+    pub tool_calls: Vec<NormalizedToolCall>,
+    /// Результаты инструментов в пользовательском сообщении.
+    #[serde(default)]
+    pub tool_results: Vec<NormalizedToolResult>,
+}
+
+impl NormalizedMessage {
+    /// Текстовое представление сообщения для executor-бэкендов (ACP/Codex):
+    /// сами они инструменты не получают, поэтому вызовы и результаты
+    /// разворачиваются в текстовые маркеры — как исторически делал
+    /// нормализатор на входе.
+    pub fn flattened_text(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !self.text.is_empty() {
+            parts.push(self.text.clone());
+        }
+        for call in &self.tool_calls {
+            parts.push(format!("[Tool Call: {}]\n{}", call.name, call.input_json));
+        }
+        for res in &self.tool_results {
+            let prefix = if res.is_error { "[Tool Error]" } else { "[Tool Result]" };
+            parts.push(format!("{prefix}\n{}", res.text));
+        }
+        parts.join("\n\n").trim().to_string()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -892,7 +933,65 @@ pub struct ImageAttachment {
     pub mime_type: String,
 }
 
+/// Блок мышления с криптографической подписью upstream'а.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedThinkingBlock {
+    pub text: String,
+    #[serde(default)]
+    pub signature: String,
+}
+
+/// Один вызов инструмента. input_json — сырые аргументы JSON строкой:
+/// OpenAI передаёт их строкой, Anthropic объектом — строка не теряет
+/// ни порядок ключей, ни форматирование при сквозном проксировании.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedToolCall {
+    pub id: String,
+    pub name: String,
+    pub input_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedToolResult {
+    pub tool_use_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+/// Описание инструмента в канонической (Anthropic-подобной) форме:
+/// input_schema — JSON Schema параметров как есть.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedTool {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: serde_json::Value,
+}
+
+/// Выбор инструмента в канонической форме. Any = «обязан вызвать какой-то
+/// инструмент» (Anthropic `any` ↔ OpenAI `required`).
 #[derive(Debug, Clone)]
+pub enum NormalizedToolChoice {
+    Auto,
+    None,
+    Any,
+    Tool(String),
+}
+
+/// Подпись-заглушка для thinking-блоков, порождённых не Anthropic-совместимым
+/// upstream'ом (или вообще без подписи). Такие блоки нельзя отдавать обратно
+/// в Anthropic API — подпись не пройдёт проверку, поэтому при сериализации
+/// в Anthropic-формат они отбрасываются.
+pub const THINKING_SIGNATURE_PLACEHOLDER: &str =
+    "ErcBCkYIAxgCIkA3cHJveHktdGVybWluYXRlZC10aGlua2luZy1ibG9jay1zaWduYXR1cmUtcGxhY2Vob2xkZXISAA==";
+
+#[derive(Debug, Clone, Default)]
 pub struct UnifiedTurnRequest {
     pub model: Option<String>,
     pub system: String,
@@ -902,4 +1001,11 @@ pub struct UnifiedTurnRequest {
     pub thinking_budget: Option<u64>,
     pub requested_speed: Option<SpeedMode>,
     pub cwd: Option<String>,
+    /// Схемы инструментов клиента. Доходят только до stateless API-бэкендов
+    /// (external): ACP/Codex — сами исполнители со своими инструментами.
+    pub tools: Vec<NormalizedTool>,
+    pub tool_choice: Option<NormalizedToolChoice>,
+    /// max_tokens из запроса клиента; для внешних провайдеров ограничивается
+    /// сверху настройкой провайдера max_output_tokens.
+    pub max_tokens: Option<u32>,
 }

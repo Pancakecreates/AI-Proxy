@@ -4,8 +4,8 @@ use crate::models::{infer_max_input_tokens, infer_model_brand, to_gateway_model_
 use crate::net::{build_client, effective_proxy_for, normalize_base_url};
 use crate::types::{
     AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, ExternalApiFormat,
-    ExternalProviderConfig, NormalizedMessage, ThoughtLevel, TurnResult, TurnUsage,
-    UnifiedTurnRequest,
+    ExternalProviderConfig, NormalizedMessage, NormalizedToolCall, NormalizedToolChoice,
+    ThoughtLevel, TurnResult, TurnUsage, UnifiedTurnRequest, THINKING_SIGNATURE_PLACEHOLDER,
 };
 use futures::StreamExt;
 use serde_json::{json, Value};
@@ -271,7 +271,18 @@ impl ExternalBackend {
     ) -> Result<TurnResult, String> {
         let base = self.base_url()?;
         let client = self.client().await?;
-        let max_tokens = self.cfg.max_output_tokens.filter(|v| *v > 0).unwrap_or(16384);
+        // max_tokens клиента ограничен сверху настройкой провайдера — она
+        // осознанный потолок расходов, а клиентское значение ожидание harness'а.
+        let cfg_cap = self.cfg.max_output_tokens.filter(|v| *v > 0);
+        let max_tokens = match (req.max_tokens, cfg_cap) {
+            (Some(client), Some(cap)) => client.min(cap),
+            (Some(client), None) => client,
+            (None, Some(cap)) => cap,
+            (None, None) => 16384,
+        };
+        // Anthropic API требует max_tokens заметно больше thinking-бюджета;
+        // заниженное клиентское значение ломало бы мышление, поэтому пола нет —
+        // но бюджет ниже всё равно клампится под max_tokens.
 
         let (endpoint, body) = match self.cfg.api_format {
             ExternalApiFormat::Openai => {
@@ -280,7 +291,7 @@ impl ExternalBackend {
                     messages.push(json!({ "role": "system", "content": req.system }));
                 }
                 for m in &req.messages {
-                    messages.push(openai_message(m));
+                    messages.extend(openai_messages(m));
                 }
                 let mut body = json!({
                     "model": native_model_id,
@@ -289,6 +300,30 @@ impl ExternalBackend {
                     "stream_options": { "include_usage": true },
                     "max_tokens": max_tokens,
                 });
+                if !req.tools.is_empty() {
+                    body["tools"] = json!(req
+                        .tools
+                        .iter()
+                        .map(|t| json!({
+                            "type": "function",
+                            "function": {
+                                "name": t.name,
+                                "description": t.description,
+                                "parameters": t.input_schema,
+                            }
+                        }))
+                        .collect::<Vec<_>>());
+                    if let Some(choice) = &req.tool_choice {
+                        body["tool_choice"] = match choice {
+                            NormalizedToolChoice::Auto => json!("auto"),
+                            NormalizedToolChoice::None => json!("none"),
+                            NormalizedToolChoice::Any => json!("required"),
+                            NormalizedToolChoice::Tool(name) => {
+                                json!({ "type": "function", "function": { "name": name } })
+                            }
+                        };
+                    }
+                }
                 if !req.thinking_disabled {
                     if let Some(effort) = req.requested_effort {
                         let mapped = match effort {
@@ -306,7 +341,8 @@ impl ExternalBackend {
                 ("chat/completions", body)
             }
             ExternalApiFormat::Anthropic => {
-                let messages: Vec<Value> = req.messages.iter().map(anthropic_message).collect();
+                let messages: Vec<Value> =
+                    merge_anthropic_messages(req.messages.iter().map(anthropic_message).collect());
                 let mut body = json!({
                     "model": native_model_id,
                     "messages": messages,
@@ -315,6 +351,27 @@ impl ExternalBackend {
                 });
                 if !req.system.trim().is_empty() {
                     body["system"] = json!(req.system);
+                }
+                if !req.tools.is_empty() {
+                    body["tools"] = json!(req
+                        .tools
+                        .iter()
+                        .map(|t| json!({
+                            "name": t.name,
+                            "description": t.description,
+                            "input_schema": t.input_schema,
+                        }))
+                        .collect::<Vec<_>>());
+                    if let Some(choice) = &req.tool_choice {
+                        body["tool_choice"] = match choice {
+                            NormalizedToolChoice::Auto => json!({ "type": "auto" }),
+                            NormalizedToolChoice::None => json!({ "type": "none" }),
+                            NormalizedToolChoice::Any => json!({ "type": "any" }),
+                            NormalizedToolChoice::Tool(name) => {
+                                json!({ "type": "tool", "name": name })
+                            }
+                        };
+                    }
                 }
                 if !req.thinking_disabled {
                     let budget = req.thinking_budget.or_else(|| match req.requested_effort {
@@ -395,6 +452,13 @@ impl ExternalBackend {
         let mut cache_read: u64 = 0;
         let mut reasoning_tokens: u64 = 0;
         let mut usage_seen = false;
+        // Завершённые вызовы инструментов в порядке генерации. OpenAI отдаёт
+        // tool_calls позиционно без явного конца — буферизуем до конца потока;
+        // Anthropic закрывает блок явно и эмитится сразу.
+        let mut tool_calls: Vec<NormalizedToolCall> = Vec::new();
+        let mut openai_tool_parts: Vec<(String, String, String)> = Vec::new();
+        let mut anth_state = AnthropicStreamState::default();
+        let mut thinking_signature: Option<String> = None;
 
         loop {
             let timed = tokio::time::timeout(idle, byte_stream.next());
@@ -449,6 +513,7 @@ impl ExternalBackend {
                             &mut cache_read,
                             &mut reasoning_tokens,
                             &mut usage_seen,
+                            &mut openai_tool_parts,
                             &sink,
                         );
                     }
@@ -462,6 +527,9 @@ impl ExternalBackend {
                             &mut usage_out,
                             &mut cache_read,
                             &mut usage_seen,
+                            &mut anth_state,
+                            &mut tool_calls,
+                            &mut thinking_signature,
                             &sink,
                         ) {
                             if assistant.is_empty() && thinking.is_empty() {
@@ -473,7 +541,24 @@ impl ExternalBackend {
             }
         }
 
-        if assistant.is_empty() && thinking.is_empty() {
+        // OpenAI-формат: вызовы собраны позиционно — в конце потока все они
+        // завершены (явного события конца вызова в протоколе нет).
+        for (id, name, input_json) in openai_tool_parts {
+            if name.is_empty() {
+                continue;
+            }
+            let call = NormalizedToolCall { id, name, input_json };
+            if let Some(s) = &sink {
+                let _ = s.send(StreamEvent::ToolUse {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    input_json: call.input_json.clone(),
+                });
+            }
+            tool_calls.push(call);
+        }
+
+        if assistant.is_empty() && thinking.is_empty() && tool_calls.is_empty() {
             return Err("Провайдер завершил поток без единого фрагмента ответа".to_string());
         }
 
@@ -486,9 +571,13 @@ impl ExternalBackend {
             });
         }
 
+        // Канонический словарь stop_reason внутри прокси — Anthropic-стиль:
+        // OpenAI-шный "tool_calls" нормализуется в "tool_use".
         let stop_reason = match finish_reason.as_str() {
-            "stop" | "end_turn" | "" => "end_turn",
+            "stop" | "end_turn" | "" if tool_calls.is_empty() => "end_turn",
+            "stop" | "end_turn" | "" if !tool_calls.is_empty() => "tool_use",
             "length" | "max_tokens" => "max_tokens",
+            "tool_calls" | "tool_use" => "tool_use",
             other => other,
         };
 
@@ -505,6 +594,8 @@ impl ExternalBackend {
             },
             assistant_text: assistant,
             thinking_text: thinking,
+            tool_calls,
+            thinking_signature,
         })
     }
 
@@ -522,6 +613,7 @@ fn process_event(
     cache_read: &mut u64,
     reasoning_tokens: &mut u64,
     usage_seen: &mut bool,
+    tool_parts: &mut Vec<(String, String, String)>,
     sink: &Option<StreamSink>,
 ) {
     if let Some(usage) = event.get("usage") {
@@ -584,6 +676,42 @@ fn process_event(
             }
         }
     }
+
+    // delta.tool_calls: id и name приходят в первом чанке позиции, arguments
+    // стримятся строкой по кусочкам. Конца вызова в протоколе нет — позиции
+    // аккумулируются и флашатся после конца потока.
+    if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+        for call in calls {
+            let idx = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            while tool_parts.len() <= idx {
+                tool_parts.push((String::new(), String::new(), String::new()));
+            }
+            let slot = &mut tool_parts[idx];
+            if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
+                slot.0.push_str(id);
+            }
+            if let Some(f) = call.get("function") {
+                if let Some(name) = f.get("name").and_then(|v| v.as_str()) {
+                    slot.1.push_str(name);
+                }
+                if let Some(args) = f.get("arguments").and_then(|v| v.as_str()) {
+                    slot.2.push_str(args);
+                }
+            }
+        }
+    }
+}
+
+/// Состояние разбора Anthropic-потока: какой content block открыт и что
+/// в нём накоплено. content_block_stop типа не несёт — тип известен только
+/// из content_block_start.
+#[derive(Default)]
+struct AnthropicStreamState {
+    block_kind: String,
+    tool_id: String,
+    tool_name: String,
+    tool_input: String,
+    sig_buffer: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -596,6 +724,9 @@ fn process_anthropic_event(
     usage_out: &mut u64,
     cache_read: &mut u64,
     usage_seen: &mut bool,
+    state: &mut AnthropicStreamState,
+    tool_calls: &mut Vec<NormalizedToolCall>,
+    thinking_signature: &mut Option<String>,
     sink: &Option<StreamSink>,
 ) -> Option<String> {
     let kind = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -608,6 +739,34 @@ fn process_anthropic_event(
                 }
                 if let Some(v) = usage.get("cache_read_input_tokens").and_then(|x| x.as_u64()) {
                     *cache_read = v;
+                }
+            }
+        }
+        "content_block_start" => {
+            if let Some(block) = event.get("content_block") {
+                let bk = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                state.block_kind = bk.to_string();
+                state.sig_buffer.clear();
+                if bk == "tool_use" {
+                    state.tool_id = block
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    state.tool_name = block
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    state.tool_input.clear();
+                    // Некоторые совместимые API отдают input целиком уже в start.
+                    if let Some(input) = block.get("input") {
+                        if let Some(obj) = input.as_object() {
+                            if !obj.is_empty() {
+                                state.tool_input = input.to_string();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -635,9 +794,55 @@ fn process_anthropic_event(
                             }
                         }
                     }
+                    "input_json_delta" => {
+                        if let Some(chunk) = delta.get("partial_json").and_then(|v| v.as_str()) {
+                            state.tool_input.push_str(chunk);
+                        }
+                    }
+                    "signature_delta" => {
+                        if let Some(sig) = delta.get("signature").and_then(|v| v.as_str()) {
+                            state.sig_buffer.push_str(sig);
+                        }
+                    }
                     _ => {}
                 }
             }
+        }
+        "content_block_stop" => {
+            if state.block_kind == "tool_use" && !state.tool_name.is_empty() {
+                let input_json = if state.tool_input.is_empty() {
+                    "{}".to_string()
+                } else {
+                    std::mem::take(&mut state.tool_input)
+                };
+                let call = NormalizedToolCall {
+                    id: std::mem::take(&mut state.tool_id),
+                    name: std::mem::take(&mut state.tool_name),
+                    input_json,
+                };
+                if let Some(s) = sink {
+                    let _ = s.send(StreamEvent::ToolUse {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        input_json: call.input_json.clone(),
+                    });
+                }
+                tool_calls.push(call);
+            }
+            if state.block_kind == "thinking" && !state.sig_buffer.is_empty() {
+                let sig = std::mem::take(&mut state.sig_buffer);
+                // Настоящая подпись upstream'а едет клиенту вместо заглушки —
+                // тогда возвращённая им история валидна для обратного
+                // проксирования. В TurnResult сохраняем первую: блоков
+                // мышления в ответе почти всегда один.
+                if thinking_signature.is_none() {
+                    *thinking_signature = Some(sig.clone());
+                }
+                if let Some(s) = sink {
+                    let _ = s.send(StreamEvent::ThinkingSignature(sig));
+                }
+            }
+            state.block_kind.clear();
         }
         "message_delta" => {
             if let Some(sr) = event
@@ -668,51 +873,161 @@ fn process_anthropic_event(
     None
 }
 
-fn openai_message(m: &NormalizedMessage) -> Value {
+/// OpenAI-формат: результаты инструментов — отдельные сообщения role:"tool",
+/// вызовы — массив tool_calls в сообщении ассистента. Поэтому одно
+/// нормализованное сообщение может разложиться в несколько провайдерских.
+fn openai_messages(m: &NormalizedMessage) -> Vec<Value> {
     let role = if m.role == "assistant" { "assistant" } else { "user" };
-    if m.images.is_empty() {
-        return json!({ "role": role, "content": m.text });
-    }
-    let mut parts: Vec<Value> = Vec::new();
-    if !m.text.is_empty() {
-        parts.push(json!({ "type": "text", "text": m.text }));
-    }
-    for img in &m.images {
-        parts.push(json!({
-            "type": "image_url",
-            "image_url": { "url": format!("data:{};base64,{}", img.mime_type, img.data) },
+    let mut out: Vec<Value> = Vec::new();
+    for res in &m.tool_results {
+        out.push(json!({
+            "role": "tool",
+            "tool_call_id": res.tool_use_id,
+            "content": res.text,
         }));
     }
-    if parts.is_empty() {
-        parts.push(json!({ "type": "text", "text": "" }));
+
+    let mut msg = if m.images.is_empty() {
+        json!({ "role": role, "content": m.text })
+    } else {
+        let mut parts: Vec<Value> = Vec::new();
+        if !m.text.is_empty() {
+            parts.push(json!({ "type": "text", "text": m.text }));
+        }
+        for img in &m.images {
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{};base64,{}", img.mime_type, img.data) },
+            }));
+        }
+        if parts.is_empty() {
+            parts.push(json!({ "type": "text", "text": "" }));
+        }
+        json!({ "role": role, "content": parts })
+    };
+    if role == "assistant" && !m.tool_calls.is_empty() {
+        msg["tool_calls"] = json!(m
+            .tool_calls
+            .iter()
+            .map(|c| json!({
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.name,
+                    "arguments": if c.input_json.is_empty() { "{}" } else { c.input_json.as_str() },
+                }
+            }))
+            .collect::<Vec<_>>());
     }
-    json!({ "role": role, "content": parts })
+
+    let has_content = !m.text.is_empty() || !m.images.is_empty() || !m.tool_calls.is_empty();
+    if has_content {
+        out.push(msg);
+    }
+    if out.is_empty() {
+        out.push(json!({ "role": role, "content": m.text }));
+    }
+    out
 }
 
+/// Anthropic-формат: всё едет content-блоками внутри сообщения. Thinking-блоки
+/// с подписью-заглушкой (порождённые не Anthropic upstream'ом) выкидываются —
+/// проверку подписи они не пройдут, а отсутствие блока валидаторы терпят
+/// лучше, чем битую подпись.
 fn anthropic_message(m: &NormalizedMessage) -> Value {
     let role = if m.role == "assistant" { "assistant" } else { "user" };
-    if m.images.is_empty() {
-        let text = if m.text.is_empty() { " " } else { m.text.as_str() };
-        return json!({ "role": role, "content": text });
-    }
     let mut parts: Vec<Value> = Vec::new();
-    for img in &m.images {
-        parts.push(json!({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": img.mime_type,
-                "data": img.data,
+    if role == "assistant" {
+        for tb in &m.thinking_blocks {
+            if tb.signature.is_empty() || tb.signature == THINKING_SIGNATURE_PLACEHOLDER {
+                continue;
             }
-        }));
-    }
-    if !m.text.is_empty() {
-        parts.push(json!({ "type": "text", "text": m.text }));
+            parts.push(json!({
+                "type": "thinking",
+                "thinking": tb.text,
+                "signature": tb.signature,
+            }));
+        }
+        if !m.text.is_empty() {
+            parts.push(json!({ "type": "text", "text": m.text }));
+        }
+        for img in &m.images {
+            parts.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": img.mime_type,
+                    "data": img.data,
+                }
+            }));
+        }
+        for c in &m.tool_calls {
+            let input = serde_json::from_str::<Value>(&c.input_json).unwrap_or(json!({}));
+            parts.push(json!({
+                "type": "tool_use",
+                "id": c.id,
+                "name": c.name,
+                "input": input,
+            }));
+        }
+    } else {
+        for r in &m.tool_results {
+            parts.push(json!({
+                "type": "tool_result",
+                "tool_use_id": r.tool_use_id,
+                "content": r.text,
+                "is_error": r.is_error,
+            }));
+        }
+        for img in &m.images {
+            parts.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": img.mime_type,
+                    "data": img.data,
+                }
+            }));
+        }
+        if !m.text.is_empty() {
+            parts.push(json!({ "type": "text", "text": m.text }));
+        }
     }
     if parts.is_empty() {
         parts.push(json!({ "type": "text", "text": " " }));
     }
     json!({ "role": role, "content": parts })
+}
+
+/// Anthropic требует чередования ролей и одно user-сообщение со всеми
+/// tool_result после assistant-сообщения с tool_use. OpenAI-подобные клиенты
+/// присылают результаты раздельными сообщениями — склеиваем подряд идущие
+/// сообщения одной роли в одно.
+fn merge_anthropic_messages(msgs: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for msg in msgs {
+        let merged = match out.last_mut() {
+            Some(last)
+                if last.get("role").and_then(|r| r.as_str())
+                    == msg.get("role").and_then(|r| r.as_str()) =>
+            {
+                if let (Some(lc), Some(mc)) = (
+                    last.get_mut("content").and_then(|c| c.as_array_mut()),
+                    msg.get("content").and_then(|c| c.as_array()),
+                ) {
+                    lc.extend(mc.iter().cloned());
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !merged {
+            out.push(msg);
+        }
+    }
+    out
 }
 
 fn extract_api_error(body: &str) -> Option<String> {
@@ -743,9 +1058,10 @@ mod tests {
         let mut finish = String::new();
         let (mut ui, mut uo, mut cr, mut rt) = (0, 0, 0, 0);
         let mut seen = false;
+        let mut tools = Vec::new();
         process_event(
             &event, &mut assistant, &mut thinking, &mut finish,
-            &mut ui, &mut uo, &mut cr, &mut rt, &mut seen, &None,
+            &mut ui, &mut uo, &mut cr, &mut rt, &mut seen, &mut tools, &None,
         );
         assert_eq!(assistant, "Привет");
         assert!(thinking.is_empty());
@@ -768,9 +1084,10 @@ mod tests {
         let mut finish = String::new();
         let (mut ui, mut uo, mut cr, mut rt) = (0, 0, 0, 0);
         let mut seen = false;
+        let mut tools = Vec::new();
         process_event(
             &event, &mut assistant, &mut thinking, &mut finish,
-            &mut ui, &mut uo, &mut cr, &mut rt, &mut seen, &None,
+            &mut ui, &mut uo, &mut cr, &mut rt, &mut seen, &mut tools, &None,
         );
         assert_eq!(thinking, "думаю");
         assert_eq!(finish, "stop");
@@ -975,12 +1292,14 @@ mod tests {
                 role: "user".into(),
                 text: "hi".into(),
                 images: vec![],
+                ..Default::default()
             }],
             requested_effort: Some(ThoughtLevel::Medium),
             thinking_disabled: false,
             thinking_budget: None,
             requested_speed: None,
             cwd: None,
+            ..Default::default()
         };
         let turn = backend
             .run_turn("claude-opus-4-6", &req, None, None)
@@ -1006,12 +1325,14 @@ mod tests {
                 role: "user".into(),
                 text: "hi".into(),
                 images: vec![],
+                ..Default::default()
             }],
             requested_effort: None,
             thinking_disabled: false,
             thinking_budget: None,
             requested_speed: None,
             cwd: None,
+            ..Default::default()
         };
         let turn = backend
             .run_turn("mock-model-1", &req, Some(tx), None)
@@ -1038,5 +1359,283 @@ mod tests {
         let body = r#"{"error":{"message":"Invalid API key","type":"auth"}}"#;
         assert_eq!(extract_api_error(body).as_deref(), Some("Invalid API key"));
         assert!(extract_api_error("not json").is_none());
+    }
+
+    fn msg(role: &str, text: &str) -> NormalizedMessage {
+        NormalizedMessage { role: role.into(), text: text.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn openai_messages_split_tool_results_and_attach_calls() {
+        let mut assistant = msg("assistant", "смотрю");
+        assistant.tool_calls.push(NormalizedToolCall {
+            id: "call_1".into(),
+            name: "Read".into(),
+            input_json: "{\"path\":\"a.rs\"}".into(),
+        });
+        let out = openai_messages(&assistant);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["role"], "assistant");
+        assert_eq!(out[0]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(out[0]["tool_calls"][0]["function"]["name"], "Read");
+        assert_eq!(out[0]["tool_calls"][0]["function"]["arguments"], "{\"path\":\"a.rs\"}");
+
+        let mut user = msg("user", "");
+        user.tool_results.push(crate::types::NormalizedToolResult {
+            tool_use_id: "call_1".into(),
+            text: "file body".into(),
+            is_error: false,
+        });
+        let out = openai_messages(&user);
+        assert_eq!(out.len(), 1, "tool-only message becomes one role:tool message");
+        assert_eq!(out[0]["role"], "tool");
+        assert_eq!(out[0]["tool_call_id"], "call_1");
+        assert_eq!(out[0]["content"], "file body");
+    }
+
+    #[test]
+    fn anthropic_message_serializes_blocks_and_drops_placeholder_thinking() {
+        let mut assistant = msg("assistant", "текст");
+        assistant.thinking_blocks.push(crate::types::NormalizedThinkingBlock {
+            text: "мысль".into(),
+            signature: THINKING_SIGNATURE_PLACEHOLDER.into(),
+        });
+        assistant.thinking_blocks.push(crate::types::NormalizedThinkingBlock {
+            text: "настоящая".into(),
+            signature: "real-sig".into(),
+        });
+        assistant.tool_calls.push(NormalizedToolCall {
+            id: "toolu_1".into(),
+            name: "Bash".into(),
+            input_json: "{\"cmd\":\"ls\"}".into(),
+        });
+        let v = anthropic_message(&assistant);
+        let content = v["content"].as_array().unwrap();
+        let thinking: Vec<_> = content.iter().filter(|b| b["type"] == "thinking").collect();
+        assert_eq!(thinking.len(), 1, "placeholder-signed thinking must be dropped");
+        assert_eq!(thinking[0]["signature"], "real-sig");
+        assert!(content.iter().any(|b| b["type"] == "tool_use" && b["id"] == "toolu_1" && b["input"]["cmd"] == "ls"));
+        assert!(content.iter().any(|b| b["type"] == "text"));
+
+        let mut user = msg("user", "и вопрос");
+        user.tool_results.push(crate::types::NormalizedToolResult {
+            tool_use_id: "toolu_1".into(),
+            text: "out".into(),
+            is_error: true,
+        });
+        let v = anthropic_message(&user);
+        let content = v["content"].as_array().unwrap();
+        let tr = content.iter().find(|b| b["type"] == "tool_result").expect("tool_result block");
+        assert_eq!(tr["tool_use_id"], "toolu_1");
+        assert_eq!(tr["is_error"], true);
+    }
+
+    #[test]
+    fn merge_anthropic_messages_glues_consecutive_same_role() {
+        let mut u1 = msg("user", "");
+        u1.tool_results.push(crate::types::NormalizedToolResult { tool_use_id: "a".into(), text: "r1".into(), is_error: false });
+        let mut u2 = msg("user", "");
+        u2.tool_results.push(crate::types::NormalizedToolResult { tool_use_id: "b".into(), text: "r2".into(), is_error: false });
+        let merged = merge_anthropic_messages(vec![
+            anthropic_message(&msg("user", "вопрос")),
+            anthropic_message(&msg("assistant", "ответ")),
+            anthropic_message(&u1),
+            anthropic_message(&u2),
+        ]);
+        assert_eq!(merged.len(), 3);
+        let results: Vec<_> = merged[2]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["type"] == "tool_result")
+            .collect();
+        assert_eq!(results.len(), 2, "split tool results merge into one user message");
+    }
+
+    #[test]
+    fn openai_sse_tool_calls_accumulate_by_index() {
+        let events = [
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"Read","arguments":""}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"x\"}"}}]}}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
+        ];
+        let mut assistant = String::new();
+        let mut thinking = String::new();
+        let mut finish = String::new();
+        let (mut ui, mut uo, mut cr, mut rt) = (0, 0, 0, 0);
+        let mut seen = false;
+        let mut tools = Vec::new();
+        for event in events {
+            process_event(
+                &event, &mut assistant, &mut thinking, &mut finish,
+                &mut ui, &mut uo, &mut cr, &mut rt, &mut seen, &mut tools, &None,
+            );
+        }
+        assert_eq!(finish, "tool_calls");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].0, "call_1");
+        assert_eq!(tools[0].1, "Read");
+        assert_eq!(tools[0].2, "{\"path\":\"x\"}");
+    }
+
+    #[test]
+    fn anthropic_sse_tool_use_and_signature_collected() {
+        let events = [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"хм"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-real"}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_9","name":"Bash","input":{}}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":"}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"ls\"}"}}),
+            json!({"type":"content_block_stop","index":1}),
+        ];
+        let mut assistant = String::new();
+        let mut thinking = String::new();
+        let mut finish = String::new();
+        let (mut ui, mut uo, mut cr) = (0, 0, 0);
+        let mut seen = false;
+        let mut state = AnthropicStreamState::default();
+        let mut calls = Vec::new();
+        let mut sig = None;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for event in events {
+            assert!(process_anthropic_event(
+                &event, &mut assistant, &mut thinking, &mut finish,
+                &mut ui, &mut uo, &mut cr, &mut seen, &mut state, &mut calls, &mut sig,
+                &Some(tx.clone()),
+            ).is_none());
+        }
+        assert_eq!(thinking, "хм");
+        assert_eq!(sig.as_deref(), Some("sig-real"));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "toolu_9");
+        assert_eq!(calls[0].input_json, "{\"cmd\":\"ls\"}");
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        let sig_event = events.iter().find_map(|ev| match ev {
+            StreamEvent::ThinkingSignature(s) => Some(s.clone()),
+            _ => None,
+        });
+        assert_eq!(sig_event.as_deref(), Some("sig-real"));
+    }
+
+    #[tokio::test]
+    async fn anthropic_tool_call_round_trip_end_to_end() {
+        use axum::{extract::State as AxState, http::HeaderMap, routing::post, Router};
+        use tokio::sync::Mutex as TokMutex;
+
+        type SharedBody = Arc<TokMutex<Option<Value>>>;
+
+        async fn messages(
+            AxState(shared): AxState<SharedBody>,
+            headers: HeaderMap,
+            body: axum::body::Bytes,
+        ) -> impl axum::response::IntoResponse {
+            assert_eq!(headers.get("x-api-key").and_then(|v| v.to_str().ok()), Some("ant-key"));
+            *shared.lock().await = serde_json::from_slice(&body).ok();
+            let events = [
+                json!({"type":"message_start","message":{"usage":{"input_tokens":30}}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_new","name":"Read","input":{}}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"x\"}"}}),
+                json!({"type":"content_block_stop","index":0}),
+                json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}),
+                json!({"type":"message_stop"}),
+            ];
+            let mut body = String::new();
+            for e in events {
+                body.push_str(&format!("data: {e}\n\n"));
+            }
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], body)
+        }
+
+        let shared: SharedBody = Arc::new(TokMutex::new(None));
+        let app = Router::new()
+            .route("/v1/messages", post(messages))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let backend = ExternalBackend::new(
+            ExternalProviderConfig {
+                id: "ant".into(),
+                display_name: "Anthropic Custom".into(),
+                base_url: format!("http://{addr}"),
+                api_key: Some("ant-key".into()),
+                enabled: true,
+                api_format: ExternalApiFormat::Anthropic,
+                manual_models: Vec::new(),
+                proxy_mode: crate::types::ProxyMode::Disabled,
+                proxy_url: None,
+                extra_headers: Default::default(),
+                max_output_tokens: None,
+            },
+            settings,
+            log,
+        );
+
+        let mut prior_assistant = msg("assistant", "");
+        prior_assistant.tool_calls.push(NormalizedToolCall {
+            id: "toolu_old".into(),
+            name: "Read".into(),
+            input_json: "{\"path\":\"a\"}".into(),
+        });
+        let mut user = msg("user", "");
+        user.tool_results.push(crate::types::NormalizedToolResult {
+            tool_use_id: "toolu_old".into(),
+            text: "содержимое".into(),
+            is_error: false,
+        });
+        let req = UnifiedTurnRequest {
+            model: Some("claude-opus-4-6".into()),
+            system: "sys".into(),
+            messages: vec![prior_assistant, user],
+            tools: vec![crate::types::NormalizedTool {
+                name: "Read".into(),
+                description: "read a file".into(),
+                input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+            }],
+            max_tokens: Some(8192),
+            ..Default::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let turn = backend
+            .run_turn("claude-opus-4-6", &req, Some(tx), None)
+            .await
+            .expect("anthropic tool turn");
+        assert_eq!(turn.stop_reason, "tool_use");
+        assert_eq!(turn.tool_calls.len(), 1);
+        assert_eq!(turn.tool_calls[0].id, "toolu_new");
+        assert_eq!(turn.tool_calls[0].input_json, "{\"path\":\"x\"}");
+        let streamed = rx.try_recv().expect("streamed tool use");
+        match streamed {
+            StreamEvent::ToolUse { id, name, .. } => {
+                assert_eq!(id, "toolu_new");
+                assert_eq!(name, "Read");
+            }
+            other => panic!("expected ToolUse event, got {:?}", std::mem::discriminant(&other)),
+        }
+
+        let sent = shared.lock().await.clone().expect("captured request body");
+        assert_eq!(sent["max_tokens"], 8192, "client max_tokens passes through");
+        assert_eq!(sent["tools"][0]["name"], "Read");
+        assert_eq!(sent["tools"][0]["input_schema"]["properties"]["path"]["type"], "string");
+        let msgs = sent["messages"].as_array().unwrap();
+        let has_tool_use = msgs.iter().any(|m| {
+            m["content"].as_array().map(|c| c.iter().any(|b| b["type"] == "tool_use" && b["id"] == "toolu_old")).unwrap_or(false)
+        });
+        let has_tool_result = msgs.iter().any(|m| {
+            m["content"].as_array().map(|c| c.iter().any(|b| b["type"] == "tool_result" && b["tool_use_id"] == "toolu_old" && b["content"] == "содержимое")).unwrap_or(false)
+        });
+        assert!(has_tool_use, "history tool_use serialized upstream: {msgs:?}");
+        assert!(has_tool_result, "history tool_result serialized upstream: {msgs:?}");
     }
 }

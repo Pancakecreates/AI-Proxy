@@ -23,7 +23,11 @@ use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 #[derive(Clone)]
 pub enum StreamEvent {
     Thinking(String),
+    /// Настоящая подпись thinking-блока от Anthropic-совместимого upstream'а.
+    ThinkingSignature(String),
     Text(String),
+    /// Завершённый вызов инструмента (input_json уже собран целиком).
+    ToolUse { id: String, name: String, input_json: String },
     Usage { input_tokens: u64, output_tokens: u64, cache_read_tokens: u64, acu: f64 },
 }
 
@@ -1034,7 +1038,7 @@ impl AcpBackend {
         let fingerprints: Vec<String> = req
             .messages
             .iter()
-            .map(|m| message_fingerprint(&m.role, &m.text, m.images.len()))
+            .map(|m| message_fingerprint(&m.role, &m.flattened_text(), m.images.len()))
             .collect();
 
         let supports_images = self
@@ -1211,8 +1215,9 @@ impl AcpBackend {
             text_chunks.push(format!("<system_instructions>\n{}\n</system_instructions>", req.system.trim()));
         }
         if delta.len() == 1 && delta[0].role == "user" {
-            if !delta[0].text.is_empty() {
-                text_chunks.push(delta[0].text.clone());
+            let flat = delta[0].flattened_text();
+            if !flat.is_empty() {
+                text_chunks.push(flat);
             }
             for img in &delta[0].images {
                 images.push(json!({ "type": "image", "data": img.data, "mimeType": img.mime_type }));
@@ -1220,8 +1225,9 @@ impl AcpBackend {
         } else {
             for m in delta {
                 let lbl = if m.role == "assistant" { "Assistant" } else { "User" };
-                if !m.text.is_empty() {
-                    text_chunks.push(format!("[{lbl}]\n{}", m.text));
+                let flat = m.flattened_text();
+                if !flat.is_empty() {
+                    text_chunks.push(format!("[{lbl}]\n{flat}"));
                 }
                 for img in &m.images {
                     images.push(json!({ "type": "image", "data": img.data, "mimeType": img.mime_type }));
@@ -1458,6 +1464,8 @@ impl AcpBackend {
                     },
                     assistant_text,
                     thinking_text,
+                    tool_calls: Vec::new(),
+                    thinking_signature: None,
                 })
             }
             Err(e) => {
@@ -1823,12 +1831,14 @@ mod cancel_integration_tests {
                     role: "user".into(),
                     text: "start".into(),
                     images: Vec::new(),
+                    ..Default::default()
                 }],
                 requested_effort: None,
                 thinking_disabled: false,
                 thinking_budget: None,
                 requested_speed: None,
                 cwd: Some(std::env::temp_dir().to_string_lossy().to_string()),
+                ..Default::default()
             };
             backend_for_turn
                 .run_turn("fake-model", &req, Some(sink), Some(cancel_for_turn))
@@ -2000,12 +2010,14 @@ mod cancel_integration_tests {
                 role: "user".into(),
                 text: "run something dangerous".into(),
                 images: Vec::new(),
+                ..Default::default()
             }],
             requested_effort: None,
             thinking_disabled: false,
             thinking_budget: None,
             requested_speed: None,
             cwd: Some(std::env::temp_dir().to_string_lossy().to_string()),
+            ..Default::default()
         };
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(8),
