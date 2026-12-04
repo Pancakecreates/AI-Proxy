@@ -315,7 +315,10 @@ pub struct ExternalProviderConfig {
     pub proxy_url: Option<String>,
     #[serde(default)]
     pub extra_headers: HashMap<String, String>,
-    /// Лимит max_tokens в запросах к провайдеру; пусто — 16384.
+    /// Лимит max_tokens в запросах к провайдеру.
+    /// 0 или пусто — без лимита: значение клиента передаётся как есть; если
+    /// клиент его не задал, поле не отправляется вовсе (OpenAI) или берётся
+    /// большой резерв 64000 (Anthropic требует число всегда).
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
 }

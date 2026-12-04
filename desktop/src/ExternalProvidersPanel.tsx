@@ -128,7 +128,7 @@ function configFromDraft(draft: DraftState, enabled: boolean): ExternalProviderC
     proxyMode: draft.proxyMode,
     proxyUrl: draft.proxyUrl.trim() || null,
     extraHeaders: parseHeaders(draft.extraHeadersText),
-    maxOutputTokens: draft.maxOutputTokens,
+    maxOutputTokens: draft.maxOutputTokens && draft.maxOutputTokens > 0 ? draft.maxOutputTokens : null,
   };
 }
 
@@ -334,12 +334,12 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
             </div>
             <label className="block">
               <span className="mb-1 block text-xs text-[var(--fg-muted)]">
-                {t("Лимит ответа, токены")}
+                {t("Лимит ответа, токены")} <span className="text-[var(--fg-subtle)]">{t("(0 — без лимита)")}</span>
               </span>
               <NumberInput
-                value={draft.maxOutputTokens ?? 16384}
+                value={draft.maxOutputTokens ?? 0}
                 onChange={(v) => setDraft({ ...draft, maxOutputTokens: v })}
-                min={256}
+                min={0}
                 max={200000}
                 step={1024}
               />

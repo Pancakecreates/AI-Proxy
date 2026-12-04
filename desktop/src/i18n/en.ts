@@ -9,6 +9,7 @@ export const en: Record<string, string> = {
   "Напрямую": "Direct",
   "Свой": "Custom",
   "Лимит ответа, токены": "Response token limit",
+  "(0 — без лимита)": "(0 — no limit)",
   "Доп. заголовки": "Extra headers",
   "(необязательно)": "(optional)",
   "Подключение работает: {count} моделей за {latency} мс.": "Connection works: {count} models in {latency} ms.",

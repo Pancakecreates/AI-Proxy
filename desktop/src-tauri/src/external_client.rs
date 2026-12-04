@@ -273,16 +273,16 @@ impl ExternalBackend {
         let client = self.client().await?;
         // max_tokens клиента ограничен сверху настройкой провайдера — она
         // осознанный потолок расходов, а клиентское значение ожидание harness'а.
+        // 0/пусто в настройке — без лимита: значение клиента проходит как есть,
+        // а при его отсутствии поле не отправляется вовсе; исключение —
+        // Anthropic, где max_tokens обязателен, там берём большой резерв.
         let cfg_cap = self.cfg.max_output_tokens.filter(|v| *v > 0);
         let max_tokens = match (req.max_tokens, cfg_cap) {
-            (Some(client), Some(cap)) => client.min(cap),
-            (Some(client), None) => client,
-            (None, Some(cap)) => cap,
-            (None, None) => 16384,
+            (Some(client), Some(cap)) => Some(client.min(cap)),
+            (Some(client), None) => Some(client),
+            (None, Some(cap)) => Some(cap),
+            (None, None) => None,
         };
-        // Anthropic API требует max_tokens заметно больше thinking-бюджета;
-        // заниженное клиентское значение ломало бы мышление, поэтому пола нет —
-        // но бюджет ниже всё равно клампится под max_tokens.
 
         let (endpoint, body) = match self.cfg.api_format {
             ExternalApiFormat::Openai => {
@@ -298,8 +298,10 @@ impl ExternalBackend {
                     "messages": messages,
                     "stream": true,
                     "stream_options": { "include_usage": true },
-                    "max_tokens": max_tokens,
                 });
+                if let Some(mt) = max_tokens {
+                    body["max_tokens"] = json!(mt);
+                }
                 if !req.tools.is_empty() {
                     body["tools"] = json!(req
                         .tools
@@ -343,11 +345,15 @@ impl ExternalBackend {
             ExternalApiFormat::Anthropic => {
                 let messages: Vec<Value> =
                     merge_anthropic_messages(req.messages.iter().map(anthropic_message).collect());
+                // Anthropic API требует max_tokens всегда, поэтому в безлимитном
+                // режиме берём большой резерв — upstream при необходимости урежет
+                // или вернёт понятную ошибку с указанием своего максимума.
+                let effective_max = max_tokens.unwrap_or(64000);
                 let mut body = json!({
                     "model": native_model_id,
                     "messages": messages,
                     "stream": true,
-                    "max_tokens": max_tokens,
+                    "max_tokens": effective_max,
                 });
                 if !req.system.trim().is_empty() {
                     body["system"] = json!(req.system);
@@ -384,8 +390,8 @@ impl ExternalBackend {
                         Some(ThoughtLevel::None) | None => None,
                     });
                     if let Some(raw_budget) = budget {
-                        if max_tokens > 2048 {
-                            let clamped = raw_budget.clamp(1024, (max_tokens as u64) - 1024);
+                        if effective_max > 2048 {
+                            let clamped = raw_budget.clamp(1024, (effective_max as u64) - 1024);
                             body["thinking"] = json!({
                                 "type": "enabled",
                                 "budget_tokens": clamped,
@@ -1637,5 +1643,115 @@ mod tests {
         });
         assert!(has_tool_use, "history tool_use serialized upstream: {msgs:?}");
         assert!(has_tool_result, "history tool_result serialized upstream: {msgs:?}");
+    }
+
+    #[tokio::test]
+    async fn unlimited_max_tokens_omitted_for_openai_and_reserved_for_anthropic() {
+        use axum::{extract::State as AxState, routing::post, Router};
+        use tokio::sync::Mutex as TokMutex;
+
+        type SharedBodies = Arc<TokMutex<Vec<(String, Value)>>>;
+
+        async fn capture(
+            AxState(shared): AxState<SharedBodies>,
+            uri: axum::extract::OriginalUri,
+            body: axum::body::Bytes,
+        ) -> impl axum::response::IntoResponse {
+            let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+            shared.lock().await.push((uri.path().to_string(), parsed));
+            let mut out = String::new();
+            if uri.path().ends_with("chat/completions") {
+                out.push_str("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+            } else {
+                for e in [
+                    json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
+                    json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+                    json!({"type":"message_stop"}),
+                ] {
+                    out.push_str(&format!("data: {e}\n\n"));
+                }
+            }
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], out)
+        }
+
+        let shared: SharedBodies = Arc::new(TokMutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(capture))
+            .route("/v1/messages", post(capture))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let mk = |format: ExternalApiFormat, cap: Option<u32>| {
+            let settings = Arc::new(RwLock::new(AppSettings::default()));
+            let log: LogFn = Arc::new(|_, _, _| {});
+            ExternalBackend::new(
+                ExternalProviderConfig {
+                    id: "cap-test".into(),
+                    display_name: "Cap Test".into(),
+                    base_url: format!("http://{addr}"),
+                    api_key: None,
+                    enabled: true,
+                    api_format: format,
+                    manual_models: Vec::new(),
+                    proxy_mode: crate::types::ProxyMode::Disabled,
+                    proxy_url: None,
+                    extra_headers: Default::default(),
+                    max_output_tokens: cap,
+                },
+                settings,
+                log,
+            )
+        };
+        let req = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![msg("user", "hi")],
+            max_tokens: None,
+            ..Default::default()
+        };
+
+        // Без лимита: OpenAI — поле не отправляется вовсе.
+        mk(ExternalApiFormat::Openai, None)
+            .run_turn("m", &req, None, None)
+            .await
+            .expect("openai unlimited turn");
+        // Без лимита: Anthropic — обязательное поле, большой резерв.
+        mk(ExternalApiFormat::Anthropic, None)
+            .run_turn("m", &req, None, None)
+            .await
+            .expect("anthropic unlimited turn");
+        // Явная настройка провайдера по-прежнему работает как потолок.
+        mk(ExternalApiFormat::Openai, Some(4096))
+            .run_turn("m", &req, None, None)
+            .await
+            .expect("openai capped turn");
+        // 0 в настройке равнозначен отсутствию лимита.
+        mk(ExternalApiFormat::Openai, Some(0))
+            .run_turn("m", &req, None, None)
+            .await
+            .expect("openai zero-cap turn");
+
+        let bodies = shared.lock().await;
+        let openai_unlimited = &bodies[0].1;
+        assert!(
+            openai_unlimited.get("max_tokens").is_none(),
+            "unlimited OpenAI omits max_tokens: {openai_unlimited:?}"
+        );
+        let anthropic_unlimited = &bodies[1].1;
+        assert_eq!(
+            anthropic_unlimited["max_tokens"], 64000,
+            "unlimited Anthropic uses large reserve: {anthropic_unlimited:?}"
+        );
+        let openai_capped = &bodies[2].1;
+        assert_eq!(openai_capped["max_tokens"], 4096, "provider cap applies: {openai_capped:?}");
+        let openai_zero = &bodies[3].1;
+        assert!(
+            openai_zero.get("max_tokens").is_none(),
+            "zero cap behaves as unlimited: {openai_zero:?}"
+        );
     }
 }
