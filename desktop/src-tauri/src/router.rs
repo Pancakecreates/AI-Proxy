@@ -923,15 +923,12 @@ fn load_model_cache() -> HashMap<String, Vec<BackendModelEntry>> {
     for entries in cache.values_mut() {
         for m in entries.iter_mut() {
             m.is_free = crate::models::infer_is_free(m.backend_kind, &m.native_id, &m.name);
-            // gateway_id — тоже слепок старых правил: claude-совместимые айди
-            // раньше проходили в каталог немаскированными, и кэш может вечно
-            // раздавать их клиентам мимо новой подмены. Пересчёт идемпотентен:
-            // для свежих записей он воспроизводит тот же айди, что и продьюсер
-            // (внешние бэкенды префиксуют свой cfg.id, который восстанавливается
-            // из ключа ext:<id>).
+            // gateway_id — тоже слепок старых правил: пересчёт идемпотентен
+            // и воспроизводит тот же айди, что и продьюсер (для внешних
+            // бэкендов — через общий хелпер `external_gateway_model_id`).
             m.gateway_id = if m.backend_kind == crate::types::BackendKind::External {
                 let cfgid = m.backend_key.strip_prefix("ext:").unwrap_or(&m.backend_key);
-                format!("{}-{}", cfgid, crate::models::to_gateway_model_id(&m.native_id))
+                crate::models::external_gateway_model_id(cfgid, &m.native_id)
             } else {
                 crate::models::to_gateway_model_id(&m.qualified_id)
             };

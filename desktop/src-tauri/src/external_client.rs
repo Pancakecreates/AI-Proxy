@@ -1,6 +1,6 @@
 use crate::acp_client::{LogFn, StreamEvent, StreamSink};
 use crate::cancel::CancelToken;
-use crate::models::{infer_max_input_tokens, infer_model_brand, to_gateway_model_id};
+use crate::models::{external_gateway_model_id, infer_max_input_tokens, infer_model_brand};
 use crate::net::{build_client, effective_proxy_for, normalize_base_url};
 use crate::types::{
     AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry, ExternalApiFormat,
@@ -100,8 +100,7 @@ impl ExternalBackend {
         ctx: u64,
         supported_efforts: Vec<ThoughtLevel>,
     ) -> BackendModelEntry {
-        let qualified_slug = format!("ext-{}.{}", self.cfg.id, id);
-        let gateway_id = to_gateway_model_id(&qualified_slug);
+        let gateway_id = external_gateway_model_id(&self.cfg.id, &id);
         let display = crate::models::prettify_external_model_name(&id, &name);
         let description = match model_desc {
             Some(d) => format!("{}: {d}", self.cfg.display_name),

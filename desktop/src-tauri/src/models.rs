@@ -516,6 +516,11 @@ pub fn to_gateway_model_id(native_id: &str) -> String {
     )
 }
 
+/// Единый gateway-айди для моделей внешних API-провайдеров (`ExternalBackend` и кэш моделей).
+pub fn external_gateway_model_id(provider_id: &str, native_id: &str) -> String {
+    to_gateway_model_id(&format!("ext-{provider_id}.{native_id}"))
+}
+
 pub fn decode_gateway_model_id(id: &str) -> Option<String> {
     let trimmed = id.trim();
     if !trimmed.to_lowercase().starts_with(GATEWAY_ALIAS_PREFIX) {
