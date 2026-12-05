@@ -687,7 +687,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
 
         let grok_fut = async {
             match &grok_cred {
-                Some(c) => crate::usage_api::fetch_grok_usage_direct(&c.key, c.user_id.as_deref(), grok_proxy.as_deref(), usage_spoof_seed(&s, "grok").as_deref()).await,
+                Some(c) => Some(crate::usage_api::fetch_grok_usage_direct(&c.key, c.user_id.as_deref(), grok_proxy.as_deref(), usage_spoof_seed(&s, "grok").as_deref()).await),
                 None => None,
             }
         };
@@ -707,21 +707,28 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
 
         {
             let signed = simple_auth.get("grok").copied().unwrap_or(false) || grok_cred.is_some();
+            let (windows, grok_err) = match grok_windows {
+                Some(Ok(w)) => (w, None),
+                Some(Err(e)) => (Vec::new(), Some(e)),
+                None => (Vec::new(), None),
+            };
             let mut r = AccountQuotaReport {
                 account_key: "grok".to_string(),
                 provider: "grok".to_string(),
-                label: "Grok (xAI)".to_string(),
+                label: "Grok Build (xAI)".to_string(),
                 email: grok_cred.as_ref().and_then(|c| c.email.clone()),
                 signed_in: signed,
-                windows: grok_windows.unwrap_or_default(),
-                error: None,
+                windows,
+                error: grok_err,
                 verification_url: None,
                 checked_at: Utc::now().to_rfc3339(),
             };
-            if r.windows.is_empty() && signed {
-                r.error = Some("Не удалось прочитать лимиты SuperGrok — возможно, токен протух; выполните вход в grok заново.".to_string());
-            } else if !signed {
-                r.error = Some("Вход не выполнен.".to_string());
+            if r.windows.is_empty() && r.error.is_none() {
+                r.error = Some(if signed {
+                    "Не найдена OAuth-сессия SuperGrok (используется API-ключ или токен отсутствует).".to_string()
+                } else {
+                    "Вход не выполнен.".to_string()
+                });
             }
             reports.push(r);
         }
@@ -820,10 +827,9 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                     }
                     "grok" => {
                         if let Some(cred) = crate::usage_api::read_grok_cred(&profile_dir) {
-                            if let Some(w) = crate::usage_api::fetch_grok_usage_direct(&cred.key, cred.user_id.as_deref(), proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
-                                windows = w;
-                            } else {
-                                error = Some("Не удалось прочитать лимиты — возможно, токен протух.".to_string());
+                            match crate::usage_api::fetch_grok_usage_direct(&cred.key, cred.user_id.as_deref(), proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
+                                Ok(w) => windows = w,
+                                Err(err_msg) => error = Some(err_msg),
                             }
                         }
                     }

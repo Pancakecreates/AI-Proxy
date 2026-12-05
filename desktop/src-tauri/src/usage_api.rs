@@ -810,32 +810,38 @@ pub fn read_grok_cred(grok_home: &Path) -> Option<GrokCred> {
     })
 }
 
+fn grok_period_window(cfg: &Value, used: f64) -> QuotaWindowInfo {
+    let used = used.clamp(0.0, 100.0);
+    let period = cfg
+        .get("currentPeriod")
+        .and_then(|p| p.get("type"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("");
+    let minutes = if period.contains("WEEKLY") {
+        Some(10080u64)
+    } else if period.contains("DAILY") {
+        Some(1440)
+    } else {
+        None
+    };
+    let resets = parse_reset_value(cfg.get("currentPeriod").and_then(|p| p.get("end")))
+        .or_else(|| parse_reset_value(cfg.get("billingPeriodEnd")));
+    QuotaWindowInfo {
+        label: window_label(minutes),
+        used_percent: (used * 10.0).round() / 10.0,
+        remaining_percent: ((100.0 - used) * 10.0).round() / 10.0,
+        resets_at: resets,
+        window_minutes: minutes,
+        models: Vec::new(),
+    }
+}
+
 pub fn parse_grok_billing(payload: &Value) -> Vec<QuotaWindowInfo> {
     let mut windows = Vec::new();
     let Some(cfg) = payload.get("config") else { return windows };
     // Текущий формат: weekly credits percent
     if let Some(used) = cfg.get("creditUsagePercent").and_then(|p| p.as_f64()) {
-        let period = cfg
-            .get("currentPeriod")
-            .and_then(|p| p.get("type"))
-            .and_then(|t| t.as_str())
-            .unwrap_or("");
-        let minutes = if period.contains("WEEKLY") {
-            Some(10080u64)
-        } else if period.contains("DAILY") {
-            Some(1440)
-        } else {
-            None
-        };
-        let resets = parse_reset_value(cfg.get("currentPeriod").and_then(|p| p.get("end")));
-        windows.push(QuotaWindowInfo {
-            label: window_label(minutes),
-            used_percent: (used * 10.0).round() / 10.0,
-            remaining_percent: ((100.0 - used).clamp(0.0, 100.0) * 10.0).round() / 10.0,
-            resets_at: resets,
-            window_minutes: minutes,
-            models: Vec::new(),
-        });
+        windows.push(grok_period_window(cfg, used));
     }
     // Legacy: monthlyLimit/used в центах
     if windows.is_empty() {
@@ -855,6 +861,10 @@ pub fn parse_grok_billing(payload: &Value) -> Vec<QuotaWindowInfo> {
             }
         }
     }
+    // Proto3 JSON / unified billing опускает нулевое scalar-поле creditUsagePercent при 0% расхода.
+    if windows.is_empty() && cfg.get("currentPeriod").and_then(|p| p.as_object()).is_some() {
+        windows.push(grok_period_window(cfg, 0.0));
+    }
     windows
 }
 
@@ -863,8 +873,9 @@ pub async fn fetch_grok_usage_direct(
     user_id: Option<&str>,
     proxy: Option<&str>,
     spoof_seed: Option<&str>,
-) -> Option<Vec<QuotaWindowInfo>> {
-    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12)), spoof_seed).ok()?;
+) -> Result<Vec<QuotaWindowInfo>, String> {
+    let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12)), spoof_seed)
+        .map_err(|e| format!("Ошибка HTTP-клиента Grok: {e}"))?;
     let mut req = client
         .get("https://cli-chat-proxy.grok.com/v1/billing?format=credits")
         .header("authorization", format!("Bearer {cred_key}"))
@@ -873,16 +884,26 @@ pub async fn fetch_grok_usage_direct(
     if let Some(uid) = user_id {
         req = req.header("x-userid", uid);
     }
-    let res = req.send().await.ok()?;
-    if !res.status().is_success() {
-        return None;
+    let res = req
+        .send()
+        .await
+        .map_err(|_| "Не удалось связаться с сервером лимитов Grok.".to_string())?;
+    let status = res.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err("Токен Grok протух или отклонён — выполните вход в grok заново.".to_string());
     }
-    let payload: Value = res.json().await.ok()?;
+    if !status.is_success() {
+        return Err(format!("Не удалось прочитать лимиты Grok (HTTP {}).", status.as_u16()));
+    }
+    let payload: Value = res
+        .json()
+        .await
+        .map_err(|_| "Не удалось разобрать ответ биллинга Grok.".to_string())?;
     let windows = parse_grok_billing(&payload);
     if windows.is_empty() {
-        return None;
+        return Err("Сервер биллинга Grok не вернул данных о лимитах.".to_string());
     }
-    Some(windows)
+    Ok(windows)
 }
 
 #[cfg(test)]
@@ -947,5 +968,26 @@ mod extra_tests {
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].label, "Недельный лимит");
         assert_eq!(windows[0].used_percent, 75.0);
+    }
+
+    #[test]
+    fn grok_billing_unified_without_percent_defaults_to_zero() {
+        let payload = json!({
+            "config": {
+                "currentPeriod": {
+                    "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                    "start": "2026-11-30T13:57:10.951+00:00",
+                    "end": "2026-12-07T13:57:10.951+00:00"
+                },
+                "isUnifiedBillingUser": true,
+                "prepaidBalance": { "val": 0 }
+            }
+        });
+        let windows = parse_grok_billing(&payload);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].label, "Недельный лимит");
+        assert_eq!(windows[0].used_percent, 0.0);
+        assert_eq!(windows[0].remaining_percent, 100.0);
+        assert!(windows[0].resets_at.is_some());
     }
 }
