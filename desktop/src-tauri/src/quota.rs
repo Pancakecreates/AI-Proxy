@@ -464,6 +464,118 @@ pub async fn fetch_codex_quota(settings: &AppSettings) -> AccountQuotaReport {
     report
 }
 
+/// Читает лимиты Grok через ACP-расширение `_x.ai/billing` (как в OpenBot):
+/// сам CLI обновляет OAuth-токен по `refresh_token` и использует собственный транспорт.
+/// Возвращает `(windows, email, subscription_tier)`.
+pub async fn fetch_grok_quota_acp(
+    settings: &AppSettings,
+    env_overrides: &HashMap<String, Option<String>>,
+    proxy: Option<&str>,
+) -> Result<(Vec<QuotaWindowInfo>, Option<String>, Option<String>), String> {
+    let exe = resolve_runtime_executable("grok", &["grok"], settings.grok_path.as_deref())
+        .ok_or_else(|| "grok CLI не найден".to_string())?;
+
+    let args = vec!["--no-auto-update".into(), "agent".into(), "stdio".into()];
+    let mut cmd = spawn_hidden_cmd(&exe, &args, &[]);
+    crate::net::apply_proxy_env(&mut cmd, proxy, env_overrides);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить grok agent stdio: {e}"))?;
+
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill().await;
+        return Err("Не удалось открыть stdin процесса grok".to_string());
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        return Err("Не удалось открыть stdout процесса grok".to_string());
+    };
+    let _stderr_task = child.stderr.take().map(drain_stderr);
+    let mut reader = BufReader::new(stdout).lines();
+
+    async fn send_rpc(stdin: &mut tokio::process::ChildStdin, id: u64, method: &str, params: Value) -> Result<(), String> {
+        let line = format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        stdin.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())
+    }
+
+    async fn read_response(
+        reader: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        target_id: u64,
+    ) -> Result<Value, String> {
+        while let Ok(Some(line)) = reader.next_line().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if v.get("id").and_then(|x| x.as_u64()) == Some(target_id) {
+                    if let Some(err) = v.get("error") {
+                        let msg = err
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("ACP error");
+                        return Err(msg.to_string());
+                    }
+                    return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+        }
+        Err("Процесс grok завершился до ответа".to_string())
+    }
+
+    let res = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        send_rpc(
+            &mut stdin,
+            1,
+            "initialize",
+            json!({ "protocolVersion": 1, "clientCapabilities": {} }),
+        )
+        .await?;
+        let _ = read_response(&mut reader, 1).await?;
+
+        send_rpc(
+            &mut stdin,
+            2,
+            "authenticate",
+            json!({ "methodId": "cached_token" }),
+        )
+        .await?;
+        let auth_res = read_response(&mut reader, 2).await?;
+        let email = auth_res
+            .pointer("/_meta/email")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut tier = auth_res
+            .pointer("/_meta/subscription_tier")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        send_rpc(&mut stdin, 3, "_x.ai/billing", json!({})).await?;
+        let billing_res = read_response(&mut reader, 3).await?;
+        if tier.is_none() {
+            tier = billing_res
+                .get("subscription_tier")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+        let windows = crate::usage_api::parse_grok_billing(&billing_res);
+        if windows.is_empty() {
+            return Err("Grok ACP _x.ai/billing не вернул данных о лимитах.".to_string());
+        }
+        Ok((windows, email, tier))
+    })
+    .await;
+
+    let _ = child.kill().await;
+    match res {
+        Ok(inner) => inner,
+        Err(_) => Err("Таймаут чтения лимитов Grok через ACP".to_string()),
+    }
+}
+
 /// Drains a child stderr pipe into a bounded tail buffer. If stderr is piped
 /// but never read, a chatty CLI fills the OS pipe buffer and blocks on write,
 /// which deadlocks the whole login handshake.

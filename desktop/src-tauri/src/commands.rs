@@ -592,6 +592,36 @@ fn usage_spoof_seed(settings: &crate::types::AppSettings, key: &str) -> Option<S
     }
 }
 
+async fn fetch_grok_quota_with_fallback(
+    s: &AppSettings,
+    env_overrides: &std::collections::HashMap<String, Option<String>>,
+    cred: Option<&crate::usage_api::GrokCred>,
+    proxy: Option<&str>,
+    spoof_key: &str,
+) -> Option<Result<(Vec<crate::types::QuotaWindowInfo>, Option<String>, Option<String>), String>> {
+    let cred = cred?;
+    match crate::quota::fetch_grok_quota_acp(s, env_overrides, proxy).await {
+        Ok(res) => Some(Ok(res)),
+        Err(acp_err) => match crate::usage_api::fetch_grok_usage_direct(
+            &cred.key,
+            cred.user_id.as_deref(),
+            proxy,
+            usage_spoof_seed(s, spoof_key).as_deref(),
+        )
+        .await
+        {
+            Ok(w) => Some(Ok((w, cred.email.clone(), None))),
+            Err(http_err) => {
+                if acp_err.contains("не найден") {
+                    Some(Err(http_err))
+                } else {
+                    Some(Err(format!("{acp_err} ({http_err})")))
+                }
+            }
+        },
+    }
+}
+
 #[tauri::command]
 pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<Vec<AccountQuotaReport>, String> {
     let s = state.settings.read().await.clone();
@@ -686,10 +716,14 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
         let copilot_proxy = crate::net::resolve_provider_proxy("copilot", &s.provider_proxies, s.proxy_url.as_deref()).map(str::to_string);
 
         let grok_fut = async {
-            match &grok_cred {
-                Some(c) => Some(crate::usage_api::fetch_grok_usage_direct(&c.key, c.user_id.as_deref(), grok_proxy.as_deref(), usage_spoof_seed(&s, "grok").as_deref()).await),
-                None => None,
-            }
+            fetch_grok_quota_with_fallback(
+                &s,
+                &std::collections::HashMap::new(),
+                grok_cred.as_ref(),
+                grok_proxy.as_deref(),
+                "grok",
+            )
+            .await
         };
         let kimi_fut = async {
             match &kimi_token {
@@ -707,16 +741,24 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
 
         {
             let signed = simple_auth.get("grok").copied().unwrap_or(false) || grok_cred.is_some();
+            let mut label = "Grok Build (xAI)".to_string();
+            let mut acp_email: Option<String> = None;
             let (windows, grok_err) = match grok_windows {
-                Some(Ok(w)) => (w, None),
+                Some(Ok((w, email_opt, tier_opt))) => {
+                    acp_email = email_opt;
+                    if let Some(tier) = tier_opt {
+                        label = format!("{label} · {tier}");
+                    }
+                    (w, None)
+                }
                 Some(Err(e)) => (Vec::new(), Some(e)),
                 None => (Vec::new(), None),
             };
             let mut r = AccountQuotaReport {
                 account_key: "grok".to_string(),
                 provider: "grok".to_string(),
-                label: "Grok Build (xAI)".to_string(),
-                email: grok_cred.as_ref().and_then(|c| c.email.clone()),
+                label,
+                email: grok_cred.as_ref().and_then(|c| c.email.clone()).or(acp_email),
                 signed_in: signed,
                 windows,
                 error: grok_err,
@@ -826,11 +868,17 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                         }
                     }
                     "grok" => {
-                        if let Some(cred) = crate::usage_api::read_grok_cred(&profile_dir) {
-                            match crate::usage_api::fetch_grok_usage_direct(&cred.key, cred.user_id.as_deref(), proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
-                                Ok(w) => windows = w,
-                                Err(err_msg) => error = Some(err_msg),
+                        let cred = crate::usage_api::read_grok_cred(&profile_dir);
+                        let env = crate::accounts::profile_env_overrides("grok", &acc);
+                        match fetch_grok_quota_with_fallback(&s, &env, cred.as_ref(), proxy.as_deref(), &key).await {
+                            Some(Ok((w, _, tier_opt))) => {
+                                windows = w;
+                                if let Some(tier) = tier_opt {
+                                    label = format!("{label} · {tier}");
+                                }
                             }
+                            Some(Err(err_msg)) => error = Some(err_msg),
+                            None => {}
                         }
                     }
                     "kimi" => {
