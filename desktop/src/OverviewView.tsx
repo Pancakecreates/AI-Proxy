@@ -337,7 +337,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   className="flex items-center justify-between gap-3 px-4 py-[var(--density-cell-y)] transition-colors hover:bg-[var(--bg-subtle)]"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <BrandIcon brand={resolveBackendBrand(b.kind, b.label, b.key)} size={18} />
+                    <BrandIcon brand={resolveBackendBrand(b.kind, b.label, b.key, b.executable)} size={18} />
                     <div className="min-w-0">
                       <div className="truncate text-[12px] font-medium text-[var(--fg)]">{b.label}</div>
                       <div className="truncate text-[11px] text-[var(--fg-subtle)]">

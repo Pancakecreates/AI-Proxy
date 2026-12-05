@@ -9,6 +9,7 @@ import type {
   ProxyMode,
   SystemProxyState,
 } from "./types";
+import { BrandIcon, hasBrandIcon, resolveBackendBrand } from "./BrandIcon";
 import { useI18n } from "./i18n";
 import {
   Button,
@@ -236,9 +237,15 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
 
       {providers.length > 0 && (
         <div className="mt-3 divide-y divide-[var(--border)] rounded-md bg-[var(--bg-subtle)]">
-          {providers.map((p) => (
+          {providers.map((p) => {
+            const brand = resolveBackendBrand("external", p.displayName, p.id, p.baseUrl);
+            return (
             <div key={p.id} className="flex items-center gap-3 px-3 py-2.5">
-              <Globe size={15} className="shrink-0 text-[var(--fg-muted)]" />
+              {hasBrandIcon(brand) ? (
+                <BrandIcon brand={brand} size={18} />
+              ) : (
+                <Globe size={15} className="shrink-0 text-[var(--fg-muted)]" />
+              )}
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="truncate text-sm font-medium text-[var(--fg)]">{p.displayName}</span>
@@ -265,7 +272,8 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
                 </Button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

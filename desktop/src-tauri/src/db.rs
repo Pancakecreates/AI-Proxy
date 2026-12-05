@@ -12,6 +12,15 @@ pub struct AppDb {
     conn: Mutex<Connection>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
 impl AppDb {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
@@ -664,6 +673,27 @@ impl AppDb {
         conn.execute(
             "UPDATE chats SET updated_at = ?1 WHERE id = ?2",
             params![msg.created_at, msg.chat_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn load_window_state(&self) -> Option<WindowState> {
+        let conn = self.conn.lock().ok()?;
+        let mut stmt = conn
+            .prepare("SELECT value FROM settings WHERE key = 'window_state'")
+            .ok()?;
+        let raw: String = stmt.query_row([], |r| r.get(0)).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_window_state(&self, state: &WindowState) -> Result<(), String> {
+        let json = serde_json::to_string(state).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('window_state', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
         )
         .map_err(|e| e.to_string())?;
         Ok(())

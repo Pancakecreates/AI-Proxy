@@ -25,7 +25,7 @@ import type {
   DetectedRuntimes,
   RuntimeInstallProgress,
 } from "./types";
-import { BrandIcon } from "./BrandIcon";
+import { BrandIcon, hasBrandIcon, resolveBackendBrand } from "./BrandIcon";
 import { readQuotaCache, refreshQuotas } from "./quotaCache";
 import {
   Button,
@@ -735,10 +735,22 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 const flow = acpLogin[c.id];
                 const loginBusy = busyKey === `acp-login-${c.id}`;
                 const logoutBusy = busyKey === `acp-logout-${c.id}`;
+                const acpBrand = resolveBackendBrand("custom", c.name, c.id, c.command);
+                const regIcon = !hasBrandIcon(acpBrand)
+                  ? registryAgents?.find((a) => a.id === c.id || a.name.toLowerCase() === c.name.toLowerCase())?.iconUrl
+                  : null;
                 return (
                   <div key={c.id} className="px-4 py-2 text-[12px]">
                     <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {hasBrandIcon(acpBrand) ? (
+                          <BrandIcon brand={acpBrand} size={18} />
+                        ) : regIcon ? (
+                          <img src={regIcon} alt="" className="size-5 shrink-0 rounded-[5px]" />
+                        ) : (
+                          <Terminal className="size-4 shrink-0 text-[var(--fg-subtle)]" />
+                        )}
+                        <div className="min-w-0">
                         <div className="flex items-center gap-2 font-medium text-[var(--fg)]">
                           {c.name}
                           {auth?.isKilo && auth.signedIn === true && (
@@ -756,6 +768,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                         </div>
                         <div className="truncate text-[11px] text-[var(--fg-subtle)]">
                           {c.command} {c.args.join(" ")}
+                        </div>
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">

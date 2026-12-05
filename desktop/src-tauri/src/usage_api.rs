@@ -58,11 +58,12 @@ fn token_expired(exp_unix: Option<i64>, margin_secs: i64) -> bool {
     }
 }
 
-fn window_label(minutes: Option<u64>) -> String {
+pub(crate) fn window_label(minutes: Option<u64>) -> String {
     match minutes {
         Some(300) => "Окно 5 ч".to_string(),
         Some(1440) => "Дневной лимит".to_string(),
         Some(10080) => "Недельный лимит".to_string(),
+        Some(43200) => "Месячный лимит".to_string(),
         Some(m) if m % 1440 == 0 => format!("Лимит {} дн.", m / 1440),
         Some(m) if m % 60 == 0 => format!("Окно {} ч", m / 60),
         Some(m) => format!("Окно {} мин", m),
@@ -543,6 +544,7 @@ mod tests {
     #[test]
     fn window_labels_are_human() {
         assert_eq!(window_label(Some(300)), "Окно 5 ч");
+        assert_eq!(window_label(Some(43200)), "Месячный лимит");
         assert_eq!(window_label(Some(10080)), "Недельный лимит");
         assert_eq!(window_label(Some(1440)), "Дневной лимит");
         assert_eq!(window_label(Some(2880)), "Лимит 2 дн.");
@@ -887,7 +889,7 @@ pub async fn fetch_grok_usage_direct(
     let res = req
         .send()
         .await
-        .map_err(|_| "Не удалось связаться с сервером лимитов Grok.".to_string())?;
+        .map_err(|e| format!("Не удалось связаться с сервером лимитов Grok: {}", e.without_url()))?;
     let status = res.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err("Токен Grok протух или отклонён — выполните вход в grok заново.".to_string());

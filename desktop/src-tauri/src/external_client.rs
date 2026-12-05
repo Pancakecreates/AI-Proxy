@@ -92,17 +92,28 @@ impl ExternalBackend {
         out
     }
 
-    fn build_entry(&self, id: String, name: String, ctx: u64) -> BackendModelEntry {
+    fn build_entry(
+        &self,
+        id: String,
+        name: String,
+        model_desc: Option<&str>,
+        ctx: u64,
+        supported_efforts: Vec<ThoughtLevel>,
+    ) -> BackendModelEntry {
         let qualified_slug = format!("ext-{}.{}", self.cfg.id, id);
         let gateway_id = to_gateway_model_id(&qualified_slug);
-        let display = crate::models::strip_effort_display_noise(&name);
+        let display = crate::models::prettify_external_model_name(&id, &name);
+        let description = match model_desc {
+            Some(d) => format!("{}: {d}", self.cfg.display_name),
+            None => format!("{}: {id}", self.cfg.display_name),
+        };
         BackendModelEntry {
             id: id.clone(),
             name: display.clone(),
             display_name: display,
             gateway_id,
             supports_images: true,
-            description: self.cfg.display_name.clone(),
+            description,
             backend_key: self.key.clone(),
             backend_kind: BackendKind::External,
             backend_label: self.cfg.display_name.clone(),
@@ -111,7 +122,7 @@ impl ExternalBackend {
             brand: infer_model_brand(&id, BackendKind::External).to_string(),
             max_input_tokens: ctx,
             max_tokens: 8192,
-            supported_efforts: Vec::new(),
+            supported_efforts,
             supported_speeds: Vec::new(),
             is_free: false,
         }
@@ -133,7 +144,8 @@ impl ExternalBackend {
                 .unwrap_or(&id)
                 .to_string();
             let ctx = infer_max_input_tokens(&id);
-            out.push(self.build_entry(id, name, ctx));
+            let efforts = crate::models::infer_external_efforts(&id, false);
+            out.push(self.build_entry(id, name, None, ctx, efforts));
         }
         out
     }
@@ -187,7 +199,24 @@ impl ExternalBackend {
                     .or_else(|| item.get("top_provider").and_then(|tp| tp.get("context_length")))
                     .and_then(|v| v.as_u64())
                     .unwrap_or_else(|| infer_max_input_tokens(&id));
-                Some(self.build_entry(id, name, ctx))
+                let model_desc = item
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let supports_reasoning = item
+                    .get("supported_parameters")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|arr| {
+                        arr.iter().any(|p| {
+                            matches!(
+                                p.as_str(),
+                                Some("reasoning") | Some("include_reasoning")
+                            )
+                        })
+                    });
+                let efforts = crate::models::infer_external_efforts(&id, supports_reasoning);
+                Some(self.build_entry(id, name, model_desc, ctx, efforts))
             })
             .collect();
 

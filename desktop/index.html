@@ -4,9 +4,55 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AI Proxy</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("ai-proxy-theme") || "auto";
+          var dark =
+            saved === "dark" ||
+            (saved === "auto" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var theme = dark ? "dark" : "light";
+          document.documentElement.setAttribute("data-theme", theme);
+          document.documentElement.style.backgroundColor = dark ? "#000000" : "#fafafa";
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html, body { margin: 0; padding: 0; height: 100%; }
+      html[data-theme="dark"] body { background: #000000; color: #f4f4f5; }
+      html[data-theme="light"] body { background: #fafafa; color: #18181b; }
+      .boot-splash {
+        height: 100vh;
+        width: 100vw;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      }
+      .boot-splash-label {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        opacity: 0.72;
+      }
+    </style>
   </head>
   <body class="overflow-hidden select-none antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-splash">
+        <svg width="52" height="52" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M5.5 7.5L18 12L5.5 16.5" stroke="#d97745" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="5.5" cy="7.5" r="2.1" fill="#8e8e93" />
+          <circle cx="5.5" cy="16.5" r="2.1" fill="#8e8e93" />
+          <circle cx="18" cy="12" r="2.4" fill="#d97745" />
+        </svg>
+        <div class="boot-splash-label">AI Proxy</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

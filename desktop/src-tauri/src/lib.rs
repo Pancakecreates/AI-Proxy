@@ -56,6 +56,94 @@ const TRAY_HEIGHT: f64 = 236.0;
 pub(crate) static TRAY_CONTENT_SIZE: std::sync::Mutex<Option<(f64, f64)>> =
     std::sync::Mutex::new(None);
 
+static MAIN_WINDOW_STATE: std::sync::Mutex<Option<crate::db::WindowState>> =
+    std::sync::Mutex::new(None);
+
+fn capture_main_window_state(win: &WebviewWindow) {
+    let maximized = win.is_maximized().unwrap_or(false);
+    let minimized = win.is_minimized().unwrap_or(false);
+    let Ok(mut guard) = MAIN_WINDOW_STATE.lock() else {
+        return;
+    };
+    if !maximized && !minimized {
+        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            if size.width >= 400 && size.height >= 300 {
+                *guard = Some(crate::db::WindowState {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                    maximized: false,
+                });
+                return;
+            }
+        }
+    }
+    if let Some(prev) = guard.as_mut() {
+        prev.maximized = maximized;
+    } else if maximized {
+        *guard = Some(crate::db::WindowState {
+            x: 0,
+            y: 0,
+            width: 1320,
+            height: 860,
+            maximized: true,
+        });
+    }
+}
+
+pub(crate) fn persist_main_window_state(win: &WebviewWindow, db: &AppDb) {
+    capture_main_window_state(win);
+    if let Ok(guard) = MAIN_WINDOW_STATE.lock() {
+        if let Some(ws) = guard.as_ref() {
+            let _ = db.save_window_state(ws);
+        }
+    }
+}
+
+fn is_position_on_any_monitor(win: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> bool {
+    let Ok(monitors) = win.available_monitors() else {
+        return false;
+    };
+    let cx = x + (w as i32) / 2;
+    let cy = y + (h.min(80) as i32) / 2;
+    monitors.into_iter().any(|m| {
+        let pos = m.position();
+        let sz = m.size();
+        cx >= pos.x && cx < pos.x + sz.width as i32 && cy >= pos.y && cy < pos.y + sz.height as i32
+    })
+}
+
+fn apply_initial_main_window_state(win: &WebviewWindow, db: &AppDb, theme_setting: &str) {
+    let is_dark = match theme_setting {
+        "dark" => true,
+        "light" => false,
+        _ => matches!(win.theme(), Ok(tauri::Theme::Dark)),
+    };
+    let bg = if is_dark {
+        tauri::window::Color(0, 0, 0, 255)
+    } else {
+        tauri::window::Color(250, 250, 250, 255)
+    };
+    let _ = win.set_background_color(Some(bg));
+
+    if let Some(ws) = db.load_window_state() {
+        if let Ok(mut guard) = MAIN_WINDOW_STATE.lock() {
+            *guard = Some(ws.clone());
+        }
+        let w = ws.width.max(980);
+        let h = ws.height.max(640);
+        let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+        if is_position_on_any_monitor(win, ws.x, ws.y, w, h) {
+            let _ = win.set_position(PhysicalPosition::new(ws.x, ws.y));
+        }
+        if ws.maximized {
+            let _ = win.maximize();
+        }
+    }
+    let _ = win.show();
+}
+
 #[cfg(target_os = "windows")]
 fn round_window_corners(win: &WebviewWindow) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -228,6 +316,10 @@ pub fn run() {
             });
 
             app.manage(state.clone());
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                apply_initial_main_window_state(&main_win, &state.db, &settings.theme);
+            }
 
             // Локальный forward-прокси для сторонних приложений стартует сразу,
             // независимо от API-шлюза: системный прокси Windows может указывать
@@ -416,19 +508,32 @@ pub fn run() {
                 return;
             }
 
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<Arc<AppState>>().inner().clone();
-                let minimize_to_tray = tauri::async_runtime::block_on(async {
-                    state.settings.read().await.minimize_to_tray
-                });
-                if minimize_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
-                } else {
-                    tauri::async_runtime::block_on(async {
-                        state.stop_proxy_internal().await;
-                    });
-                    sysproxy::restore_quiet(&window.app_handle().clone());
+            if window.label() == "main" {
+                match event {
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        if let Some(win) = window.app_handle().get_webview_window("main") {
+                            capture_main_window_state(&win);
+                        }
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let state = window.state::<Arc<AppState>>().inner().clone();
+                        if let Some(win) = window.app_handle().get_webview_window("main") {
+                            persist_main_window_state(&win, &state.db);
+                        }
+                        let minimize_to_tray = tauri::async_runtime::block_on(async {
+                            state.settings.read().await.minimize_to_tray
+                        });
+                        if minimize_to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        } else {
+                            tauri::async_runtime::block_on(async {
+                                state.stop_proxy_internal().await;
+                            });
+                            sysproxy::restore_quiet(&window.app_handle().clone());
+                        }
+                    }
+                    _ => {}
                 }
             }
         })

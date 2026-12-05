@@ -251,6 +251,9 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
 
   useEffect(() => {
     if (!settings) return;
+    try {
+      localStorage.setItem("ai-proxy-theme", settings.theme);
+    } catch {}
     const html = document.documentElement;
     const apply = () => {
       const resolved =
@@ -260,6 +263,7 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
             : "light"
           : settings.theme;
       html.setAttribute("data-theme", resolved);
+      html.style.backgroundColor = resolved === "dark" ? "#000000" : "#fafafa";
       html.setAttribute("data-accent", settings.accent || "copper");
       html.setAttribute("data-density", settings.density || "comfortable");
     };
@@ -322,8 +326,22 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
 
   if (!settings) {
     return (
-      <div className="h-dvh w-screen flex items-center justify-center bg-[var(--bg)] text-[12px] text-[var(--fg-subtle)]">
-        {t("Инициализация локального прокси…")}
+      <div className="h-dvh w-screen flex flex-col items-center justify-center gap-3.5 bg-[var(--bg)] text-[var(--fg)]">
+        <svg width="52" height="52" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M5.5 7.5L18 12L5.5 16.5"
+            stroke="var(--accent)"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="5.5" cy="7.5" r="2.1" fill="var(--fg-muted)" />
+          <circle cx="5.5" cy="16.5" r="2.1" fill="var(--fg-muted)" />
+          <circle cx="18" cy="12" r="2.4" fill="var(--accent)" />
+        </svg>
+        <span className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--fg-muted)]">
+          AI Proxy
+        </span>
       </div>
     );
   }

@@ -125,6 +125,18 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ models, settings, onSave
                             <div className="truncate text-[11px] text-[var(--fg-subtle)]">
                               {m.description}
                             </div>
+                            {m.supportedEfforts.length > 0 && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                {m.supportedEfforts.map((eff) => (
+                                  <span
+                                    key={eff}
+                                    className="rounded bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--fg-muted)]"
+                                  >
+                                    {eff}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>

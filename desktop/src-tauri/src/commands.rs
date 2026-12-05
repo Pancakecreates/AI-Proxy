@@ -1790,6 +1790,9 @@ pub fn tray_content_size(app: AppHandle, width: f64, height: f64) -> Result<(), 
 
 #[tauri::command]
 pub async fn quit_app(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        crate::persist_main_window_state(&win, &state.db);
+    }
     if let Some(tray) = app.get_webview_window("tray") {
         let _ = tray.hide();
     }

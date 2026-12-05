@@ -30,6 +30,10 @@ const BRAND_FILES: Record<string, { src: string; ink?: boolean }> = {
   kimi: { src: "/brands/kimi-icon.svg", ink: true },
   kilo: { src: "/brands/kilo.svg" },
   flex: { src: "/brands/flex.svg", ink: true },
+  glm: { src: "/brands/glm.svg", ink: true },
+  "z-ai": { src: "/brands/glm.svg", ink: true },
+  openrouter: { src: "/brands/openrouter.svg", ink: true },
+  tokenrouter: { src: "/brands/tokenrouter.svg", ink: true },
 };
 
 const FALLBACK_TINTS: Record<string, { bg: string; fg: string }> = {
@@ -45,6 +49,10 @@ const SparkGlyph: React.FC<{ size: number }> = ({ size }) => (
     />
   </svg>
 );
+
+export function hasBrandIcon(brand: string): boolean {
+  return brand.trim().toLowerCase() in BRAND_FILES;
+}
 
 export function resolveBackendBrand(kind: string, ...hints: Array<string | null | undefined>): string {
   const normalizedKind = kind.trim().toLowerCase();

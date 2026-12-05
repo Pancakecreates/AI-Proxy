@@ -84,6 +84,160 @@ pub fn strip_effort_display_noise(name: &str) -> String {
     kept.join(" ")
 }
 
+fn format_model_token(tok: &str) -> String {
+    let lower = tok.to_ascii_lowercase();
+    match lower.as_str() {
+        "gpt" => "GPT".to_string(),
+        "glm" => "GLM".to_string(),
+        "llm" => "LLM".to_string(),
+        "ai" => "AI".to_string(),
+        "api" => "API".to_string(),
+        "oss" => "OSS".to_string(),
+        "deepseek" => "DeepSeek".to_string(),
+        "openai" => "OpenAI".to_string(),
+        "nvidia" => "NVIDIA".to_string(),
+        "qwen" => "Qwen".to_string(),
+        "claude" => "Claude".to_string(),
+        "gemini" => "Gemini".to_string(),
+        "llama" => "Llama".to_string(),
+        "grok" => "Grok".to_string(),
+        "kimi" => "Kimi".to_string(),
+        "mistral" => "Mistral".to_string(),
+        "devstral" => "Devstral".to_string(),
+        "ministral" => "Ministral".to_string(),
+        "nemotron" => "Nemotron".to_string(),
+        "omni" => "Omni".to_string(),
+        "nano" => "Nano".to_string(),
+        "flash" => "Flash".to_string(),
+        "pro" => "Pro".to_string(),
+        "ultra" => "Ultra".to_string(),
+        "mini" => "Mini".to_string(),
+        "turbo" => "Turbo".to_string(),
+        "instruct" => "Instruct".to_string(),
+        "reasoning" => "Reasoning".to_string(),
+        "thinking" => "Thinking".to_string(),
+        "chat" => "Chat".to_string(),
+        "coder" => "Coder".to_string(),
+        "z-ai" | "z.ai" => "Z.ai".to_string(),
+        _ => {
+            if let Some(rest) = lower.strip_prefix('v') {
+                if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                    return format!("V{rest}");
+                }
+            }
+            if let Some(rest) = lower.strip_prefix('r') {
+                if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) && rest.len() <= 3 {
+                    return format!("R{rest}");
+                }
+            }
+            if (lower.ends_with('b') || lower.ends_with('m'))
+                && lower.len() >= 2
+                && lower[..lower.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == 'a')
+                && lower.chars().any(|c| c.is_ascii_digit())
+            {
+                return lower.to_ascii_uppercase();
+            }
+            let mut chars = tok.chars();
+            match chars.next() {
+                Some(first) if first.is_ascii_alphabetic() => {
+                    format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+                }
+                _ => tok.to_string(),
+            }
+        }
+    }
+}
+
+/// Converts raw slug IDs returned by OpenAI/OpenRouter-style `/models` endpoints
+/// (e.g. `deepseek/deepseek-v4.1-flash-1017-free`) into readable titles while
+/// leaving already-formatted human names untouched.
+pub fn prettify_external_model_name(id: &str, raw_name: &str) -> String {
+    let cleaned = strip_effort_display_noise(raw_name).trim().to_string();
+    let candidate = if cleaned.is_empty() { id.trim() } else { cleaned.as_str() };
+    if candidate.contains(' ') && !candidate.contains('/') {
+        return candidate.to_string();
+    }
+
+    let mut is_free = false;
+    let mut base = candidate;
+    if let Some((head, tag)) = base.rsplit_once(':') {
+        if tag.eq_ignore_ascii_case("free") {
+            is_free = true;
+            base = head;
+        } else if tag.eq_ignore_ascii_case("thinking") {
+            base = head;
+        }
+    }
+
+    let (vendor, model_slug) = match base.split_once('/') {
+        Some((v, m)) if !v.is_empty() && !m.is_empty() => (Some(v), m),
+        _ => (None, base),
+    };
+
+    let mut raw_tokens: Vec<&str> = model_slug
+        .split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if raw_tokens
+        .last()
+        .is_some_and(|t| t.eq_ignore_ascii_case("free"))
+    {
+        is_free = true;
+        raw_tokens.pop();
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    if let Some(v) = vendor {
+        let v_fmt = format_model_token(v);
+        let first_matches_vendor = raw_tokens
+            .first()
+            .is_some_and(|t| t.eq_ignore_ascii_case(v) || v.eq_ignore_ascii_case("z-ai") && t.eq_ignore_ascii_case("glm"));
+        if !first_matches_vendor {
+            out.push(v_fmt);
+        }
+    }
+    for tok in raw_tokens {
+        out.push(format_model_token(tok));
+    }
+
+    let mut result = if out.is_empty() {
+        candidate.to_string()
+    } else {
+        out.join(" ")
+    };
+    if is_free {
+        result.push_str(" (free)");
+    }
+    result
+}
+
+pub fn infer_external_efforts(id: &str, supports_reasoning_param: bool) -> Vec<ThoughtLevel> {
+    let lower = id.to_ascii_lowercase();
+    let is_reasoning = supports_reasoning_param
+        || lower.contains("o1")
+        || lower.contains("o3")
+        || lower.contains("o4")
+        || lower.contains("gpt-5")
+        || lower.contains("claude")
+        || lower.contains("gemini-2.5")
+        || lower.contains("gemini-3")
+        || lower.contains("deepseek-r1")
+        || lower.contains("reasoning")
+        || lower.contains("thinking")
+        || lower.contains("qwq")
+        || lower.contains("grok-3-mini")
+        || lower.contains("grok-4")
+        || lower.contains("glm-4.5")
+        || lower.contains("glm-5");
+    if is_reasoning {
+        vec![ThoughtLevel::Low, ThoughtLevel::Medium, ThoughtLevel::High]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn parse_thought_level_name(value: &str) -> Option<ThoughtLevel> {
     match value.trim().to_lowercase().as_str() {
         "none" => Some(ThoughtLevel::None),
@@ -552,6 +706,12 @@ pub fn infer_model_brand(id: &str, backend_kind: BackendKind) -> &'static str {
         "grok"
     } else if lower.contains("deepseek") {
         "deepseek"
+    } else if lower.contains("glm") || lower.contains("zhipu") || lower.contains("chatglm") || lower.contains("z-ai") {
+        "glm"
+    } else if lower.contains("openrouter") {
+        "openrouter"
+    } else if lower.contains("tokenrouter") {
+        "tokenrouter"
     } else if lower.contains("mistral") || lower.contains("mixtral") || lower.contains("devstral") || lower.contains("ministral") || backend_kind == BackendKind::Mistral {
         "mistral"
     } else if lower.contains("llama") || lower.contains("meta") {
@@ -1308,6 +1468,28 @@ mod tests {
         assert_eq!(normalize_tier_display_name("Claude Opus 4.6"), "Claude Opus 4.6");
         assert_eq!(normalize_tier_display_name("GPT-5.4"), "GPT-5.4");
         assert_eq!(normalize_tier_display_name("  Opus 4.6  "), "Claude Opus 4.6");
+    }
+
+    #[test]
+    fn prettify_external_model_name_formats_slugs_cleanly() {
+        assert_eq!(
+            prettify_external_model_name(
+                "deepseek/deepseek-v4.1-flash-1017-free",
+                "deepseek/deepseek-v4.1-flash-1017-free"
+            ),
+            "DeepSeek V4.1 Flash 1017 (free)"
+        );
+        assert_eq!(
+            prettify_external_model_name(
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+            ),
+            "NVIDIA Nemotron 3 Nano Omni 30B A3B Reasoning (free)"
+        );
+        assert_eq!(
+            prettify_external_model_name("anthropic/claude-sonnet-4.6", "Claude Sonnet 4.6"),
+            "Claude Sonnet 4.6"
+        );
     }
 
     #[test]

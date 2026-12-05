@@ -430,11 +430,14 @@ pub async fn fetch_codex_quota(settings: &AppSettings) -> AccountQuotaReport {
                                 let used = win.get("usedPercent").and_then(|x| x.as_f64()).unwrap_or(0.0);
                                 let rem = (100.0 - used).clamp(0.0, 100.0);
                                 let mins = win.get("windowDurationMins").and_then(|x| x.as_u64());
+                                let label = mins
+                                    .map(|m| crate::usage_api::window_label(Some(m)))
+                                    .unwrap_or_else(|| w_label.to_string());
                                 let resets = win.get("resetsAt").and_then(|x| x.as_i64()).and_then(|ts| {
                                     chrono::DateTime::from_timestamp(ts, 0).map(|dt| dt.to_rfc3339())
                                 });
                                 report.windows.push(QuotaWindowInfo {
-                                    label: w_label.to_string(),
+                                    label,
                                     used_percent: (used * 10.0).round() / 10.0,
                                     remaining_percent: (rem * 10.0).round() / 10.0,
                                     resets_at: resets,

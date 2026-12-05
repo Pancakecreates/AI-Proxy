@@ -12,7 +12,7 @@ use crate::types::{
     SpeedMode, UnifiedTurnRequest, THINKING_SIGNATURE_PLACEHOLDER,
 };
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -2469,6 +2469,7 @@ pub fn build_http_router(state: HttpSharedState) -> Router {
         .route("/openai/v1/responses", post(openai_responses_handler))
         .route("/codex-catalog.json", get(codex_catalog_handler))
         .route("/v1/codex-catalog.json", get(codex_catalog_handler))
+        .layer(DefaultBodyLimit::max(128 * 1024 * 1024))
         .layer(cors)
         .with_state(state)
 }
