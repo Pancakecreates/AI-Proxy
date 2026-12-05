@@ -743,11 +743,13 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
             let signed = simple_auth.get("grok").copied().unwrap_or(false) || grok_cred.is_some();
             let mut label = "Grok Build (xAI)".to_string();
             let mut acp_email: Option<String> = None;
+            let mut tier: Option<String> = None;
             let (windows, grok_err) = match grok_windows {
                 Some(Ok((w, email_opt, tier_opt))) => {
                     acp_email = email_opt;
-                    if let Some(tier) = tier_opt {
-                        label = format!("{label} · {tier}");
+                    if let Some(t) = tier_opt {
+                        label = format!("{label} · {t}");
+                        tier = Some(t);
                     }
                     (w, None)
                 }
@@ -766,7 +768,11 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 checked_at: Utc::now().to_rfc3339(),
             };
             if r.windows.is_empty() && r.error.is_none() {
-                r.error = Some(if signed {
+                // Free-тариф: вход валиден, но биллинг не отдаёт ни одного окна.
+                // Раньше это выглядело как «токен протух» и вводило в заблуждение.
+                r.error = Some(if tier.as_deref().map(|t| t.eq_ignore_ascii_case("free")).unwrap_or(false) {
+                    "Вход выполнен (тариф Free) — у бесплатного тарифа нет окон платных лимитов.".to_string()
+                } else if signed {
                     "Не найдена OAuth-сессия SuperGrok (используется API-ключ или токен отсутствует).".to_string()
                 } else {
                     "Вход не выполнен.".to_string()

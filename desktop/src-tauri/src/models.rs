@@ -4,6 +4,7 @@ use crate::types::{
 };
 use regex::Regex;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -517,8 +518,47 @@ pub fn to_gateway_model_id(native_id: &str) -> String {
 }
 
 /// Единый gateway-айди для моделей внешних API-провайдеров (`ExternalBackend` и кэш моделей).
+///
+/// Слаги внешних моделей содержат `/` и `:` (`deepseek/deepseek-v4.1-flash-free`,
+/// `…-reasoning:free`), из-за чего `to_gateway_model_id` уходил в hex-фоллбэк и
+/// каталог показывал непонятный `…-h-657874…`. Для внешних провайдеров маскировка
+/// семейств не нужна: достаточно заменить недопустимые символы (`/` → `.`,
+/// `:` → `-`), и айди остаётся читаемым.
 pub fn external_gateway_model_id(provider_id: &str, native_id: &str) -> String {
-    to_gateway_model_id(&format!("ext-{provider_id}.{native_id}"))
+    let raw = format!("ext-{provider_id}.{native_id}");
+    let mut sanitized = String::with_capacity(raw.len());
+    let mut replaced = false;
+    for c in raw.chars() {
+        match c {
+            '/' => {
+                sanitized.push('.');
+                replaced = true;
+            }
+            ':' => {
+                sanitized.push('-');
+                replaced = true;
+            }
+            c if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') => sanitized.push(c),
+            _ => {
+                sanitized.push('-');
+                replaced = true;
+            }
+        }
+    }
+    // Замена символов теряет информацию (`a/x:free` и `a/x-free` дали бы один
+    // айди), поэтому при любой замене добавляем короткий детерминированный
+    // суффикс от оригинального слага — айди остаётся читаемым и уникальным.
+    if replaced {
+        let mut h = Sha256::new();
+        h.update(raw.as_bytes());
+        let digest = format!("{:x}", h.finalize());
+        sanitized.push('-');
+        sanitized.push_str(&digest[..6]);
+    }
+    if sanitized.len() > 240 {
+        sanitized.truncate(240);
+    }
+    to_gateway_model_id(&sanitized)
 }
 
 pub fn decode_gateway_model_id(id: &str) -> Option<String> {
@@ -913,6 +953,18 @@ pub fn parse_config_catalog(config_options: Option<&Value>, fallback_models: Opt
     dedupe_raw_models(&mut catalog.models);
 
     catalog
+}
+
+/// Убирает из полного каталога записи-дубликаты одного и того же бэкенда с
+/// тем же `native_id`. ACP-клиенты (например, Copilot) присылают одну и ту же
+/// модель в нескольких разделах выбора; `dedupe_raw_models` схлопывает их
+/// внутри одного прогрева, но кэш, записанный другой версией приложения или
+/// до схлопывания, хранит повторы — и `/v1/models` отдаёт два `copilot.auto`
+/// с разными display_name. Оставляем первую запись: остальные не несут ни
+/// другого бэкенда, ни других параметров.
+pub fn dedupe_model_entries(entries: &mut Vec<BackendModelEntry>) {
+    let mut seen = HashSet::new();
+    entries.retain(|m| seen.insert((m.backend_key.to_lowercase(), m.native_id.trim().to_lowercase())));
 }
 
 pub fn assign_unique_display_names(entries: &mut [BackendModelEntry]) {
@@ -1495,6 +1547,55 @@ mod tests {
             prettify_external_model_name("anthropic/claude-sonnet-4.6", "Claude Sonnet 4.6"),
             "Claude Sonnet 4.6"
         );
+    }
+
+    #[test]
+    fn external_model_ids_stay_readable_instead_of_hex() {
+        // Слаги с `/` и `:` раньше уходили в hex-фоллбэк (`…-h-657874…`) —
+        // в каталоге моделей это выглядело нечитаемой строкой.
+        for native in [
+            "deepseek/deepseek-v4.1-flash-1017-free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "anthropic/claude-sonnet-4.6",
+        ] {
+            let id = external_gateway_model_id("tokenrouter", native);
+            assert!(!id.contains("-h-"), "hex-фоллбэк вернулся для {native}: {id}");
+            assert!(id.starts_with("claude-fable-acp-ext-tokenrouter."), "неожиданный префикс: {id}");
+            assert!(is_claude_desktop_compatible_id(&id), "несовместимый с клиентом айди: {id}");
+            assert!(!id.contains('/'), "слеш не должен выживать: {id}");
+        }
+        // Разные слаги не схлопываются в один айди.
+        let a = external_gateway_model_id("tokenrouter", "deepseek/x:free");
+        let b = external_gateway_model_id("tokenrouter", "deepseek/x-free");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn duplicate_backend_models_collapse_before_naming() {
+        let entry = |native: &str, name: &str| BackendModelEntry {
+            id: format!("copilot.{native}"),
+            name: name.into(),
+            display_name: name.into(),
+            gateway_id: format!("claude-fable-acp-copilot.{native}"),
+            supports_images: true,
+            description: "GitHub Copilot: auto".into(),
+            backend_key: "copilot".into(),
+            backend_kind: BackendKind::Copilot,
+            backend_label: "Copilot".into(),
+            native_id: native.into(),
+            qualified_id: format!("copilot.{native}"),
+            brand: "copilot".into(),
+            max_input_tokens: 262_144,
+            max_tokens: 64_000,
+            supported_efforts: Vec::new(),
+            supported_speeds: Vec::new(),
+            is_free: false,
+        };
+        let mut entries = vec![entry("auto", "Auto"), entry("auto", "Auto"), entry("gpt-5", "GPT-5")];
+        dedupe_model_entries(&mut entries);
+        assert_eq!(entries.len(), 2);
+        assign_unique_display_names(&mut entries);
+        assert!(entries.iter().all(|m| !m.display_name.contains("#2")));
     }
 
     #[test]

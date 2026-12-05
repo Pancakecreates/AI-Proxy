@@ -133,6 +133,10 @@ pub struct AcpBackend {
     last_msg_ms: Arc<AtomicU64>,
     tools_in_flight: Arc<AtomicUsize>,
     running_tools: Arc<Mutex<HashMap<String, ()>>>,
+    /// Последняя непустая строка stderr CLI. Когда процесс падает до ответа на
+    /// RPC, настоящая причина обычно написана именно там; без этого буфера
+    /// UI показывал только «ACP stdout closed» или таймаут initialize.
+    stderr_tail: Arc<Mutex<Option<String>>>,
 }
 
 fn now_ms() -> u64 {
@@ -328,6 +332,7 @@ impl AcpBackend {
             last_msg_ms: Arc::new(AtomicU64::new(0)),
             tools_in_flight: Arc::new(AtomicUsize::new(0)),
             running_tools: Arc::new(Mutex::new(HashMap::new())),
+            stderr_tail: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -461,6 +466,8 @@ impl AcpBackend {
             let log = self.log.clone();
             let src = format!("acp:{}", self.cfg.key);
             let settings = self.settings.clone();
+            let tail = self.stderr_tail.clone();
+            *tail.lock().await = None;
             tokio::spawn(async move {
                 let mut lines = BufReader::new(err_stream).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -468,6 +475,9 @@ impl AcpBackend {
                     if trimmed.is_empty() {
                         continue;
                     }
+                    // Хвост stderr переживает смерть процесса: по нему
+                    // handle_process_exit сообщает настоящую причину.
+                    *tail.lock().await = Some(trimmed.chars().take(400).collect());
                     if settings.read().await.debug || trimmed.to_lowercase().contains("error") {
                         log("debug", &src, trimmed);
                     }
@@ -652,6 +662,16 @@ impl AcpBackend {
     }
 
     async fn handle_process_exit(&self, reason: &str) {
+        // Настоящая причина смерти CLI обычно в stderr («failed to load …»,
+        // 401, «permission denied»); без неё UI показывал только «stdout closed».
+        let tail = self.stderr_tail.lock().await.clone();
+        let detail = tail
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("{reason}: {t}"))
+            .unwrap_or_else(|| reason.to_string());
+        if !self.stopping.load(Ordering::SeqCst) {
+            *self.last_error.write().await = Some(detail.clone());
+        }
         {
             let mut st = self.proc_state.lock().await;
             st.stdin = None;
@@ -993,7 +1013,10 @@ impl AcpBackend {
         cancel_notify: Option<Arc<CancelToken>>,
     ) -> Result<TurnResult, String> {
         if self.models.read().await.is_empty() {
-            let _ = self.warm_up(false).await;
+            // Провал прогрева нельзя глотать: дальше rpc_request всё равно
+            // упрётся в «процесс не запущен», и клиент получит 502 без
+            // настоящей причины (таймаут initialize, ошибка auth, stderr CLI).
+            self.warm_up(false).await?;
         } else {
             self.ensure_ready().await?;
         }

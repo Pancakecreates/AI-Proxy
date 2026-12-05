@@ -563,6 +563,11 @@ pub async fn fetch_grok_quota_acp(
         }
         let windows = crate::usage_api::parse_grok_billing(&billing_res);
         if windows.is_empty() {
+            // Аккаунт без подписки отдаёт пустой биллинг — это честный статус
+            // «Free», а не сбой: не показываем ложное «токен протух».
+            if tier.as_deref().map(|t| t.eq_ignore_ascii_case("free")).unwrap_or(false) {
+                return Ok((Vec::new(), email, tier));
+            }
             return Err("Grok ACP _x.ai/billing не вернул данных о лимитах.".to_string());
         }
         Ok((windows, email, tier))

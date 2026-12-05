@@ -63,6 +63,8 @@ pub(crate) fn window_label(minutes: Option<u64>) -> String {
         Some(300) => "Окно 5 ч".to_string(),
         Some(1440) => "Дневной лимит".to_string(),
         Some(10080) => "Недельный лимит".to_string(),
+        // Codex Go: primary_window приходит с limit_window_seconds = 2592000,
+        // то есть 30 суток. Без явного кейса подпись была бы «Лимит 30 дн.».
         Some(43200) => "Месячный лимит".to_string(),
         Some(m) if m % 1440 == 0 => format!("Лимит {} дн.", m / 1440),
         Some(m) if m % 60 == 0 => format!("Окно {} ч", m / 60),

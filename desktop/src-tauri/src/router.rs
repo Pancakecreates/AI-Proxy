@@ -1614,6 +1614,10 @@ impl BackendRouter {
                 .unwrap_or(262_144);
             all.push(flex_catalog_entry(max_input));
         }
+        // Дубли из кэша (ACP-клиенты отдают одну модель в нескольких группах
+        // выбора) схлопываются до нумерации имён, иначе /v1/models отдаёт два
+        // одинаковых id с суффиксами «#2».
+        crate::models::dedupe_model_entries(&mut all);
         assign_unique_display_names(&mut all);
         all
     }
