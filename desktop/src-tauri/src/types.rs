@@ -912,11 +912,16 @@ pub struct NormalizedMessage {
     /// Результаты инструментов в пользовательском сообщении.
     #[serde(default)]
     pub tool_results: Vec<NormalizedToolResult>,
-    /// cache_control из входящего Anthropic-запроса (блоки сообщения):
-    /// пробрасывается в Anthropic-апстрим на последний content-блок.
-    /// Позиция приблизительная — маркер переживает только уровень сообщения.
+    /// cache_control из входящего Anthropic-запроса (блоки сообщения).
     #[serde(default)]
     pub cache_control: Option<serde_json::Value>,
+    /// Тип блока, на котором стоял `cache_control` (`text`, `image`,
+    /// `tool_use`, `tool_result`, `thinking`). Нормализация склеивает блоки
+    /// сообщения в одно текстовое поле, поэтому без этой подсказки маркер
+    /// пришлось бы ставить на последний блок — то есть кэшировать больше
+    /// префикса, чем просил клиент, и платить за запись лишнего.
+    #[serde(default)]
+    pub cache_control_target: Option<String>,
 }
 
 impl NormalizedMessage {

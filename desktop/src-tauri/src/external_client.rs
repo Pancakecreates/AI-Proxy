@@ -1174,13 +1174,22 @@ fn anthropic_message(m: &NormalizedMessage) -> Value {
     if parts.is_empty() {
         parts.push(json!({ "type": "text", "text": " " }));
     }
-    // cache_control клиента цепляем на последний блок сообщения: маркер
-    // означает «кэшируй префикс до конца этого блока», а flatten блоков в
-    // normalized-представление теряет их точные границы — конец сообщения
-    // лучшее приближение (клиенты и ставят маркер на последний блок).
+    // cache_control возвращаем туда, где его поставил клиент. Маркер означает
+    // «кэшируй префикс до конца этого блока»: на последнем блоке мы бы
+    // кэшировали больше, чем просили, и платили за запись лишнего префикса.
+    // Тип блока приходит из нормализации; если его нет (OpenAI-клиент ставит
+    // маркер на сообщение целиком), падаем на последний блок.
     if let Some(cc) = &m.cache_control {
-        if let Some(last) = parts.last_mut() {
-            last["cache_control"] = cc.clone();
+        let target = m.cache_control_target.as_deref();
+        let idx = target
+            .and_then(|t| {
+                parts.iter().rposition(|b| {
+                    b.get("type").and_then(|v| v.as_str()) == Some(t)
+                })
+            })
+            .unwrap_or_else(|| parts.len().saturating_sub(1));
+        if let Some(block) = parts.get_mut(idx) {
+            block["cache_control"] = cc.clone();
         }
     }
     json!({ "role": role, "content": parts })
@@ -2087,6 +2096,39 @@ mod tests {
         // Без маркера — поле не появляется вовсе.
         let plain = anthropic_message(&msg("user", "текст"));
         assert!(plain["content"][0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn cache_control_lands_on_the_block_client_marked() {
+        // Клиент пометил блок изображения, а текст идёт после него. Маркер
+        // должен остаться на изображении: иначе кэшируем и текст сверх
+        // запрошенного префикса и переплачиваем за запись.
+        let mut m = msg("user", "");
+        m.images.push(crate::types::ImageAttachment {
+            data: "AAA".into(),
+            mime_type: "image/png".into(),
+        });
+        m.text = "подпись после картинки".into();
+        m.cache_control = Some(json!({"type": "ephemeral"}));
+        m.cache_control_target = Some("image".into());
+
+        let v = anthropic_message(&m);
+        let blocks = v["content"].as_array().unwrap();
+        let image = blocks.iter().find(|b| b["type"] == "image").unwrap();
+        assert_eq!(
+            image["cache_control"],
+            json!({"type": "ephemeral"}),
+            "маркер на помеченном блоке, а не на последнем: {v:?}"
+        );
+        let text = blocks.iter().find(|b| b["type"] == "text").unwrap();
+        assert!(text.get("cache_control").is_none(), "лишний блок не кэшируется");
+
+        // Неизвестный/отсутствующий тип — прежнее поведение (последний блок).
+        let mut fallback = msg("user", "текст");
+        fallback.cache_control = Some(json!({"type": "ephemeral"}));
+        fallback.cache_control_target = Some("нет-такого".into());
+        let fv = anthropic_message(&fallback);
+        assert_eq!(fv["content"][0]["cache_control"], json!({"type": "ephemeral"}));
     }
 
     #[test]

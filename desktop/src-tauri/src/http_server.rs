@@ -220,6 +220,7 @@ struct AnthropicContent {    text: String,
     tool_calls: Vec<NormalizedToolCall>,
     tool_results: Vec<NormalizedToolResult>,
     cache_control: Option<Value>,
+    cache_control_target: Option<String>,
 }
 
 /// Пустой ход: клиент нажал Enter по пустому полю и прислал `.` (Claude Code
@@ -284,6 +285,12 @@ fn normalize_anthropic_content(val: Option<&Value>) -> AnthropicContent {    let
     for block in arr {
         if let Some(cc) = block.get("cache_control") {
             out.cache_control = Some(cc.clone());
+            // Запоминаем тип блока: без него маркер придётся ставить на
+            // последний блок и кэшировать больше, чем просил клиент.
+            out.cache_control_target = block
+                .get("type")
+                .and_then(|t| t.as_str())
+                .map(|t| t.to_string());
         }
         let kind = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match kind {
@@ -726,6 +733,7 @@ async fn anthropic_messages_handler(
                 tool_calls: c.tool_calls,
                 tool_results: c.tool_results,
                 cache_control: c.cache_control,
+                cache_control_target: c.cache_control_target,
             }
         })
         .collect();
@@ -1288,6 +1296,7 @@ async fn openai_chat_handler(
                     is_error: false,
                 }],
                 cache_control: None,
+                cache_control_target: None,
             });
         } else {
             let tool_calls = if role == "assistant" {
@@ -1341,6 +1350,8 @@ async fn openai_chat_handler(
                             .cloned()
                     })
                 });
+            // OpenAI-формат не задаёт тип блока для маркера: он ставится на
+            // само сообщение. Пустой target означает «на последний блок».
             messages.push(NormalizedMessage {
                 role: if role == "assistant" { "assistant" } else { "user" }.to_string(),
                 text,
@@ -1349,6 +1360,7 @@ async fn openai_chat_handler(
                 tool_calls,
                 tool_results: Vec::new(),
                 cache_control,
+                cache_control_target: None,
             });
         }
     }
@@ -2160,6 +2172,7 @@ async fn openai_responses_handler(
         tool_calls: Vec::new(),
         tool_results: Vec::new(),
         cache_control: None,
+        cache_control_target: None,
     };
     let mut messages = Vec::new();
     if let Some(inp) = parsed.get("input") {
