@@ -757,20 +757,24 @@ fn process_event(
     sink: &Option<StreamSink>,
 ) {
     if let Some(usage) = event.get("usage") {
+        let cached = usage
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
         if let Some(v) = usage.get("prompt_tokens").and_then(|x| x.as_u64()) {
-            *usage_in = v;
+            // У OpenAI prompt_tokens включает cached_tokens. Нормализуем к
+            // «некэшированный вход» — как input_tokens у Anthropic: иначе
+            // кэшированная часть биллится по полной цене дважды.
+            *usage_in = v.saturating_sub(cached);
             *usage_seen = true;
         }
         if let Some(v) = usage.get("completion_tokens").and_then(|x| x.as_u64()) {
             *usage_out = v;
             *usage_seen = true;
         }
-        if let Some(v) = usage
-            .get("prompt_tokens_details")
-            .and_then(|d| d.get("cached_tokens"))
-            .and_then(|x| x.as_u64())
-        {
-            *cache_read = v;
+        if cached > 0 {
+            *cache_read = cached;
         }
         if let Some(v) = usage
             .get("completion_tokens_details")
@@ -1244,11 +1248,33 @@ mod tests {
         );
         assert_eq!(thinking, "думаю");
         assert_eq!(finish, "stop");
-        assert_eq!(ui, 10);
+        // prompt_tokens у OpenAI включает cached_tokens — вход нормализуется
+        // к некэшированной части, кэш учитывается отдельно.
+        assert_eq!(ui, 7);
         assert_eq!(uo, 5);
         assert_eq!(cr, 3);
         assert_eq!(rt, 2);
         assert!(seen);
+    }
+
+    #[test]
+    fn pricing_bills_cache_read_at_reduced_rate() {
+        let settings = AppSettings::default();
+        // qwen → 0.50 USD за 1M входа. 1M некэшированного входа = 0.50;
+        // 1M кэш-чтения = 0.05 (0.1x). Раньше кэш шёл по полной внутри input.
+        let (cost, eq) = crate::pricing::calculate_costs(
+            &settings,
+            BackendKind::External,
+            "qwen3-coder",
+            1_000_000,
+            0,
+            1_000_000,
+        );
+        assert!((eq - 0.55).abs() < 1e-9, "0.5 + 0.05, получено {eq}");
+        // Без кэша — как раньше.
+        let (_, eq_nocache) = crate::pricing::calculate_costs(&settings, BackendKind::External, "qwen3-coder", 1_000_000, 0, 0);
+        assert!((eq_nocache - 0.5).abs() < 1e-9);
+        let _ = cost;
     }
 
     async fn spawn_mock_openai() -> String {
