@@ -161,7 +161,10 @@ fn broadcast_environment_changed() {
 /// (credentials allowed — env vars support them, unlike WinINET).
 #[cfg(any(target_os = "windows", test))]
 fn env_entries_for(proxy_url: &str) -> Vec<(String, Option<String>)> {
-    let url = proxy_url.trim().trim_end_matches('/').to_string();
+    // Схема обязательна: без неё Node/CLI парсят логин как хост и падают с
+    // getaddrinfo ENOTFOUND, хотя прокси живой (см. net::normalize_proxy_url).
+    let url = crate::net::normalize_proxy_url(proxy_url)
+        .unwrap_or_else(|| proxy_url.trim().trim_end_matches('/').to_string());
     vec![
         ("HTTP_PROXY".to_string(), Some(url.clone())),
         ("HTTPS_PROXY".to_string(), Some(url.clone())),

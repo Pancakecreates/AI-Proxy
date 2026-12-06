@@ -17,9 +17,8 @@ pub fn build_client(proxy_url: Option<&str>, timeout: Option<Duration>, spoof_se
     if let Some(t) = timeout {
         builder = builder.timeout(t);
     }
-    let trimmed = proxy_url.map(str::trim).filter(|u| !u.is_empty());
-    if let Some(url) = trimmed {
-        let proxy = reqwest::Proxy::all(url)
+    if let Some(url) = proxy_url.and_then(normalize_proxy_url) {
+        let proxy = reqwest::Proxy::all(&url)
             .map_err(|e| format!("Некорректный адрес прокси «{url}»: {e}"))?
             .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
         builder = builder.proxy(proxy);
@@ -41,7 +40,13 @@ pub fn effective_proxy_for<'a>(
 }
 
 /// Нормализует base_url OpenAI-совместимого API: убирает хвостовые слэши,
-/// добавляет /v1 если путь пустой (типичная ошибка при вводе).
+/// добавляет /v1 если путь пустой (типичная ошибка при вводе) и срезает
+/// эндпоинт, если пользователь вставил его в поле base URL.
+///
+/// Последнее важно: клиент дописывает путь сам (`{base}/chat/completions`,
+/// `{base}/messages`, `{base}/models`). Вбитый `…/v1/chat/completions` давал
+/// `…/v1/chat/completions/chat/completions` → 404, а `{base}/models` —
+/// `…/v1/chat/completions/models`, из-за чего каталог падал в ручные модели.
 pub fn normalize_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -50,13 +55,35 @@ pub fn normalize_base_url(raw: &str) -> Result<String, String> {
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err(format!("Base URL должен начинаться с http:// или https://: «{trimmed}»"));
     }
-    let without_scheme = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let normalized = strip_endpoint_suffix(trimmed);
+    let without_scheme = normalized.split_once("://").map(|(_, rest)| rest).unwrap_or("");
     let has_path = without_scheme.contains('/');
     if has_path {
-        Ok(trimmed.to_string())
+        Ok(normalized.to_string())
     } else {
-        Ok(format!("{trimmed}/v1"))
+        Ok(format!("{normalized}/v1"))
     }
+}
+
+/// Срезает известный хвост эндпоинта, который клиент дописывает сам.
+/// Путь с другими сегментами (прокси-гейтвей, регион) не трогаем.
+fn strip_endpoint_suffix(base: &str) -> &str {
+    const SUFFIXES: [&str; 5] = [
+        "/chat/completions",
+        "/completions",
+        "/messages",
+        "/responses",
+        "/models",
+    ];
+    for suffix in SUFFIXES {
+        if let Some(head) = base.strip_suffix(suffix) {
+            let head = head.trim_end_matches('/');
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    base
 }
 
 
@@ -193,12 +220,41 @@ pub fn provider_probe_url(provider_key: &str) -> Option<&'static str> {
 /// Проставляет HTTP(S)_PROXY дочернему процессу, если задан глобальный прокси
 /// и пользователь не переопределил эти переменные явно в конфиге бэкенда.
 /// Локальные адреса всегда идут напрямую через NO_PROXY.
+/// Прокси-адрес в виде, который понимают HTTP-клиенты и CLI.
+///
+/// Пользователи часто вставляют строку вида `user:pass@host:port` без схемы.
+/// Без `http://` такой URL парсится как схема `user`, и Node/reqwest уходят
+/// резолвить хостом логин — отсюда `getaddrinfo ENOTFOUND <login>` и молчащий
+/// провайдер через прокси.
+pub fn normalize_proxy_url(raw: &str) -> Option<String> {
+    // Хвостовой слэш срезается: env-переменные прокси пишутся как голый адрес,
+    // и `http://host:port/` в HTTP_PROXY выглядит как другой прокси в логах.
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let has_scheme = trimmed
+        .split_once("://")
+        .map(|(scheme, _)| {
+            !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        })
+        .unwrap_or(false);
+    Some(if has_scheme {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    })
+}
+
 pub fn apply_proxy_env(
     cmd: &mut tokio::process::Command,
     proxy_url: Option<&str>,
     env_overrides: &std::collections::HashMap<String, Option<String>>,
 ) {
-    let Some(url) = proxy_url.map(str::trim).filter(|u| !u.is_empty()) else {
+    let Some(url) = proxy_url.and_then(normalize_proxy_url) else {
         return;
     };
     let overridden = |name: &str| {
@@ -206,7 +262,7 @@ pub fn apply_proxy_env(
     };
     for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
         if !overridden(key) {
-            cmd.env(key, url);
+            cmd.env(key, &url);
         }
     }
     if !overridden("NO_PROXY") {
@@ -262,6 +318,48 @@ mod tests {
         );
         assert!(normalize_base_url("api.openai.com").is_err());
         assert!(normalize_base_url("  ").is_err());
+    }
+
+    #[test]
+    fn base_url_with_endpoint_suffix_does_not_double_the_path() {
+        // Реальный случай: NVIDIA Build вставляли как полный URL эндпоинта,
+        // клиент дописывал путь ещё раз и получал 404.
+        for (raw, want) in [
+            (
+                "https://integrate.api.nvidia.com/v1/chat/completions",
+                "https://integrate.api.nvidia.com/v1",
+            ),
+            ("https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1"),
+            ("https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1"),
+            ("https://api.openai.com/v1/models", "https://api.openai.com/v1"),
+            ("https://api.tokenrouter.com/v1/", "https://api.tokenrouter.com/v1"),
+        ] {
+            assert_eq!(normalize_base_url(raw).unwrap(), want, "для {raw}");
+        }
+        // Прочие пути (гейтвей, регион) не срезаются.
+        assert_eq!(
+            normalize_base_url("https://gw.example.com/openai/v1").unwrap(),
+            "https://gw.example.com/openai/v1"
+        );
+    }
+
+    #[test]
+    fn proxy_url_gets_scheme_when_missing() {
+        // Реальный случай: прокси вставляли как `user:pass@host:port` без схемы;
+        // Node парсил логин как хост → getaddrinfo ENOTFOUND, провайдер молчал.
+        assert_eq!(
+            normalize_proxy_url("user:pass@45.38.107.97:6014").as_deref(),
+            Some("http://user:pass@45.38.107.97:6014")
+        );
+        assert_eq!(
+            normalize_proxy_url("http://user:pass@host:8080").as_deref(),
+            Some("http://user:pass@host:8080")
+        );
+        assert_eq!(
+            normalize_proxy_url("socks5://127.0.0.1:1080").as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        assert_eq!(normalize_proxy_url("   "), None);
     }
 
     fn proxy_cfg(mode: crate::types::ProxyMode, url: Option<&str>) -> crate::types::ProviderProxyConfig {
