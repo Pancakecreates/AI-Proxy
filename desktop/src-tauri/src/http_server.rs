@@ -1291,11 +1291,28 @@ async fn openai_chat_handler(
             } else {
                 Vec::new()
             };
+            // reasoning_content клиента (нестандартное, но распространённое
+            // поле DeepSeek/OpenRouter/vLLM) — проксируем в thinking-блоки,
+            // дальше external-бэкенд вернёт его апстриму как есть.
+            let mut thinking_blocks = Vec::new();
+            if role == "assistant" {
+                let reasoning = m
+                    .get("reasoning_content")
+                    .or_else(|| m.get("reasoning"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !reasoning.trim().is_empty() {
+                    thinking_blocks.push(NormalizedThinkingBlock {
+                        text: reasoning.to_string(),
+                        signature: THINKING_SIGNATURE_PLACEHOLDER.to_string(),
+                    });
+                }
+            }
             messages.push(NormalizedMessage {
                 role: if role == "assistant" { "assistant" } else { "user" }.to_string(),
                 text,
                 images,
-                thinking_blocks: Vec::new(),
+                thinking_blocks,
                 tool_calls,
                 tool_results: Vec::new(),
             });

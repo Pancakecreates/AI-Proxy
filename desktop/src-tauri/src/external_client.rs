@@ -14,6 +14,57 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
+/// Память рассуждений бэкенда: текст ответа ассистента -> его reasoning.
+/// Клиенты (Codex и др.) не присылают reasoning_content обратно в истории,
+/// а thinking-апстримы рендерят шаблон с этим полем — без него точный
+/// префиксный кэш апстрима миссает каждый ход. Ключ — сам текст ответа:
+/// он уникален на ход, коллизии невозможны, сессии не нужны.
+const REASONING_MEM_CAP: usize = 256;
+
+#[derive(Default)]
+struct ReasoningMem {
+    map: std::collections::HashMap<String, String>,
+    order: std::collections::VecDeque<String>,
+}
+
+/// Ключ памяти: текст ответа + аргументы вызовов инструментов. Чисто
+/// текстовый ответ ключируется текстом; у хода с вызовами текст часто
+/// пуст, зато input_json каждого вызова сгенерирован апстримом и
+/// возвращается клиентом побайтово — уникален на ход так же.
+fn reasoning_key(content: &str, tool_input_jsons: &[String]) -> Option<String> {
+    if content.is_empty() && tool_input_jsons.is_empty() {
+        return None;
+    }
+    let mut key = content.to_string();
+    for input in tool_input_jsons {
+        key.push('\u{0}');
+        key.push_str(input);
+    }
+    Some(key)
+}
+
+impl ReasoningMem {
+    fn store(&mut self, key: String, reasoning: &str) {
+        if reasoning.is_empty() {
+            return;
+        }
+        if self.map.contains_key(&key) {
+            return;
+        }
+        while self.order.len() >= REASONING_MEM_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, reasoning.to_string());
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.map.get(key).map(|s| s.as_str())
+    }
+}
+
 /// Бэкенд стороннего OpenAI-совместимого API: список моделей с /models,
 /// генерация через /chat/completions в потоковом режиме.
 pub struct ExternalBackend {
@@ -25,6 +76,7 @@ pub struct ExternalBackend {
     last_error: Arc<RwLock<Option<String>>>,
     warmup_lock: Arc<Mutex<()>>,
     in_flight: Arc<AtomicUsize>,
+    reasoning_mem: Arc<std::sync::Mutex<ReasoningMem>>,
 }
 
 impl ExternalBackend {
@@ -43,6 +95,7 @@ impl ExternalBackend {
             last_error: Arc::new(RwLock::new(None)),
             warmup_lock: Arc::new(Mutex::new(())),
             in_flight: Arc::new(AtomicUsize::new(0)),
+            reasoning_mem: Arc::new(std::sync::Mutex::new(ReasoningMem::default())),
         })
     }
 
@@ -332,6 +385,38 @@ impl ExternalBackend {
                 }
                 for m in &req.messages {
                     messages.extend(openai_messages(m));
+                }
+                // Reasoning memory: клиент не возвращает reasoning_content,
+                // а апстрим с точным префиксным кэшем рендерит шаблон с ним —
+                // подставляем запомненное рассуждение по тексту ответа.
+                // Свое поле клиента, если прислал, не трогаем.
+                if let Ok(mem) = self.reasoning_mem.lock() {
+                    for msg in messages.iter_mut() {
+                        if msg.get("role").and_then(|r| r.as_str()) != Some("assistant") {
+                            continue;
+                        }
+                        if msg.get("reasoning_content").is_some() {
+                            continue;
+                        }
+                        let content = msg.get("content").and_then(|c| c.as_str()).unwrap_or("");
+                        let inputs: Vec<String> = msg
+                            .get("tool_calls")
+                            .and_then(|t| t.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|c| {
+                                        c.get("function")?.get("arguments")?.as_str().map(|s| s.to_string())
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let Some(key) = reasoning_key(content, &inputs) else {
+                            continue;
+                        };
+                        if let Some(reasoning) = mem.get(&key) {
+                            msg["reasoning_content"] = json!(reasoning);
+                        }
+                    }
                 }
                 let mut body = json!({
                     "model": native_model_id,
@@ -626,6 +711,15 @@ impl ExternalBackend {
             "tool_calls" | "tool_use" => "tool_use",
             other => other,
         };
+
+        if self.cfg.api_format == ExternalApiFormat::Openai {
+            let inputs: Vec<String> = tool_calls.iter().map(|c| c.input_json.clone()).collect();
+            if let Some(key) = reasoning_key(&assistant, &inputs) {
+                if let Ok(mut mem) = self.reasoning_mem.lock() {
+                    mem.store(key, &thinking);
+                }
+            }
+        }
 
         Ok(TurnResult {
             model_id: native_model_id.to_string(),
@@ -964,6 +1058,19 @@ fn openai_messages(m: &NormalizedMessage) -> Vec<Value> {
                 }
             }))
             .collect::<Vec<_>>());
+    }
+    if role == "assistant" && !m.thinking_blocks.is_empty() {
+        let reasoning: String = m
+            .thinking_blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !reasoning.trim().is_empty() {
+            // thinking-блоки клиента (если он их вернул) — первоисточник,
+            // они точнее памяти: подставляем сразу при сборке сообщения.
+            msg["reasoning_content"] = json!(reasoning);
+        }
     }
 
     let has_content = !m.text.is_empty() || !m.images.is_empty() || !m.tool_calls.is_empty();
@@ -1792,6 +1899,120 @@ mod tests {
         assert!(
             openai_zero.get("max_tokens").is_none(),
             "zero cap behaves as unlimited: {openai_zero:?}"
+        );
+    }
+
+    #[test]
+    fn reasoning_mem_keys_and_eviction() {
+        assert!(reasoning_key("", &[]).is_none());
+        assert_eq!(reasoning_key("текст", &[]).as_deref(), Some("текст"));
+        let inputs = vec!["{\"a\":1}".to_string()];
+        assert_eq!(reasoning_key("", &inputs).as_deref(), Some("\u{0}{\"a\":1}"));
+
+        let mut mem = ReasoningMem::default();
+        mem.store("к1".into(), "р1");
+        mem.store("к1".into(), "другой");
+        assert_eq!(mem.get("к1"), Some("р1"), "первое значение не перезаписывается");
+        mem.store("к2".into(), "");
+        assert_eq!(mem.get("к2"), None, "пустой reasoning не хранится");
+        for i in 0..REASONING_MEM_CAP * 2 {
+            mem.store(format!("ключ{i}"), "р");
+        }
+        assert!(mem.order.len() <= REASONING_MEM_CAP, "cap держится");
+        assert!(mem.get("к1").is_none(), "старые вытесняются");
+    }
+
+    #[test]
+    fn openai_messages_injects_client_thinking_as_reasoning() {
+        let mut assistant = msg("assistant", "ответ");
+        assistant.thinking_blocks.push(crate::types::NormalizedThinkingBlock {
+            text: "мысль клиента".into(),
+            signature: THINKING_SIGNATURE_PLACEHOLDER.into(),
+        });
+        let out = openai_messages(&assistant);
+        assert_eq!(out[0]["reasoning_content"], "мысль клиента");
+
+        let plain = openai_messages(&msg("assistant", "ответ"));
+        assert!(plain[0].get("reasoning_content").is_none(), "без thinking поля нет");
+
+        let user = openai_messages(&msg("user", "вопрос"));
+        assert!(user[0].get("reasoning_content").is_none(), "user без reasoning");
+    }
+
+    #[tokio::test]
+    async fn reasoning_memory_reinjected_on_next_turn() {
+        use axum::{extract::State as AxState, routing::post, Router};
+        use tokio::sync::Mutex as TokMutex;
+
+        type SharedBodies = Arc<TokMutex<Vec<Value>>>;
+
+        async fn capture(
+            AxState(shared): AxState<SharedBodies>,
+            body: axum::body::Bytes,
+        ) -> impl axum::response::IntoResponse {
+            let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+            shared.lock().await.push(parsed);
+            let events = [
+                json!({"choices":[{"delta":{"reasoning_content":"раз"}}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"мысль"}}]}),
+                json!({"choices":[{"delta":{"content":"Ответ"},"finish_reason":"stop"}]}),
+                json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}),
+            ];
+            let mut out = String::new();
+            for e in events {
+                out.push_str(&format!("data: {e}\n\n"));
+            }
+            out.push_str("data: [DONE]\n\n");
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], out)
+        }
+
+        let shared: SharedBodies = Arc::new(TokMutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(capture))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let backend = test_backend(&format!("http://{addr}"));
+        let turn1 = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![msg("user", "привет")],
+            max_tokens: None,
+            ..Default::default()
+        };
+        backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
+
+        // Ход 2 как его шлёт Codex: текст ответа в истории, reasoning нет.
+        let turn2 = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![
+                msg("user", "привет"),
+                msg("assistant", "Ответ"),
+                msg("user", "продолжай"),
+            ],
+            max_tokens: None,
+            ..Default::default()
+        };
+        backend.run_turn("m", &turn2, None, None).await.expect("turn 2");
+
+        let bodies = shared.lock().await;
+        assert_eq!(bodies.len(), 2);
+        let first_history = bodies[0]["messages"].as_array().unwrap();
+        assert!(
+            first_history.iter().all(|m| m.get("reasoning_content").is_none()),
+            "первый ход без reasoning: {first_history:?}"
+        );
+        let second_history = bodies[1]["messages"].as_array().unwrap();
+        let assistant_msg = second_history
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .expect("assistant in history");
+        assert_eq!(
+            assistant_msg["reasoning_content"], "размысль",
+            "запомненный reasoning подставлен: {assistant_msg:?}"
         );
     }
 }
