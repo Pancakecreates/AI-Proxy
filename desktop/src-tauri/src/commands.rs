@@ -1677,7 +1677,7 @@ pub async fn send_chat_message(
             let eff = out.effective_effort;
             let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else { estimate_tokens_from_chars(est_chars) };
             let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
-            let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok);
+            let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
             let latency_ms = start.elapsed().as_millis() as u64;
             let src = if res.usage.measured { "measured" } else { "estimated" }.to_string();
 
@@ -1740,6 +1740,7 @@ pub async fn send_chat_message(
                         err.resolved_model.as_deref().unwrap_or(model_id.as_str()),
                         in_tok,
                         out_tok,
+                        cache_tok,
                     )
                 })
                 .unwrap_or((0.0, 0.0));

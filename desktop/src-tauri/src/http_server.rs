@@ -143,6 +143,7 @@ fn record_turn_error(
                 err.resolved_model.as_deref().unwrap_or(model.as_str()),
                 input_tokens,
                 output_tokens,
+                cache_read_tokens,
             )
         })
         .unwrap_or((0.0, 0.0));
@@ -820,7 +821,7 @@ async fn anthropic_messages_handler(
                 } else {
                     estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len())
                 };
-                let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok);
+                let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
                 record_request_log(
                     &state,
@@ -1149,7 +1150,7 @@ async fn anthropic_messages_handler(
                     } else {
                         estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len())
                     };
-                    let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok);
+                    let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
                     let _ = sse_tx.send(Ok(Event::default().event("message_delta").data(
                         json!({
@@ -1399,7 +1400,7 @@ async fn openai_chat_handler(
                 let eff = out.effective_effort;
                 let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else { estimate_tokens_from_chars(est_in_chars) };
                 let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
-                let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok);
+                let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
                 record_request_log(
                     &state,
@@ -1667,7 +1668,7 @@ async fn openai_chat_handler(
                         let eff = out.effective_effort;
                     let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else if latest_in > 0 { latest_in } else { estimate_tokens_from_chars(est_in_chars) };
                     let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else if latest_out > 0 { latest_out } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
-                    let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok);
+                    let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
                     let _ = sse_tx.send(Ok(Event::default().data(
                         json!({
@@ -2286,7 +2287,7 @@ async fn openai_responses_handler(
                 let eff = out.effective_effort;
                 let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else { estimate_tokens_from_chars(est_in_chars) };
                 let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
-                let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok);
+                let (cost_usd, eq_usd) = calculate_costs(&s, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
                 record_request_log(
                     &state,
@@ -2492,7 +2493,7 @@ async fn openai_responses_handler(
                         let eff = out.effective_effort;
                     let in_tok = if res.usage.input_tokens > 0 { res.usage.input_tokens } else if latest_in > 0 { latest_in } else { estimate_tokens_from_chars(est_in_chars) };
                     let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else if latest_out > 0 { latest_out } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
-                    let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok);
+                    let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
                     // Терминальные per-item события спеки Responses API. Без них
                     // Codex не собирает ответ из стрима: он ждёт done-событий,
