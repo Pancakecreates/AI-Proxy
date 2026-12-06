@@ -1624,9 +1624,20 @@ impl BackendRouter {
 
     pub async fn get_health_statuses(&self) -> Vec<BackendHealthStatus> {
         let snapshot = self.backends.read().await.clone();
+        let cached = self.model_cache.read().await.clone();
         let mut out = Vec::new();
         for b in snapshot {
-            out.push(b.get_status().await);
+            let mut status = b.get_status().await;
+            // Бэкенд без запущенного процесса отдаёт пустой список, хотя модели
+            // в кэше есть. Показываем их число, иначе UI врёт «0 моделей» до
+            // первого прогрева. Счётчик берётся только для чтения — процесс не
+            // поднимается и запросов провайдеру не делается.
+            if status.models_count == 0 {
+                if let Some(entries) = cached.get(b.key()) {
+                    status.models_count = entries.len();
+                }
+            }
+            out.push(status);
         }
         out
     }

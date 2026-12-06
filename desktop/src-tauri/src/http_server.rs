@@ -202,16 +202,61 @@ fn extract_anthropic_system(val: Option<&Value>) -> String {
 /// tool-маркеров плюс структурированные инструментные данные. Для executor
 /// бэкендов текст восстанавливается через NormalizedMessage::flattened_text.
 #[derive(Default)]
-struct AnthropicContent {
-    text: String,
+struct AnthropicContent {    text: String,
     images: Vec<ImageAttachment>,
     thinking_blocks: Vec<NormalizedThinkingBlock>,
     tool_calls: Vec<NormalizedToolCall>,
     tool_results: Vec<NormalizedToolResult>,
 }
 
-fn normalize_anthropic_content(val: Option<&Value>) -> AnthropicContent {
-    let mut out = AnthropicContent::default();
+/// Пустой ход: клиент нажал Enter по пустому полю и прислал `.` (Claude Code
+/// подставляет точку как минимальный текст). Такой ход тащит полный контекст
+/// (у Devin это ~94k входных токенов) и ничего не делает — дешевле отсечь его
+/// до маршрутизации, чем оплачивать пустой ответ.
+///
+/// Отбраковываем только заведомо пустое: нет картинок, tool-блоков и текста
+/// длиннее пары символов. Короткие осмысленные ответы («да», «ок», «1»)
+/// проходят — они не превышают порог по длине только если это одна буква.
+fn is_empty_turn_text(text: &str) -> bool {
+    let t = text.trim();
+    t.is_empty() || t == "." || t == ".." || t == "…"
+}
+
+/// Проверяет, что единственное содержательное сообщение — пустой ход.
+/// Возвращает true только для последнего user-сообщения с пустым текстом и без
+/// вложений: остальные сообщения истории на это решение не влияют.
+fn last_user_message_is_empty(raw_messages: &[Value]) -> bool {
+    let Some(last) = raw_messages
+        .iter()
+        .rev()
+        .find(|m| {
+            m.get("role").and_then(|r| r.as_str()).map(|r| r == "user").unwrap_or(false)
+        })
+    else {
+        return false;
+    };
+    let Some(content) = last.get("content") else { return true };
+    if let Some(s) = content.as_str() {
+        return is_empty_turn_text(s);
+    }
+    let Some(arr) = content.as_array() else { return true };
+    // Любой блок, кроме текста, делает ход непустым: картинка, документ, tool.
+    for block in arr {
+        let kind = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match kind {
+            "text" | "input_text" | "output_text" => {
+                let text = block.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                if !is_empty_turn_text(text) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn normalize_anthropic_content(val: Option<&Value>) -> AnthropicContent {    let mut out = AnthropicContent::default();
     let Some(v) = val else {
         return out;
     };
@@ -634,6 +679,13 @@ async fn anthropic_messages_handler(
     };
     if msgs_arr.is_empty() {
         return anthropic_error(StatusCode::BAD_REQUEST, "invalid_request_error", "Field 'messages' must be a non-empty array.");
+    }
+    if last_user_message_is_empty(msgs_arr) {
+        return anthropic_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "Empty turn: the last user message has no text, images or tool blocks. Send actual content instead of '.'.",
+        );
     }
 
     let requested_model = parsed
@@ -1169,6 +1221,16 @@ async fn openai_chat_handler(
     let Some(msgs_arr) = parsed.get("messages").and_then(|v| v.as_array()) else {
         return openai_error(StatusCode::BAD_REQUEST, "invalid_request_error", "Field 'messages' is required.");
     };
+    if msgs_arr.is_empty() {
+        return openai_error(StatusCode::BAD_REQUEST, "invalid_request_error", "Field 'messages' is required.");
+    }
+    if last_user_message_is_empty(msgs_arr) {
+        return openai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "Empty turn: the last user message has no text, images or tool blocks. Send actual content instead of '.'.",
+        );
+    }
 
     let requested_model = parsed
         .get("model")
@@ -2098,9 +2160,14 @@ async fn openai_responses_handler(
         }
     }
     if messages.is_empty() {
-        let mut m = empty_msg("user");
-        m.text = "Continue.".into();
-        messages.push(m);
+        // Пустой `input` (клиент нажал Enter) не подменяем на «Continue.»:
+        // это тот же пустой ход, что и `.` в Messages API, и он стоил бы
+        // полного контекста впустую.
+        return openai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "Empty turn: 'input' contains no text, images or tool blocks. Send actual content instead of '.'.",
+        );
     }
 
     let tools = parse_openai_tools(parsed.get("tools"));
@@ -2479,6 +2546,44 @@ mod tests {
     use super::*;
     use crate::acp_client::LogFn;
     use crate::types::AppSettings;
+
+    #[test]
+    fn empty_turn_is_detected_but_real_short_replies_pass() {
+        // Claude Code шлёт `.` когда жмут Enter по пустому полю: такой ход
+        // тащит полный контекст (~94k токенов у Devin) и должен отсекаться.
+        for empty in ["", "   ", ".", "..", "…", " . "] {
+            let msgs = json!([{ "role": "user", "content": empty }]);
+            assert!(
+                last_user_message_is_empty(msgs.as_array().unwrap()),
+                "должен считаться пустым: {empty:?}"
+            );
+        }
+        // Осмысленные короткие ответы не трогаем.
+        for real in ["да", "ок", "1", "hi", ".нет"] {
+            let msgs = json!([{ "role": "user", "content": real }]);
+            assert!(
+                !last_user_message_is_empty(msgs.as_array().unwrap()),
+                "не должен считаться пустым: {real:?}"
+            );
+        }
+        // Вложения и tool-блоки делают ход непустым.
+        let with_image = json!([{ "role": "user", "content": [
+            { "type": "text", "text": "." },
+            { "type": "image", "source": { "type": "base64", "data": "AAA" } }
+        ]}]);
+        assert!(!last_user_message_is_empty(with_image.as_array().unwrap()));
+        let with_tool = json!([{ "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t1", "content": "ok" }
+        ]}]);
+        assert!(!last_user_message_is_empty(with_tool.as_array().unwrap()));
+        // Проверяется именно последнее user-сообщение, а не первое.
+        let history = json!([
+            { "role": "user", "content": "нормальный запрос" },
+            { "role": "assistant", "content": "ответ" },
+            { "role": "user", "content": "." }
+        ]);
+        assert!(last_user_message_is_empty(history.as_array().unwrap()));
+    }
 
     #[test]
     fn anthropic_content_parses_structured_tool_blocks() {

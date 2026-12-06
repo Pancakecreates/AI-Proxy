@@ -353,9 +353,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       {b.activeSessions} {plural(lang, b.activeSessions, [t("сессия"), t("сессии"), t("сессий")])}
                     </span>
                     <StatusDot
-                      on={Boolean(b.ready && !b.error)}
+                      on={Boolean(b.ready || b.available) && !b.error}
                       danger={Boolean(b.error)}
-                      label={b.error ? t("Ошибка") : b.ready ? t("Готов") : t("Спит")}
+                      label={
+                        b.error
+                          ? t("Ошибка")
+                          : b.ready
+                            ? t("Готов")
+                            : b.available
+                              ? t("Доступен")
+                              : b.modelsCount > 0
+                                ? t("Ожидает")
+                                : t("Не запущен")
+                      }
                     />
                     <Button
                       variant="ghost"

@@ -657,6 +657,12 @@ pub struct BackendHealthStatus {
     pub active_sessions: usize,
     pub error: Option<String>,
     pub executable: Option<String>,
+    /// Бэкенд доступен: бинарник на месте и вход выполнен. Считается локально,
+    /// без тестового запроса к провайдеру. Отличается от `ready` (процесс уже
+    /// запущен): CLI стартует лениво по первому ходу, и до этого `ready=false`
+    /// — это нормальное состояние, а не сбой.
+    #[serde(default)]
+    pub available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

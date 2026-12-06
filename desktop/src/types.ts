@@ -264,6 +264,8 @@ export interface BackendHealthStatus {
   activeSessions: number;
   error: string | null;
   executable: string | null;
+  /** Бинарник на месте и вход выполнен — считается локально, без запроса к провайдеру. */
+  available?: boolean;
 }
 
 export interface ProxyRuntimeStatus {

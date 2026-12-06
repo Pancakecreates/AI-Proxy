@@ -904,6 +904,7 @@ impl CodexBackend {
             active_sessions: self.active_session_count().await,
             error: self.last_error.read().await.clone(),
             executable: Some(self.executable.clone()),
+            available: std::path::Path::new(&self.executable).exists(),
         }
     }
 

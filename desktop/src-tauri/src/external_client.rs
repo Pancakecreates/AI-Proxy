@@ -287,6 +287,18 @@ impl ExternalBackend {
             active_sessions: self.in_flight.load(Ordering::Relaxed),
             error: err,
             executable: self.base_url().ok(),
+            // Внешний API доступен, если задан корректный base URL и ключ.
+            // Проверка локальная — без тестового запроса к провайдеру.
+            available: self
+                .base_url()
+                .map(|b| !b.trim().is_empty())
+                .unwrap_or(false)
+                && self
+                    .cfg
+                    .api_key
+                    .as_deref()
+                    .map(|k| !k.trim().is_empty())
+                    .unwrap_or(false),
         }
     }
 

@@ -1002,6 +1002,9 @@ impl AcpBackend {
             active_sessions: self.active_session_count().await,
             error: self.last_error.read().await.clone(),
             executable: Some(self.cfg.executable.clone()),
+            // Бинарник на месте — бэкенд доступен. Процесс стартует лениво,
+            // поэтому `ready=false` здесь нормален и не означает «спит».
+            available: std::path::Path::new(&self.cfg.executable).exists(),
         }
     }
 
