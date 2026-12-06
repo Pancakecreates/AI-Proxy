@@ -137,7 +137,12 @@ impl ExternalBackend {
                 }
             }
         }
-        for (k, v) in &self.cfg.extra_headers {
+        // Порядок заголовков детерминирован: HashMap не гарантирует обход,
+        // а для воспроизводимых запросов (и кэширующих апстримов) порядок
+        // не должен зависеть от случайного состояния хэш-таблицы.
+        let mut extra: Vec<(&String, &String)> = self.cfg.extra_headers.iter().collect();
+        extra.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in extra {
             if !k.trim().is_empty() {
                 out = out.header(k.trim(), v.trim());
             }
@@ -424,6 +429,9 @@ impl ExternalBackend {
                     "stream": true,
                     "stream_options": { "include_usage": true },
                 });
+                if let Some(key) = req.prompt_cache_key.as_deref().filter(|k| !k.is_empty()) {
+                    body["prompt_cache_key"] = json!(key);
+                }
                 if let Some(mt) = max_tokens {
                     body["max_tokens"] = json!(mt);
                 }
@@ -481,17 +489,30 @@ impl ExternalBackend {
                     "max_tokens": effective_max,
                 });
                 if !req.system.trim().is_empty() {
-                    body["system"] = json!(req.system);
+                    body["system"] = match &req.system_cache_control {
+                        Some(cc) => json!([{
+                            "type": "text",
+                            "text": req.system,
+                            "cache_control": cc,
+                        }]),
+                        None => json!(req.system),
+                    };
                 }
                 if !req.tools.is_empty() {
                     body["tools"] = json!(req
                         .tools
                         .iter()
-                        .map(|t| json!({
-                            "name": t.name,
-                            "description": t.description,
-                            "input_schema": t.input_schema,
-                        }))
+                        .map(|t| {
+                            let mut tool = json!({
+                                "name": t.name,
+                                "description": t.description,
+                                "input_schema": t.input_schema,
+                            });
+                            if let Some(cc) = &t.cache_control {
+                                tool["cache_control"] = cc.clone();
+                            }
+                            tool
+                        })
                         .collect::<Vec<_>>());
                     if let Some(choice) = &req.tool_choice {
                         body["tool_choice"] = match choice {
@@ -1149,6 +1170,15 @@ fn anthropic_message(m: &NormalizedMessage) -> Value {
     if parts.is_empty() {
         parts.push(json!({ "type": "text", "text": " " }));
     }
+    // cache_control клиента цепляем на последний блок сообщения: маркер
+    // означает «кэшируй префикс до конца этого блока», а flatten блоков в
+    // normalized-представление теряет их точные границы — конец сообщения
+    // лучшее приближение (клиенты и ставят маркер на последний блок).
+    if let Some(cc) = &m.cache_control {
+        if let Some(last) = parts.last_mut() {
+            last["cache_control"] = cc.clone();
+        }
+    }
     json!({ "role": role, "content": parts })
 }
 
@@ -1755,6 +1785,7 @@ mod tests {
                 name: "Read".into(),
                 description: "read a file".into(),
                 input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+                cache_control: None,
             }],
             max_tokens: Some(8192),
             ..Default::default()
@@ -2014,5 +2045,113 @@ mod tests {
             assistant_msg["reasoning_content"], "размысль",
             "запомненный reasoning подставлен: {assistant_msg:?}"
         );
+    }
+
+
+    #[test]
+    fn anthropic_message_attaches_cache_control_to_last_block() {
+        let mut m = msg("user", "текст");
+        m.cache_control = Some(json!({"type": "ephemeral"}));
+        let v = anthropic_message(&m);
+        let blocks = v["content"].as_array().unwrap();
+        let last = blocks.last().unwrap();
+        assert_eq!(last["cache_control"], json!({"type": "ephemeral"}), "маркер на последнем блоке: {v:?}");
+        assert_eq!(last["text"], "текст");
+
+        // Без маркера — поле не появляется вовсе.
+        let plain = anthropic_message(&msg("user", "текст"));
+        assert!(plain["content"][0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn anthropic_message_cache_control_survives_tool_result_merge() {
+        let mut m = NormalizedMessage {
+            role: "user".into(),
+            ..Default::default()
+        };
+        m.tool_results.push(crate::types::NormalizedToolResult {
+            tool_use_id: "t1".into(),
+            text: "результат".into(),
+            is_error: false,
+        });
+        m.text = "хвост".into();
+        m.cache_control = Some(json!({"type": "ephemeral"}));
+        let v = anthropic_message(&m);
+        let blocks = v["content"].as_array().unwrap();
+        let last = blocks.last().unwrap();
+        assert_eq!(last["cache_control"], json!({"type": "ephemeral"}));
+        // Маркер именно на последнем блоке (тексте), а не на tool_result.
+        assert!(blocks[0].get("cache_control").is_none());
+    }
+
+    #[tokio::test]
+    async fn openai_body_carries_prompt_cache_key() {
+        use axum::{extract::State as AxState, routing::post, Router};
+        use tokio::sync::Mutex as TokMutex;
+
+        type SharedBodies = Arc<TokMutex<Vec<Value>>>;
+
+        async fn capture(
+            AxState(shared): AxState<SharedBodies>,
+            body: axum::body::Bytes,
+        ) -> impl axum::response::IntoResponse {
+            let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+            shared.lock().await.push(parsed);
+            let out = "data: {\"choices\":[{\"delta\":{\"content\":\"ок\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], out)
+        }
+
+        let shared: SharedBodies = Arc::new(TokMutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(capture))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let backend = test_backend(&format!("http://{addr}"));
+        let mut turn = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![msg("user", "привет")],
+            max_tokens: None,
+            ..Default::default()
+        };
+        turn.prompt_cache_key = Some("conv-42".into());
+        backend.run_turn("m", &turn, None, None).await.expect("turn");
+
+        let bodies = shared.lock().await;
+        assert_eq!(bodies[0]["prompt_cache_key"], "conv-42", "ключ проброшен в тело: {:?}", bodies[0]);
+    }
+
+    #[test]
+    fn extra_headers_reach_request() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("x-zeta".to_string(), "1".to_string());
+        extra.insert("x-alpha".to_string(), "2".to_string());
+        let backend = ExternalBackend::new(
+            ExternalProviderConfig {
+                id: "mock".into(),
+                display_name: "Mock".into(),
+                base_url: "http://localhost:1".into(),
+                api_key: None,
+                enabled: true,
+                api_format: ExternalApiFormat::Openai,
+                manual_models: Vec::new(),
+                proxy_mode: crate::types::ProxyMode::Disabled,
+                proxy_url: None,
+                extra_headers: extra,
+                max_output_tokens: None,
+            },
+            settings,
+            log,
+        );
+        let req = backend.apply_auth(reqwest::Client::new().get("http://localhost:1/"));
+        let built = req.build().expect("request");
+        assert_eq!(built.headers().get("x-zeta").unwrap(), "1");
+        assert_eq!(built.headers().get("x-alpha").unwrap(), "2");
     }
 }

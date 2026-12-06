@@ -177,6 +177,17 @@ fn record_turn_error(
     );
 }
 
+fn extract_anthropic_system_cache_control(val: Option<&Value>) -> Option<Value> {
+    let arr = val?.as_array()?;
+    let mut out = None;
+    for item in arr {
+        if let Some(cc) = item.get("cache_control") {
+            out = Some(cc.clone());
+        }
+    }
+    out
+}
+
 fn extract_anthropic_system(val: Option<&Value>) -> String {
     let Some(v) = val else { return String::new() };
     if let Some(s) = v.as_str() {
@@ -207,6 +218,7 @@ struct AnthropicContent {    text: String,
     thinking_blocks: Vec<NormalizedThinkingBlock>,
     tool_calls: Vec<NormalizedToolCall>,
     tool_results: Vec<NormalizedToolResult>,
+    cache_control: Option<Value>,
 }
 
 /// Пустой ход: клиент нажал Enter по пустому полю и прислал `.` (Claude Code
@@ -269,6 +281,9 @@ fn normalize_anthropic_content(val: Option<&Value>) -> AnthropicContent {    let
     };
     let mut text_parts = Vec::new();
     for block in arr {
+        if let Some(cc) = block.get("cache_control") {
+            out.cache_control = Some(cc.clone());
+        }
         let kind = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match kind {
             "text" => {
@@ -357,6 +372,7 @@ fn parse_anthropic_tools(val: Option<&Value>) -> Vec<NormalizedTool> {
                 .unwrap_or("")
                 .to_string(),
             input_schema: t.get("input_schema").cloned().unwrap_or(json!({ "type": "object" })),
+            cache_control: t.get("cache_control").cloned(),
         });
     }
     out
@@ -386,6 +402,7 @@ fn parse_openai_tools(val: Option<&Value>) -> Vec<NormalizedTool> {
                 .or_else(|| f.get("input_schema"))
                 .cloned()
                 .unwrap_or(json!({ "type": "object" })),
+            cache_control: None,
         });
     }
     out
@@ -707,6 +724,7 @@ async fn anthropic_messages_handler(
                 thinking_blocks: c.thinking_blocks,
                 tool_calls: c.tool_calls,
                 tool_results: c.tool_results,
+                cache_control: c.cache_control,
             }
         })
         .collect();
@@ -756,6 +774,8 @@ async fn anthropic_messages_handler(
         tools,
         tool_choice,
         max_tokens,
+        system_cache_control: extract_anthropic_system_cache_control(parsed.get("system")),
+        prompt_cache_key: None,
     };
     let est_in_chars = estimate_request_chars(&unified);
     let is_stream = parsed.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1266,6 +1286,7 @@ async fn openai_chat_handler(
                     text,
                     is_error: false,
                 }],
+                cache_control: None,
             });
         } else {
             let tool_calls = if role == "assistant" {
@@ -1308,6 +1329,17 @@ async fn openai_chat_handler(
                     });
                 }
             }
+            let cache_control = m
+                .get("cache_control")
+                .cloned()
+                .or_else(|| {
+                    m.get("content").and_then(|c| c.as_array()).and_then(|arr| {
+                        arr.iter()
+                            .filter_map(|b| b.get("cache_control"))
+                            .last()
+                            .cloned()
+                    })
+                });
             messages.push(NormalizedMessage {
                 role: if role == "assistant" { "assistant" } else { "user" }.to_string(),
                 text,
@@ -1315,6 +1347,7 @@ async fn openai_chat_handler(
                 thinking_blocks,
                 tool_calls,
                 tool_results: Vec::new(),
+                cache_control,
             });
         }
     }
@@ -1344,6 +1377,11 @@ async fn openai_chat_handler(
         tools,
         tool_choice,
         max_tokens,
+        system_cache_control: None,
+        prompt_cache_key: parsed
+            .get("prompt_cache_key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
     };
     let est_in_chars = estimate_request_chars(&unified);
     let is_stream = parsed.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2120,6 +2158,7 @@ async fn openai_responses_handler(
         thinking_blocks: Vec::new(),
         tool_calls: Vec::new(),
         tool_results: Vec::new(),
+        cache_control: None,
     };
     let mut messages = Vec::new();
     if let Some(inp) = parsed.get("input") {
@@ -2225,6 +2264,11 @@ async fn openai_responses_handler(
         tools,
         tool_choice,
         max_tokens,
+        system_cache_control: None,
+        prompt_cache_key: parsed
+            .get("prompt_cache_key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
     };
     let est_in_chars = estimate_request_chars(&unified);
     let is_stream = parsed.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2600,6 +2644,53 @@ mod tests {
             { "role": "user", "content": "." }
         ]);
         assert!(last_user_message_is_empty(history.as_array().unwrap()));
+    }
+
+
+    #[test]
+    fn anthropic_content_captures_cache_control() {
+        let content = json!([
+            { "type": "text", "text": "блок без маркера" },
+            { "type": "text", "text": "помеченный", "cache_control": { "type": "ephemeral" } }
+        ]);
+        let c = normalize_anthropic_content(Some(&content));
+        assert_eq!(c.cache_control, Some(json!({"type": "ephemeral"})));
+        assert_eq!(c.text, "блок без маркера\n\nпомеченный");
+
+        // Строковый content и контент без маркеров — None.
+        let plain = json!([{ "type": "text", "text": "просто" }]);
+        assert_eq!(normalize_anthropic_content(Some(&plain)).cache_control, None);
+        let s = json!("просто строка");
+        assert_eq!(normalize_anthropic_content(Some(&s)).cache_control, None);
+    }
+
+    #[test]
+    fn anthropic_system_cache_control_extracted() {
+        let sys = json!([
+            { "type": "text", "text": "часть 1" },
+            { "type": "text", "text": "часть 2", "cache_control": { "type": "ephemeral" } }
+        ]);
+        assert_eq!(
+            extract_anthropic_system_cache_control(Some(&sys)),
+            Some(json!({"type": "ephemeral"}))
+        );
+        // Строковый system и system без маркера — None.
+        let plain_str = json!("просто строка");
+        assert_eq!(extract_anthropic_system_cache_control(Some(&plain_str)), None);
+        let plain_arr = json!([{ "type": "text", "text": "без маркера" }]);
+        assert_eq!(extract_anthropic_system_cache_control(Some(&plain_arr)), None);
+    }
+
+    #[test]
+    fn anthropic_tools_capture_cache_control() {
+        let tools = json!([
+            { "name": "Read", "input_schema": {"type": "object"} },
+            { "name": "Write", "input_schema": {"type": "object"}, "cache_control": {"type": "ephemeral"} }
+        ]);
+        let parsed = parse_anthropic_tools(Some(&tools));
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].cache_control, None);
+        assert_eq!(parsed[1].cache_control, Some(json!({"type": "ephemeral"})));
     }
 
     #[test]

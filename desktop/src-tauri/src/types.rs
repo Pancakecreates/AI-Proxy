@@ -912,6 +912,11 @@ pub struct NormalizedMessage {
     /// Результаты инструментов в пользовательском сообщении.
     #[serde(default)]
     pub tool_results: Vec<NormalizedToolResult>,
+    /// cache_control из входящего Anthropic-запроса (блоки сообщения):
+    /// пробрасывается в Anthropic-апстрим на последний content-блок.
+    /// Позиция приблизительная — маркер переживает только уровень сообщения.
+    #[serde(default)]
+    pub cache_control: Option<serde_json::Value>,
 }
 
 impl NormalizedMessage {
@@ -981,6 +986,9 @@ pub struct NormalizedTool {
     pub description: String,
     #[serde(default)]
     pub input_schema: serde_json::Value,
+    /// cache_control блока инструмента из входящего Anthropic-запроса.
+    #[serde(default)]
+    pub cache_control: Option<serde_json::Value>,
 }
 
 /// Выбор инструмента в канонической форме. Any = «обязан вызвать какой-то
@@ -1017,4 +1025,9 @@ pub struct UnifiedTurnRequest {
     /// max_tokens из запроса клиента; для внешних провайдеров ограничивается
     /// сверху настройкой провайдера max_output_tokens.
     pub max_tokens: Option<u32>,
+    /// cache_control system-блока из входящего Anthropic-запроса.
+    pub system_cache_control: Option<serde_json::Value>,
+    /// prompt_cache_key из входящего OpenAI-запроса: пробрасывается
+    /// в OpenAI-апстрим как есть, свое не синтезируется.
+    pub prompt_cache_key: Option<String>,
 }
