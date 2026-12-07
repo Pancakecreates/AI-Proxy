@@ -27,10 +27,54 @@ struct ReasoningMem {
     order: std::collections::VecDeque<String>,
 }
 
-/// Ключ памяти: текст ответа + аргументы вызовов инструментов. Чисто
-/// текстовый ответ ключируется текстом; у хода с вызовами текст часто
-/// пуст, зато input_json каждого вызова сгенерирован апстримом и
-/// возвращается клиентом побайтово — уникален на ход так же.
+/// Каноническая форма JSON: объекты с отсортированными ключами, компактная
+/// сериализация. Клиенты (Codex) пересериализуют аргументы инструментов
+/// при возврате в историю — пробелы и порядок ключей могут отличаться от
+/// сгенерированного потока, хотя семантика та же. Не JSON — как есть.
+fn canonical_json_str(s: &str) -> String {
+    fn write_canonical(v: &Value, out: &mut String) {
+        match v {
+            Value::Object(map) => {
+                out.push('{');
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                    out.push(':');
+                    write_canonical(&map[*k], out);
+                }
+                out.push('}');
+            }
+            Value::Array(arr) => {
+                out.push('[');
+                for (i, item) in arr.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_canonical(item, out);
+                }
+                out.push(']');
+            }
+            _ => out.push_str(&serde_json::to_string(v).unwrap_or_default()),
+        }
+    }
+    match serde_json::from_str::<Value>(s) {
+        Ok(v) => {
+            let mut out = String::with_capacity(s.len());
+            write_canonical(&v, &mut out);
+            out
+        }
+        Err(_) => s.to_string(),
+    }
+}
+
+/// Ключ памяти: текст ответа + канонизированные аргументы вызовов
+/// инструментов. Чисто текстовый ответ ключируется текстом; у хода с
+/// вызовами текст часто пуст, зато input_json каждого вызова сгенерирован
+/// апстримом и возвращается клиентом семантически тем же — уникален на ход.
 fn reasoning_key(content: &str, tool_input_jsons: &[String]) -> Option<String> {
     if content.is_empty() && tool_input_jsons.is_empty() {
         return None;
@@ -38,7 +82,7 @@ fn reasoning_key(content: &str, tool_input_jsons: &[String]) -> Option<String> {
     let mut key = content.to_string();
     for input in tool_input_jsons {
         key.push('\u{0}');
-        key.push_str(input);
+        key.push_str(&canonical_json_str(input));
     }
     Some(key)
 }
@@ -1974,6 +2018,23 @@ mod tests {
         assert_eq!(reasoning_key("текст", &[]).as_deref(), Some("текст"));
         let inputs = vec!["{\"a\":1}".to_string()];
         assert_eq!(reasoning_key("", &inputs).as_deref(), Some("\u{0}{\"a\":1}"));
+
+        // Канонизация: пробелы и порядок ключей не влияют на ключ.
+        let streamed = vec!["{\"cmd\":\"ls\",\"workdir\":\"/tmp\"}".to_string()];
+        let reserialized = vec!["{\"workdir\":\"/tmp\",\"cmd\":\"ls\"}".to_string()];
+        let spaced = vec!["{ \"cmd\": \"ls\", \"workdir\": \"/tmp\" }".to_string()];
+        assert_eq!(
+            reasoning_key("", &streamed),
+            reasoning_key("", &reserialized),
+            "переупорядоченные ключи дают тот же ключ"
+        );
+        assert_eq!(reasoning_key("", &streamed), reasoning_key("", &spaced), "пробелы не влияют");
+        // Семантически другие аргументы — другой ключ.
+        let other = vec!["{\"cmd\":\"ls -la\"}".to_string()];
+        assert_ne!(reasoning_key("", &streamed), reasoning_key("", &other));
+        // Не-JSON строка — как есть.
+        let raw = vec!["не json".to_string()];
+        assert!(reasoning_key("", &raw).is_some());
 
         let mut mem = ReasoningMem::default();
         mem.store("к1".into(), "р1");
