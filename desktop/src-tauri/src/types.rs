@@ -767,6 +767,10 @@ pub struct PartialUsage {
     pub acu: f64,
     pub streamed_out_chars: usize,
     pub stream_activity: bool,
+    /// True once a real usage object arrived from upstream. Zeros in the
+    /// measured fields are then authoritative (e.g. a full cache hit reports
+    /// input_tokens = 0) and must not fall back to character estimation.
+    pub usage_seen: bool,
 }
 
 impl PartialUsage {
@@ -774,6 +778,7 @@ impl PartialUsage {
         self.measured_input = input_tokens;
         self.measured_output = output_tokens;
         self.measured_cache = cache_read_tokens;
+        self.usage_seen = true;
         if acu > 0.0 {
             self.acu = acu;
         }
@@ -787,7 +792,7 @@ impl PartialUsage {
     }
 
     pub fn has_measured(&self) -> bool {
-        self.measured_input > 0 || self.measured_output > 0 || self.acu > 0.0
+        self.usage_seen || self.measured_input > 0 || self.measured_output > 0 || self.acu > 0.0
     }
 }
 
