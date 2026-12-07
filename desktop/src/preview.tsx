@@ -342,6 +342,7 @@ const content = () => {
       return (
         <SettingsView
           settings={settings}
+          models={models}
           updateInfo={null}
           updateDownload={null}
           onStartUpdateDownload={() => {}}

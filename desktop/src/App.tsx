@@ -494,6 +494,7 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
           {tab === "settings" && (
             <SettingsView
               settings={settings}
+              models={models}
               updateInfo={updateInfo}
               updateDownload={updateDownload}
               onStartUpdateDownload={() => startUpdateDownload()}

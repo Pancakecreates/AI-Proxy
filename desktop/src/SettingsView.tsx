@@ -6,6 +6,7 @@ import { FolderOpen, Save, Check, RefreshCw, Download, ExternalLink, Loader2, Ro
 import type {
   AppSettings,
   AppUpdateInfo,
+  BackendModelEntry,
   DevinMode,
   KiloFilterMode,
   OpenCodeFilterMode,
@@ -37,6 +38,7 @@ import { AppProxyPanel } from "./AppProxyPanel";
 
 interface SettingsViewProps {
   settings: AppSettings;
+  models: BackendModelEntry[];
   updateInfo: AppUpdateInfo | null;
   updateDownload: UpdateDownloadState | null;
   onStartUpdateDownload: () => Promise<void> | void;
@@ -74,6 +76,7 @@ const CLI_PROXY_PROVIDERS: { key: string; label: string; brand: string }[] = [
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  models,
   updateInfo,
   updateDownload,
   onStartUpdateDownload,
@@ -234,6 +237,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   options={[
                     { value: "comfortable", label: t("Обычная") },
                     { value: "compact", label: t("Компактная") },
+                  ]}
+                />
+              </Field>
+              <Field label={t("Модель для названий чатов")}>
+                {/* Clients generate the title over the same protocol and drag
+                    the whole context along. Routing it to a free model saves
+                    quota. */}
+                <Select
+                  value={draft.autoTitleModel ?? "off"}
+                  onChange={(v) =>
+                    setDraft({ ...draft, autoTitleModel: v === "off" ? null : v })
+                  }
+                  options={[
+                    { value: "off", label: t("Как в чате (выкл.)") },
+                    { value: "free", label: t("Любая бесплатная") },
+                    ...models
+                      .filter((m) => m.isFree)
+                      .slice(0, 40)
+                      .map((m) => ({ value: m.qualifiedId, label: `${m.displayName} · ${m.backendLabel}` })),
                   ]}
                 />
               </Field>

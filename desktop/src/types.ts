@@ -141,6 +141,8 @@ export interface AppSettings {
   cwd: string;
   mode: DevinMode;
   defaultModel: string;
+  /** null — заголовки генерирует модель сессии; "free" — любая бесплатная; иначе id модели. */
+  autoTitleModel?: string | null;
   thoughtLevel: ThoughtLevel | null;
   speed: SpeedMode | null;
   showTools: ShowToolsMode;

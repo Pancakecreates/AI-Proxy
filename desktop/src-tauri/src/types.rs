@@ -435,6 +435,11 @@ pub struct AppSettings {
     pub cwd: String,
     pub mode: DevinMode,
     pub default_model: String,
+    /// Where chat-title service requests go. `None` keeps the old behaviour
+    /// (the session model generates the title). `Some("free")` picks the first
+    /// available free model; any other value is a model id.
+    #[serde(default)]
+    pub auto_title_model: Option<String>,
     pub thought_level: Option<ThoughtLevel>,
     pub speed: Option<SpeedMode>,
     pub show_tools: ShowToolsMode,
@@ -551,6 +556,7 @@ impl Default for AppSettings {
             cwd: home,
             mode: DevinMode::Bypass,
             default_model: "swe-2-1-medium".to_string(),
+            auto_title_model: None,
             thought_level: None,
             speed: None,
             show_tools: ShowToolsMode::Thinking,

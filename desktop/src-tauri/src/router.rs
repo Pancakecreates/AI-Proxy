@@ -99,8 +99,31 @@ impl BackendInstance {
     }
 }
 
-pub fn is_model_disabled(settings: &AppSettings, m: &BackendModelEntry) -> bool {
-    settings.disabled_models.iter().any(|d| {
+/// Service requests that ask for a chat title. Clients send them over the same
+/// protocol and to the same model as regular turns, but this is not user work:
+/// Claude Code uses "You are a helpful assistant… short title for a task",
+/// Codex uses "Generate a concise, single-line task title". Such turns drag the
+/// whole context along just to produce one short line, so they can be routed to
+/// a free model.
+pub fn is_title_generation_request(req: &UnifiedTurnRequest) -> bool {
+    const MARKERS: [&str; 3] = [
+        "short title for a task that will be created",
+        "Generate a concise, single-line task title",
+        "job is to provide a short title",
+    ];
+    let mut texts: Vec<&str> = Vec::new();
+    if !req.system.is_empty() {
+        texts.push(req.system.as_str());
+    }
+    // Only the last messages are inspected: the instruction sits in the final
+    // user turn of a service request and never appears in history.
+    for m in req.messages.iter().rev().take(2) {
+        texts.push(m.text.as_str());
+    }
+    texts.iter().any(|t| MARKERS.iter().any(|marker| t.contains(marker)))
+}
+
+pub fn is_model_disabled(settings: &AppSettings, m: &BackendModelEntry) -> bool {    settings.disabled_models.iter().any(|d| {
         d.eq_ignore_ascii_case(&m.qualified_id) || d.eq_ignore_ascii_case(&m.gateway_id)
     })
 }
@@ -1820,12 +1843,36 @@ impl BackendRouter {
         ))
     }
 
+    /// Model that a chat-title service request should be routed to.
+    /// `None` means "do not intercept": the setting is off, the request does not
+    /// look like title generation, or no free model was found (running the turn
+    /// as before beats failing it).
+    async fn auto_title_target(&self, req: &UnifiedTurnRequest) -> Option<String> {
+        let setting = self.settings.read().await.auto_title_model.clone()?;
+        let setting = setting.trim().to_string();
+        if setting.is_empty() || !is_title_generation_request(req) {
+            return None;
+        }
+        if !setting.eq_ignore_ascii_case("free") {
+            return Some(setting);
+        }
+        let settings = self.settings.read().await.clone();
+        let models = self.list_models().await;
+        models
+            .into_iter()
+            .find(|m| m.is_free && !is_model_disabled(&settings, m))
+            .map(|m| m.qualified_id)
+    }
+
     pub async fn run_turn(
         &self,
-        req: UnifiedTurnRequest,
+        mut req: UnifiedTurnRequest,
         sink: Option<StreamSink>,
         cancel: Option<Arc<CancelToken>>,
     ) -> Result<RunTurnOutput, RunTurnError> {
+        if let Some(target) = self.auto_title_target(&req).await {
+            req.model = Some(target);
+        }
         match self.resolve_target_inner(req.model.as_deref(), Some(&req)).await? {
             ResolvedTarget::Direct {
                 backend,
@@ -2343,6 +2390,36 @@ mod tests {
             supported_speeds: vec![],
             is_free: free,
         }
+    }
+
+    #[test]
+    fn title_generation_requests_are_recognized() {
+        let mk = |text: &str| UnifiedTurnRequest {
+            model: Some("adaptive".into()),
+            messages: vec![crate::types::NormalizedMessage {
+                role: "user".into(),
+                text: text.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Codex 0.174.
+        assert!(is_title_generation_request(&mk(
+            "Generate a concise, single-line task title of at most 36 characters and under five words"
+        )));
+        // Claude Code.
+        assert!(is_title_generation_request(&mk(
+            "You are a helpful assistant. You will be presented with a user prompt, and your job is to provide a short title for a task that will be created from that prompt."
+        )));
+        // A regular turn must not be intercepted, otherwise the user would
+        // silently lose the model they picked.
+        assert!(!is_title_generation_request(&mk("почини роутер и сделай релиз")));
+        assert!(!is_title_generation_request(&Default::default()));
+
+        // The instruction is recognised in the system prompt too.
+        let mut sys = mk("привет");
+        sys.system = "Generate a concise, single-line task title".into();
+        assert!(is_title_generation_request(&sys));
     }
 
     #[test]
