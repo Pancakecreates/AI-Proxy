@@ -84,14 +84,14 @@ pub fn error_turn_counters(
     partial: &crate::types::PartialUsage,
     est_in_chars: usize,
 ) -> (u64, u64, u64, f64, &'static str) {
-    let input_tokens = if partial.measured_input > 0 {
+    let input_tokens = if partial.usage_seen {
         partial.measured_input
     } else if backend_started && (cancelled || partial.stream_activity) {
         estimate_tokens_from_chars(est_in_chars)
     } else {
         0
     };
-    let output_tokens = if partial.measured_output > 0 {
+    let output_tokens = if partial.usage_seen {
         partial.measured_output
     } else {
         estimate_tokens_from_chars(partial.streamed_out_chars)
@@ -125,6 +125,18 @@ mod tests {
         assert_eq!(out, 3400);
         assert_eq!(cache, 80_000);
         assert!((acu - 1.75).abs() < f64::EPSILON);
+        assert_eq!(src, "measured");
+    }
+
+    #[test]
+    fn full_cache_hit_measured_zero_is_not_estimated() {
+        let mut partial = PartialUsage::default();
+        partial.note_usage(0, 500, 120_000, 0.0);
+        partial.note_streamed_text(1750);
+        let (inp, out, cache, _, src) = error_turn_counters(true, false, &partial, 420_000);
+        assert_eq!(inp, 0);
+        assert_eq!(out, 500);
+        assert_eq!(cache, 120_000);
         assert_eq!(src, "measured");
     }
 
