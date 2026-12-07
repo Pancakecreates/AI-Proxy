@@ -722,14 +722,14 @@ impl ExternalBackend {
                 // Цепочка диалога: окно клиента служит источником нового хвоста,
                 // история апстрима строго append-only — иначе точный префиксный
                 // кэш не хитит никогда при перекройках/компакшне клиента.
-                // Цепочки включаются только для ключей формы UUID: это
-                // контракт уникальности на диалог (Codex шлёт UUID беседы —
-                // проверено на живом трафике). Короткий/типовой ключ —
-                // маршрутизационная группа, цепочку строить по нему нельзя.
+                // Цепочки — явный opt-in провайдера (conversation_memory) и
+                // только для ключей формы UUID: такие ключи практически
+                // уникальны на диалог (у Codex проверено на живом трафике).
+                // Без флага прокси прозрачен как раньше, что бы ни слал клиент.
                 if let Some(key) = req
                     .prompt_cache_key
                     .as_deref()
-                    .filter(|k| !k.is_empty() && looks_like_uuid(k))
+                    .filter(|k| self.cfg.conversation_memory && !k.is_empty() && looks_like_uuid(k))
                 {
                     if let Ok(chains) = self.conv_chains.lock() {
                         if let Some(chain) = chains.get(key) {
@@ -1723,6 +1723,7 @@ mod tests {
                 proxy_url: None,
                 extra_headers: Default::default(),
                 max_output_tokens: None,
+                conversation_memory: true,
             },
             settings,
             log,
@@ -1772,6 +1773,7 @@ mod tests {
                 proxy_url: None,
                 extra_headers: Default::default(),
                 max_output_tokens: None,
+                conversation_memory: false,
             },
             settings,
             log,
@@ -1838,6 +1840,7 @@ mod tests {
                 proxy_url: None,
                 extra_headers: Default::default(),
                 max_output_tokens: None,
+                conversation_memory: false,
             },
             settings,
             log,
@@ -2140,6 +2143,7 @@ mod tests {
                 proxy_url: None,
                 extra_headers: Default::default(),
                 max_output_tokens: None,
+                conversation_memory: false,
             },
             settings,
             log,
@@ -2260,6 +2264,7 @@ mod tests {
                     proxy_url: None,
                     extra_headers: Default::default(),
                     max_output_tokens: cap,
+                    conversation_memory: false,
                 },
                 settings,
                 log,
@@ -2876,6 +2881,7 @@ mod tests {
                 proxy_url: None,
                 extra_headers: extra,
                 max_output_tokens: None,
+                conversation_memory: false,
             },
             settings,
             log,

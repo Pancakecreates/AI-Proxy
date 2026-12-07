@@ -3208,6 +3208,7 @@ mod tests {
                 proxy_url: None,
                 extra_headers: Default::default(),
                 max_output_tokens: None,
+                conversation_memory: false,
             }],
             ..Default::default()
         };
@@ -3345,6 +3346,7 @@ mod tests {
                 proxy_url: None,
                 extra_headers: Default::default(),
                 max_output_tokens: None,
+                conversation_memory: false,
             }],
             ..Default::default()
         };
