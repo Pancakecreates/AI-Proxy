@@ -60,11 +60,11 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
     };
 
     let Ok(raw) = tokio::fs::read_to_string(&token_file).await else {
-        report.error = Some("Токен входа не найден".to_string());
+        report.error = Some("Login token not found".to_string());
         return report;
     };
     let Ok(parsed): Result<Value, _> = serde_json::from_str(&raw) else {
-        report.error = Some("Повреждённый файл токена".to_string());
+        report.error = Some("Corrupted token file".to_string());
         return report;
     };
     let Some(access_token) = parsed
@@ -74,7 +74,7 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     else {
-        report.error = Some("Требуется повторный вход".to_string());
+        report.error = Some("Re-login required".to_string());
         return report;
     };
 
@@ -104,7 +104,7 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
     let load_json: Value = match load_res {
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
         Ok(r) => {
-            report.error = Some(format!("HTTP {} от Code Assist (токен может требовать обновления через чат)", r.status()));
+            report.error = Some(format!("HTTP {} from Code Assist (token may require refresh via chat)", r.status()));
             return report;
         }
         Err(e) => {
@@ -142,7 +142,7 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
     let quota_json: Value = match quota_res {
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
         Ok(r) => {
-            report.error = Some(format!("HTTP {} при чтении квоты", r.status()));
+            report.error = Some(format!("HTTP {} while reading quota", r.status()));
             return report;
         }
         Err(e) => {
@@ -243,7 +243,7 @@ pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
     };
 
     let Some(exe) = resolve_runtime_executable("devin", &["devin"], settings.devin_path.as_deref()) else {
-        report.error = Some("Devin CLI не найден".to_string());
+        report.error = Some("Devin CLI not found".to_string());
         return report;
     };
 
@@ -310,12 +310,12 @@ pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
         report.windows = devin_status_windows_to_quota(cache.status.windows);
         if age_secs > 15 * 60 {
             let age_text = if age_secs >= 90 * 60 {
-                format!("{} ч", age_secs / 3600)
+                format!("{} h", age_secs / 3600)
             } else {
-                format!("{} мин", age_secs / 60)
+                format!("{} min", age_secs / 60)
             };
             report.error = Some(format!(
-                "Лимиты Devin обновлялись {age_text} назад — запустите Devin CLI для свежих значений."
+                "Devin limits were last updated {age_text} ago — run Devin CLI for fresh values."
             ));
         }
     }
@@ -330,9 +330,9 @@ pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
     }
     if report.windows.is_empty() && report.signed_in {
         report.error = Some(if auth_status_failed {
-            "Не удалось прочитать статус Devin CLI, а локальный кэш лимитов не найден.".to_string()
+            "Failed to read Devin CLI status, and local limit cache not found.".to_string()
         } else {
-            "Локальный кэш лимитов Devin не найден — запустите Devin CLI, чтобы он обновил статус.".to_string()
+            "Devin local limit cache not found — run Devin CLI to refresh the status.".to_string()
         });
     }
     report
@@ -353,7 +353,7 @@ pub async fn fetch_codex_quota(settings: &AppSettings) -> AccountQuotaReport {
     };
 
     let Some(exe) = resolve_runtime_executable("codex", &["codex"], settings.codex_path.as_deref()) else {
-        report.error = Some("codex CLI не найден".to_string());
+        report.error = Some("codex CLI not found".to_string());
         return report;
     };
 
@@ -367,7 +367,7 @@ pub async fn fetch_codex_quota(settings: &AppSettings) -> AccountQuotaReport {
     .map(str::to_string);
     crate::net::apply_proxy_env(&mut cmd, proxy.as_deref(), &std::collections::HashMap::new());
     let Ok(mut child) = cmd.spawn() else {
-        report.error = Some("Не удалось запустить codex app-server".to_string());
+        report.error = Some("Failed to launch codex app-server".to_string());
         return report;
     };
 
@@ -425,7 +425,7 @@ pub async fn fetch_codex_quota(settings: &AppSettings) -> AccountQuotaReport {
                 } else if id == Some(3) {
                     got_rl = true;
                     if let Some(rl) = v.get("result").and_then(|r| r.get("rateLimits")) {
-                        for (w_key, w_label) in [("primary", "Окно 5 ч"), ("secondary", "Недельный лимит")] {
+                        for (w_key, w_label) in [("primary", "5-hour window"), ("secondary", "Weekly limit")] {
                             if let Some(win) = rl.get(w_key).filter(|x| !x.is_null()) {
                                 let used = win.get("usedPercent").and_then(|x| x.as_f64()).unwrap_or(0.0);
                                 let rem = (100.0 - used).clamp(0.0, 100.0);
@@ -459,36 +459,36 @@ pub async fn fetch_codex_quota(settings: &AppSettings) -> AccountQuotaReport {
 
     let _ = child.kill().await;
     if let Err(_) = res {
-        report.error = Some("Таймаут чтения лимитов Codex".to_string());
+        report.error = Some("Codex limits read timeout".to_string());
     }
     report
 }
 
-/// Читает лимиты Grok через ACP-расширение `_x.ai/billing` (как в OpenBot):
-/// сам CLI обновляет OAuth-токен по `refresh_token` и использует собственный транспорт.
-/// Возвращает `(windows, email, subscription_tier)`.
+/// Reads Grok limits via the `_x.ai/billing` ACP extension (like in OpenBot):
+/// the CLI itself refreshes the OAuth token via `refresh_token` and uses its own transport.
+/// Returns `(windows, email, subscription_tier)`.
 pub async fn fetch_grok_quota_acp(
     settings: &AppSettings,
     env_overrides: &HashMap<String, Option<String>>,
     proxy: Option<&str>,
 ) -> Result<(Vec<QuotaWindowInfo>, Option<String>, Option<String>), String> {
     let exe = resolve_runtime_executable("grok", &["grok"], settings.grok_path.as_deref())
-        .ok_or_else(|| "grok CLI не найден".to_string())?;
+        .ok_or_else(|| "grok CLI not found".to_string())?;
 
     let args = vec!["--no-auto-update".into(), "agent".into(), "stdio".into()];
     let mut cmd = spawn_hidden_cmd(&exe, &args, &[]);
     crate::net::apply_proxy_env(&mut cmd, proxy, env_overrides);
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Не удалось запустить grok agent stdio: {e}"))?;
+        .map_err(|e| format!("Failed to launch grok agent stdio: {e}"))?;
 
     let Some(mut stdin) = child.stdin.take() else {
         let _ = child.kill().await;
-        return Err("Не удалось открыть stdin процесса grok".to_string());
+        return Err("Failed to open stdin of the grok process".to_string());
     };
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill().await;
-        return Err("Не удалось открыть stdout процесса grok".to_string());
+        return Err("Failed to open stdout of the grok process".to_string());
     };
     let _stderr_task = child.stderr.take().map(drain_stderr);
     let mut reader = BufReader::new(stdout).lines();
@@ -517,7 +517,7 @@ pub async fn fetch_grok_quota_acp(
                 }
             }
         }
-        Err("Процесс grok завершился до ответа".to_string())
+        Err("The grok process exited before responding".to_string())
     }
 
     let res = tokio::time::timeout(std::time::Duration::from_secs(12), async {
@@ -563,12 +563,12 @@ pub async fn fetch_grok_quota_acp(
         }
         let windows = crate::usage_api::parse_grok_billing(&billing_res);
         if windows.is_empty() {
-            // Аккаунт без подписки отдаёт пустой биллинг — это честный статус
-            // «Free», а не сбой: не показываем ложное «токен протух».
+            // An account without a subscription returns empty billing — that's an honest status
+            // «Free», not a failure: we don't show a fake «token expired».
             if tier.as_deref().map(|t| t.eq_ignore_ascii_case("free")).unwrap_or(false) {
                 return Ok((Vec::new(), email, tier));
             }
-            return Err("Grok ACP _x.ai/billing не вернул данных о лимитах.".to_string());
+            return Err("Grok ACP _x.ai/billing returned no limits data.".to_string());
         }
         Ok((windows, email, tier))
     })
@@ -577,7 +577,7 @@ pub async fn fetch_grok_quota_acp(
     let _ = child.kill().await;
     match res {
         Ok(inner) => inner,
-        Err(_) => Err("Таймаут чтения лимитов Grok через ACP".to_string()),
+        Err(_) => Err("Timeout reading Grok limits via ACP".to_string()),
     }
 }
 
@@ -654,11 +654,11 @@ pub async fn run_acp_authenticate(
             let line = tokio::select! {
                 line = reader.next_line() => line,
                 _ = &mut init_deadline, if !init_answered => {
-                    return Err("CLI не ответил на initialize за 20с — проверьте установку".to_string());
+                    return Err("CLI didn't respond to initialize in 20s — check the installation".to_string());
                 }
             };
             let Ok(Some(line)) = line else {
-                return Err("Процесс авторизации завершился до подтверждения".to_string());
+                return Err("The authorization process exited before confirmation".to_string());
             };
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 let id = v.get("id").and_then(|x| x.as_u64());
@@ -679,7 +679,7 @@ pub async fn run_acp_authenticate(
                         Some(method_id.to_string())
                     };
                     let Some(picked) = picked else {
-                        return Err("Агент не сообщил методов авторизации — войдите через его CLI вручную".to_string());
+                        return Err("The agent didn't report authorization methods — sign in manually via its CLI".to_string());
                     };
                     auth_sent = true;
                     let auth_line = format!(
@@ -697,7 +697,7 @@ pub async fn run_acp_authenticate(
                         let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("Auth failed");
                         return Err(msg.to_string());
                     }
-                    return Ok("Вход выполнен успешно".to_string());
+                    return Ok("Login completed successfully".to_string());
                 }
             }
         }
@@ -721,7 +721,7 @@ pub async fn run_acp_authenticate(
     match res {
         Ok(Err(msg)) => Err(with_tail(msg)),
         Ok(inner) => inner,
-        Err(_) => Err(with_tail("Время ожидания входа истекло (180с)".to_string())),
+        Err(_) => Err(with_tail("Login wait timeout expired (180s)".to_string())),
     }
 }
 
@@ -735,7 +735,7 @@ fn quoted_args(exe: &str, args: &[String]) -> String {
 
 #[cfg(target_os = "windows")]
 fn windows_interactive_login_tail(exe: &str, args: &[String]) -> String {
-    format!("start \"AI Proxy — вход\" cmd.exe /K \"{}\"", quoted_args(exe, args))
+    format!("start \"AI Proxy — login\" cmd.exe /K \"{}\"", quoted_args(exe, args))
 }
 
 pub async fn run_cli_login_interactive<F>(
@@ -769,10 +769,10 @@ where
     for _ in 0..90 {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         if verify() {
-            return Ok("Вход выполнен и подтверждён".to_string());
+            return Ok("Login completed and confirmed".to_string());
         }
     }
-    Err("Вход не подтвердился: файл авторизации не появился за 3 минуты. Завершите вход в открывшемся окне терминала и повторите.".to_string())
+    Err("Login not confirmed: authorization file did not appear within 3 minutes. Complete the login in the opened terminal window and retry.".to_string())
 }
 
 pub async fn run_cli_login_command(
@@ -784,7 +784,7 @@ pub async fn run_cli_login_command(
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     let output = tokio::time::timeout(std::time::Duration::from_secs(180), child.wait_with_output())
         .await
-        .map_err(|_| "Время ожидания CLI входа истекло (180с)".to_string())?
+        .map_err(|_| "CLI login wait timeout expired (180s)".to_string())?
         .map_err(|e| e.to_string())?;
 
     let combined = format!(
@@ -797,13 +797,13 @@ pub async fn run_cli_login_command(
 
     if output.status.success() {
         Ok(if combined.is_empty() {
-            "Команда входа выполнена".to_string()
+            "Login command executed".to_string()
         } else {
             combined
         })
     } else {
         Err(if combined.is_empty() {
-            format!("Ошибка входа (код {:?})", output.status.code())
+            format!("Login error (code {:?})", output.status.code())
         } else {
             combined
         })
@@ -856,7 +856,7 @@ mod tests {
         );
         assert_eq!(
             tail,
-            "start \"AI Proxy — вход\" cmd.exe /K \"\"C:\\Program Files\\Example CLI\\agent.exe\" \"login\" \"arg with space\"\""
+            format!("start \"AI Proxy — login\" cmd.exe /K \"\"C:\\Program Files\\Example CLI\\agent.exe\" \"login\" \"arg with space\"\"")
         );
         assert!(!tail.contains("\\\"AI Proxy"));
     }

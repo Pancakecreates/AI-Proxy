@@ -127,10 +127,10 @@ impl AppState {
                                 .await;
                         });
                         new_handles.push(ServerHandle { shutdown_tx: tx });
-                        (self.log)("info", "http", &format!("Anthropic/Unified HTTP запущен на http://{addr}"));
+                        (self.log)("info", "http", &format!("Anthropic/Unified HTTP started on http://{addr}"));
                     }
                     Err(e) => {
-                        let msg = format!("Порт {} недоступен: {e}", s.anthropic_port);
+                        let msg = format!("Port {} unavailable: {e}", s.anthropic_port);
                         (self.log)("error", "http", &msg);
                         bind_errors.push(msg);
                     }
@@ -158,10 +158,10 @@ impl AppState {
                                 .await;
                         });
                         new_handles.push(ServerHandle { shutdown_tx: tx });
-                        (self.log)("info", "http", &format!("OpenAI HTTP запущен на http://{addr}/v1"));
+                        (self.log)("info", "http", &format!("OpenAI HTTP started on http://{addr}/v1"));
                     }
                     Err(e) => {
-                        let msg = format!("Порт {} недоступен: {e}", s.openai_port);
+                        let msg = format!("Port {} unavailable: {e}", s.openai_port);
                         (self.log)("error", "http", &msg);
                         bind_errors.push(msg);
                     }
@@ -195,7 +195,7 @@ impl AppState {
         let log = self.log.clone();
         tokio::spawn(async move {
             let models = router.warm_up(false).await;
-            log("info", "router", &format!("Прогрев завершён: {} моделей доступно", models.len()));
+            log("info", "router", &format!("Warmup complete: {} models available", models.len()));
             if let Some(h) = app_clone {
                 let _ = h.emit("proxy-status-updated", json!({ "modelsCount": models.len() }));
             }
@@ -219,7 +219,7 @@ impl AppState {
         }
         self.router.shutdown().await;
         if was_running && log_stop {
-            (self.log)("info", "http", "Прокси остановлен");
+            (self.log)("info", "http", "Proxy stopped");
         }
     }
 }
@@ -304,16 +304,16 @@ pub async fn save_settings(
     if restart_if_running && !state.server_handles.lock().await.is_empty() {
         let _ = state.start_proxy_internal(Some(app.clone())).await;
     }
-    // Локальный forward-прокси перечитывает настройки при каждом сохранении:
-    // включение/выключение, порт, правила и upstream подхватываются без
-    // перезапуска приложения.
+    // Local forward proxy reloads settings on every save:
+    // enabling/disabling, port, rules and upstream are picked up without
+    // restarting the application.
     crate::forward_proxy::sync_with_settings(&state).await;
 
-    // Если системный прокси Windows был включён через AI-Proxy, а
-    // маршрутизатор только что остановился или сменил порт, WinINET указывал
-    // бы на мёртвый listener и весь интернет на машине отвалился бы.
-    // Переприменяем актуальный адрес; если проксировать больше нечем —
-    // возвращаем исходные настройки.
+    // If the Windows system proxy was enabled via AI-Proxy, and the
+    // router just stopped or changed port, WinINET would point at a dead
+    // listener and the entire internet on the machine would drop out.
+    // Reapply the current address; if there is no longer any way to proxy —
+    // restore the original settings.
     #[cfg(target_os = "windows")]
     {
         let sys = crate::sysproxy::get_state(&app);
@@ -409,7 +409,7 @@ pub async fn download_provider_runtime(
     provider: String,
 ) -> Result<String, String> {
     let path = install_provider_runtime(&provider, Some(app.clone())).await?;
-    (state.log)("info", "installer", &format!("Установлен CLI {provider}: {path}"));
+    (state.log)("info", "installer", &format!("Installed CLI {provider}: {path}"));
     Ok(path)
 }
 
@@ -429,7 +429,7 @@ pub async fn install_acp_registry_binary(
 ) -> Result<crate::acp_registry::InstalledAcpBinary, String> {
     let s = state.settings.read().await.clone();
     let result = crate::acp_registry::install_binary(&app, s.proxy_url.as_deref(), &agent_id).await?;
-    (state.log)("info", "installer", &format!("Установлен ACP-агент {agent_id}: {}", result.command));
+    (state.log)("info", "installer", &format!("ACP agent installed {agent_id}: {}", result.command));
     Ok(result)
 }
 
@@ -491,8 +491,8 @@ fn dir_has_files(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Рекурсивная (с ограничением глубины) проверка, что в дереве есть хотя бы один
-/// реальный файл. Symlinks не разворачиваем — не выходим за пределы профиля.
+/// Recursive (depth-limited) check that the tree contains at least one
+/// real file. Symlinks are not expanded — we don't go beyond the profile.
 fn tree_has_files(path: &Path, depth: usize) -> bool {
     if depth > 5 {
         return false;
@@ -514,11 +514,11 @@ fn tree_has_files(path: &Path, depth: usize) -> bool {
     false
 }
 
-/// Auth-detection внутри изолированного профиля аккаунта. Проверяем оба layout:
-/// vendor-override (CODEX_HOME=profile → auth.json прямо в корне профиля) и
-/// home-isolation fallback (если vendor-переменная не сработала, CLI пишет в
-/// profile/home/.codex/auth.json и т.п.). Успешный вход здесь — единственное
-/// честное доказательство, что изоляция реально работает для данной версии CLI.
+/// Auth detection inside the isolated account profile. We check both layouts:
+/// vendor-override (CODEX_HOME=profile → auth.json right at the profile root) and
+/// home-isolation fallback (if the vendor variable didn't take effect, the CLI writes to
+/// profile/home/.codex/auth.json, etc.). A successful login here is the only
+/// honest proof that isolation actually works for this CLI version.
 pub(crate) fn provider_signed_in_at(provider: &str, dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
@@ -550,10 +550,10 @@ pub(crate) fn provider_signed_in_at(provider: &str, dir: &Path) -> bool {
             tree_has_files(&dir.join("appdata").join("devin"), 0)
                 || tree_has_files(&dir.join("xdg-data").join("devin"), 0)
         }
-        // Для провайдеров без верифицированного vendor-override сканируем весь
-        // профиль: prepare_profile_dirs создаёт только пустые каталоги, поэтому любой
-        // файл внутри — след реальной активности CLI независимо от того, куда именно
-        // (home/appdata/xdg) он пишет в этой версии.
+        // For providers without a verified vendor-override we scan the whole
+        // profile: prepare_profile_dirs only creates empty directories, so any
+        // file inside is a trace of real CLI activity regardless of exactly where
+        // (home/appdata/xdg) it writes in this version.
         "hermes" | "cline" | "cursor" => tree_has_files(dir, 0),
         _ => {
             // Fallback: any regular file at the top level. `prepare_profile_dirs`
@@ -582,8 +582,8 @@ fn account_profile_signed_in(provider: &str, acc: &crate::types::ProviderAccount
     provider_signed_in_at(provider, Path::new(&acc.profile_dir))
 }
 
-/// Сид подмены fingerprint для usage-запросов провайдера: Some(key) когда
-/// подмена включена для этого ключа, иначе None — UA останется AI-Proxy-Desktop.
+/// Seed for substituting the fingerprint for provider usage requests: Some(key) when
+/// substitution is enabled for this key, otherwise None — the UA will remain AI-Proxy-Desktop.
 fn usage_spoof_seed(settings: &crate::types::AppSettings, key: &str) -> Option<String> {
     if crate::net::resolve_identity_mode(key, &settings.provider_proxies) {
         Some(key.to_string())
@@ -612,7 +612,7 @@ async fn fetch_grok_quota_with_fallback(
         {
             Ok(w) => Some(Ok((w, cred.email.clone(), None))),
             Err(http_err) => {
-                if acp_err.contains("не найден") {
+                if acp_err.contains("not found") {
                     Some(Err(http_err))
                 } else {
                     Some(Err(format!("{acp_err} ({http_err})")))
@@ -630,8 +630,8 @@ pub async fn get_accounts_and_quotas(state: State<'_, Arc<AppState>>) -> Result<
     Ok(reports)
 }
 
-/// Собирает квоты всех провайдеров и аккаунтов. Используется и командой UI,
-/// и фоновым обновлением кэша, которым пользуется Flex при маршрутизации.
+/// Collects quotas of all providers and accounts. Used both by the UI command,
+/// and by the background cache refresh that Flex uses during routing.
 pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
     let s = s.clone();
     let rt = detect_all_runtimes(&s);
@@ -656,7 +656,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
     let agy_results = futures::future::join_all(agy_futures).await;
     reports.extend(agy_results);
 
-    // --- Codex: прямое чтение usage API; app-server RPC как fallback ---
+    // --- Codex: direct usage API read; app-server RPC as fallback ---
     let codex_default_home = std::env::var("CODEX_HOME")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -669,7 +669,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
         if let Some(usage) = crate::usage_api::fetch_codex_usage_direct(&home, proxy.as_deref(), usage_spoof_seed(&s, "codex").as_deref()).await {
             if usage.2.as_deref() == Some("__expired__") {
                 let mut r = crate::usage_api::codex_report_from_usage("codex", "Codex", (Vec::new(), None, None));
-                r.error = Some("Токен Codex протух — выполните вход заново: codex login".to_string());
+                r.error = Some("Codex token has expired — log in again: codex login".to_string());
                 reports.push(r);
             } else {
                 reports.push(crate::usage_api::codex_report_from_usage("codex", "Codex", usage));
@@ -681,7 +681,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
         reports.push(fetch_codex_quota(&s).await);
     }
 
-    // --- Claude (подписка): прямое чтение oauth usage API, только если есть вход ---
+    // --- Claude (subscription): direct oauth usage API read, only if login exists ---
     if let Some(claude_dir) = crate::usage_api::find_claude_config_dir() {
         if crate::usage_api::claude_oauth_present(&claude_dir) {
             let proxy = crate::net::resolve_provider_proxy("claude", &s.provider_proxies, s.proxy_url.as_deref())
@@ -689,7 +689,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
             if let Some(usage) = crate::usage_api::fetch_claude_usage_direct(&claude_dir, proxy.as_deref(), usage_spoof_seed(&s, "claude").as_deref()).await {
                 if usage.2.as_deref() == Some("__expired__") {
                     let mut r = crate::usage_api::claude_report_from_usage((Vec::new(), None, None));
-                    r.error = Some("Токен Claude протух — выполните вход заново в Claude Code".to_string());
+                    r.error = Some("Claude token has expired — log in again in Claude Code".to_string());
                     reports.push(r);
                 } else {
                     reports.push(crate::usage_api::claude_report_from_usage(usage));
@@ -699,7 +699,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
     }
 
     reports.push(fetch_devin_plan(&s).await);
-    // --- Прямое чтение usage API: grok / copilot / kimi (дефолтные профили) ---
+    // --- Direct usage API read: grok / copilot / kimi (default profiles) ---
     {
         let home = dirs::home_dir();
         let grok_home = std::env::var("GROK_HOME").ok().filter(|v| !v.trim().is_empty()).map(std::path::PathBuf::from)
@@ -768,14 +768,14 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 checked_at: Utc::now().to_rfc3339(),
             };
             if r.windows.is_empty() && r.error.is_none() {
-                // Free-тариф: вход валиден, но биллинг не отдаёт ни одного окна.
-                // Раньше это выглядело как «токен протух» и вводило в заблуждение.
+                // Free plan: login is valid, but billing returns no windows at all.
+                // Previously this looked like "token expired" and was misleading.
                 r.error = Some(if tier.as_deref().map(|t| t.eq_ignore_ascii_case("free")).unwrap_or(false) {
-                    "Вход выполнен (тариф Free) — у бесплатного тарифа нет окон платных лимитов.".to_string()
+                    "Login completed (Free plan) — the free plan has no paid limit windows.".to_string()
                 } else if signed {
-                    "Не найдена OAuth-сессия SuperGrok (используется API-ключ или токен отсутствует).".to_string()
+                    "No SuperGrok OAuth session found (API key is used or token is missing)".to_string()
                 } else {
-                    "Вход не выполнен.".to_string()
+                    "Not logged in.".to_string()
                 });
             }
             reports.push(r);
@@ -798,9 +798,9 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 checked_at: Utc::now().to_rfc3339(),
             };
             if r.windows.is_empty() && signed {
-                r.error = Some("Не удалось прочитать квоты Copilot — проверьте вход (gh auth login или copilot).".to_string());
+                r.error = Some("Could not read Copilot quotas — check your login (gh auth login or copilot)".to_string());
             } else if !signed {
-                r.error = Some("Вход не выполнен.".to_string());
+                r.error = Some("Not logged in.".to_string());
             }
             reports.push(r);
         }
@@ -818,9 +818,9 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 checked_at: Utc::now().to_rfc3339(),
             };
             if r.windows.is_empty() && signed {
-                r.error = Some("Не удалось прочитать лимиты Kimi — возможно, токен протух.".to_string());
+                r.error = Some("Could not read Kimi limits — the token may have expired.".to_string());
             } else if !signed {
-                r.error = Some("Вход не выполнен.".to_string());
+                r.error = Some("Login not performed.".to_string());
             }
             reports.push(r);
         }
@@ -860,7 +860,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                     "codex" => {
                         match crate::usage_api::fetch_codex_usage_direct(&profile_dir, proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
                             Some(usage) if usage.2.as_deref() == Some("__expired__") => {
-                                error = Some("Токен протух — войдите заново через аккаунт.".to_string());
+                                error = Some("Token has expired — log in again via the account.".to_string());
                             }
                             Some((w, plan, _)) => {
                                 windows = w;
@@ -869,7 +869,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                                 }
                             }
                             None => {
-                                error = Some("Usage API недоступен — проверьте вход.".to_string());
+                                error = Some("Usage API unavailable — check login.".to_string());
                             }
                         }
                     }
@@ -892,13 +892,13 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                             if let Some(w) = crate::usage_api::fetch_kimi_usage_direct(&t, proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
                                 windows = w;
                             } else {
-                                error = Some("Не удалось прочитать лимиты — возможно, токен протух.".to_string());
+                                error = Some("Failed to read limits — the token may have expired.".to_string());
                             }
                         }
                     }
                     "devin" => {
                         if email.as_deref().map(str::trim).filter(|v| !v.is_empty()).is_none() {
-                            error = Some("Для чтения лимитов Devin укажите email аккаунта — кэши CLI различаются по email.".to_string());
+                            error = Some("To read limits, specify the account's email for Devin — CLI caches differ by email.".to_string());
                         } else {
                             let extra = [crate::devin_status::profile_cache_dir(&profile_dir)];
                             if let Some(cache) = crate::devin_status::read_latest_status_cache(email.as_deref(), &extra) {
@@ -908,7 +908,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                                     label = format!("{label} · {tier}");
                                 }
                             } else {
-                                error = Some("Кэш лимитов этого Devin-аккаунта пока не найден — запустите его CLI.".to_string());
+                                error = Some("Cache for this Devin account's limits not found yet — run its CLI.".to_string());
                             }
                         }
                     }
@@ -940,7 +940,7 @@ pub async fn add_antigravity_account(
 ) -> Result<AntigravityAccountConfig, String> {
     let s = state.settings.read().await.clone();
     let exe = resolve_runtime_executable("antigravity", ANTIGRAVITY_BINARY_NAMES, s.antigravity_path.as_deref())
-        .ok_or("Antigravity CLI не найден — сначала скачайте или укажите путь к antigravity")?;
+        .ok_or("Antigravity CLI not found — download it or specify the path to antigravity first")?;
 
     let short_id = format!("agy-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
     let dir = app_managed_accounts_dir().join(&short_id);
@@ -988,11 +988,11 @@ pub async fn add_provider_account(
     label: Option<String>,
 ) -> Result<ProviderAccountConfig, String> {
     if !ACCOUNT_PROVIDERS.contains(&provider.as_str()) {
-        return Err(format!("Мультиаккаунты для «{provider}» не поддерживаются"));
+        return Err(format!("Multi-accounts are not supported for \"{provider}\""));
     }
     let s = state.settings.read().await.clone();
     resolve_provider_exe(&s, &provider)
-        .ok_or_else(|| format!("CLI {provider} не найден — сначала скачайте или укажите путь"))?;
+        .ok_or_else(|| format!("CLI {provider} not found — download it or specify the path first"))?;
 
     let short_id = format!("{}-{}", &provider[..3.min(provider.len())], &uuid::Uuid::new_v4().simple().to_string()[..6]);
     let dir = app_managed_accounts_dir().join(&provider).join(&short_id);
@@ -1073,7 +1073,7 @@ pub async fn login_provider_account(
     let s = state.settings.read().await.clone();
     let acc = find_provider_account(&s, &provider, account_id.as_deref());
     if account_id.is_some() && acc.is_none() {
-        return Err(format!("Аккаунт {provider} не найден"));
+        return Err(format!("Account {provider} not found"));
     }
     let extra = account_login_envs(acc.as_ref(), &provider);
     let extra_refs: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1086,8 +1086,8 @@ pub async fn login_provider_account(
     let msg = match provider.as_str() {
         "antigravity" => {
             let exe = resolve_provider_exe(&s, "antigravity")
-                .ok_or("Antigravity CLI не установлен")?;
-            let acc = acc.ok_or("Сначала добавьте аккаунт Antigravity")?;
+                .ok_or("Antigravity CLI is not installed")?;
+            let acc = acc.ok_or("Add the Antigravity account first")?;
             let app_data = acc.app_data_dir.clone().unwrap_or_else(|| "antigravity-acp".into());
             let args = vec![
                 "acp".to_string(),
@@ -1103,23 +1103,23 @@ pub async fn login_provider_account(
             .await?
         }
         "devin" => {
-            let exe = resolve_provider_exe(&s, "devin").ok_or("Devin CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "devin").ok_or("Devin CLI is not installed")?;
             run_acp_authenticate(&exe, &["acp".into()], &with_extra(&[], &extra_refs), "devin-browser").await?
         }
         "mistral" => {
-            let exe = resolve_provider_exe(&s, "mistral").ok_or("Mistral Vibe CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "mistral").ok_or("Mistral Vibe CLI is not installed")?;
             run_acp_authenticate(&exe, &[], &with_extra(&[], &extra_refs), "browser-auth").await?
         }
         "cline" => {
-            let exe = resolve_provider_exe(&s, "cline").ok_or("Cline CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "cline").ok_or("Cline CLI is not installed")?;
             run_acp_authenticate(&exe, &["--acp".into()], &with_extra(&[("CLINE_SESSION_BACKEND_MODE", "local")], &extra_refs), "cline").await?
         }
         "codex" => {
-            let exe = resolve_provider_exe(&s, "codex").ok_or("Codex CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "codex").ok_or("Codex CLI not installed")?;
             run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "codex", acc.clone())).await?
         }
         "grok" => {
-            let exe = resolve_provider_exe(&s, "grok").ok_or("Grok CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "grok").ok_or("Grok CLI not installed")?;
             run_cli_login_interactive(
                 &exe,
                 &["--no-auto-update".into(), "login".into()],
@@ -1129,25 +1129,25 @@ pub async fn login_provider_account(
             .await?
         }
         "copilot" => {
-            let exe = resolve_provider_exe(&s, "copilot").ok_or("Copilot CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "copilot").ok_or("Copilot CLI not installed")?;
             run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "copilot", acc.clone())).await?
         }
         "opencode" => {
-            let exe = resolve_provider_exe(&s, "opencode").ok_or("OpenCode CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "opencode").ok_or("OpenCode CLI not installed")?;
             run_cli_login_interactive(&exe, &["auth".into(), "login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "opencode", acc.clone())).await?
         }
         "kimi" => {
-            let exe = resolve_provider_exe(&s, "kimi").ok_or("Kimi CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "kimi").ok_or("Kimi CLI not installed")?;
             run_cli_login_interactive(&exe, &["login".into()], &with_extra(&[], &extra_refs), login_verify(&s, "kimi", acc.clone())).await?
         }
         "hermes" => {
-            let exe = resolve_provider_exe(&s, "hermes").ok_or("Hermes CLI не установлен")?;
+            let exe = resolve_provider_exe(&s, "hermes").ok_or("Hermes CLI not installed")?;
             run_cli_login_interactive(&exe, &["auth".into(), "add".into(), "nous".into(), "--type".into(), "oauth".into()], &with_extra(&[], &extra_refs), login_verify(&s, "hermes", acc.clone())).await?
         }
-        other => return Err(format!("Вход для \"{other}\" не поддерживается")),
+        other => return Err(format!("Login for \"{other}\" is not supported")),
     };
 
-    (state.log)("info", "auth", &format!("Вход {provider}: {msg}"));
+    (state.log)("info", "auth", &format!("Login {provider}: {msg}"));
     let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
     Ok(msg)
 }
@@ -1187,7 +1187,7 @@ pub async fn custom_acp_login_start(
 ) -> Result<CustomAcpLoginStart, String> {
     let s = state.settings.read().await.clone();
     let agent = find_custom_acp_agent(&s, &agent_id)
-        .ok_or_else(|| "Агент не найден".to_string())?
+        .ok_or_else(|| "Agent not found".to_string())?
         .clone();
     let global_proxy = s.proxy_url.as_deref().map(str::trim).filter(|u| !u.is_empty());
 
@@ -1209,7 +1209,7 @@ pub async fn custom_acp_login_start(
         tokio::spawn(async move {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires_in + 30);
             let mut consecutive_errors = 0u32;
-            let mut payload = json!({ "agentId": poll_agent, "ok": false, "error": "Время авторизации истекло — код больше не действителен" });
+            let mut payload = json!({ "agentId": poll_agent, "ok": false, "error": "Auth time expired — the code is no longer valid" });
             loop {
                 if std::time::Instant::now() >= deadline {
                     break;
@@ -1220,11 +1220,11 @@ pub async fn custom_acp_login_start(
                         consecutive_errors = 0;
                     }
                     Ok(crate::kilo_auth::DevicePollOutcome::Denied) => {
-                        payload["error"] = json!("Вход отклонён на странице подтверждения");
+                        payload["error"] = json!("Login rejected on the confirmation page");
                         break;
                     }
                     Ok(crate::kilo_auth::DevicePollOutcome::Expired) => {
-                        payload["error"] = json!("Код авторизации истёк — начните вход заново");
+                        payload["error"] = json!("Auth code expired — start the login again");
                         break;
                     }
                     Ok(crate::kilo_auth::DevicePollOutcome::Approved { token, email }) => {
@@ -1246,7 +1246,7 @@ pub async fn custom_acp_login_start(
                                 }
                             }
                             Err(e) => {
-                                payload["error"] = json!(format!("Вход подтверждён, но не удалось сохранить файл авторизации: {e}"));
+                                payload["error"] = json!(format!("Login confirmed, but the auth file could not be saved: {e}"));
                             }
                         }
                         break;
@@ -1254,7 +1254,7 @@ pub async fn custom_acp_login_start(
                     Err(_) => {
                         consecutive_errors += 1;
                         if consecutive_errors >= 15 {
-                            payload["error"] = json!("Сеть недоступна — не удалось проверить авторизацию");
+                            payload["error"] = json!("Network unavailable — auth could not be verified");
                             break;
                         }
                     }
@@ -1282,7 +1282,7 @@ pub async fn custom_acp_login_start(
         .collect();
     let method = agent.auth_method_id.clone().unwrap_or_default();
     let msg = run_acp_authenticate(&agent.command, &agent.args, &env_pairs, &method).await?;
-    (state.log)("info", "auth", &format!("Вход {}: {msg}", agent.name));
+    (state.log)("info", "auth", &format!("Login {}: {msg}", agent.name));
     // Same staleness problem as the Kilo path: a running agent process keeps
     // the credentials it started with, so cycle it after a completed login.
     if state.router.restart_custom_acp_backend(&agent_id).await {
@@ -1311,7 +1311,7 @@ pub async fn custom_acp_auth_status(
 ) -> Result<CustomAcpAuthStatus, String> {
     let s = state.settings.read().await.clone();
     let agent = find_custom_acp_agent(&s, &agent_id)
-        .ok_or_else(|| "Агент не найден".to_string())?
+        .ok_or_else(|| "Agent not found".to_string())?
         .clone();
     if !crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
         return Ok(CustomAcpAuthStatus {
@@ -1343,7 +1343,7 @@ pub async fn custom_acp_auth_status(
             email: profile.email,
             is_kilo: true,
         }),
-        Err(e) if e.contains("недействителен") || e.contains("отозван") => Ok(CustomAcpAuthStatus {
+        Err(e) if e.contains("invalid") || e.contains("revoked") => Ok(CustomAcpAuthStatus {
             signed_in: Some(false),
             email: None,
             is_kilo: true,
@@ -1366,10 +1366,10 @@ pub async fn custom_acp_logout(
 ) -> Result<(), String> {
     let s = state.settings.read().await.clone();
     let agent = find_custom_acp_agent(&s, &agent_id)
-        .ok_or_else(|| "Агент не найден".to_string())?
+        .ok_or_else(|| "Agent not found".to_string())?
         .clone();
     if !crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
-        return Err("Выход поддерживается только для Kilo — для остальных агентов используйте их CLI".to_string());
+        return Err("Exit is supported only for Kilo — for other agents use their CLI".to_string());
     }
     crate::kilo_auth::remove_credentials()?;
     // The running process still holds the now-deleted token in memory and
@@ -1451,9 +1451,9 @@ pub async fn remove_or_logout_account(
     Ok(())
 }
 
-/// Перегенерация machine-id управляемого аккаунта по требованию пользователя.
-/// Только managed-аккаунты: у неуправляемых профиль указывает в реальный home
-/// пользователя, и трогать там идентификаторы недопустимо.
+/// Regenerate the machine-id of a managed account on user request.
+/// Managed accounts only: unmanaged profiles point to the user's real home
+/// directory, and touching identifiers there is unacceptable.
 #[tauri::command]
 pub async fn regenerate_machine_ids(
     app: AppHandle,
@@ -1463,14 +1463,14 @@ pub async fn regenerate_machine_ids(
 ) -> Result<usize, String> {
     let s = state.settings.read().await.clone();
     let Some(acc) = find_provider_account(&s, &provider, Some(&account_id)) else {
-        return Err("Аккаунт не найден".into());
+        return Err("Account not found".into());
     };
     if !acc.managed {
-        return Err("Перегенерация machine-id доступна только для управляемых аккаунтов".into());
+        return Err("Machine-id regeneration is only available for managed accounts".into());
     }
     let rewritten = crate::accounts::regenerate_profile_identity(Path::new(&acc.profile_dir));
-    // Запущенные CLI держат прежний id в памяти процесса — пересобираем
-    // бэкенды, чтобы новые процессы стартовали уже со свежей машиной.
+    // Running CLIs keep the old id in process memory — rebuild
+    // backends so new processes start with an already-fresh machine.
     state.router.rebuild_backends().await;
     let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
     Ok(rewritten)
@@ -1521,7 +1521,7 @@ pub async fn create_chat(
     let now = Utc::now().to_rfc3339();
     let chat = ChatSummary {
         id: uuid::Uuid::new_v4().to_string(),
-        title: if title.trim().is_empty() { "Новый тестовый чат".into() } else { title },
+        title: if title.trim().is_empty() { "New test chat".into() } else { title },
         model_id,
         protocol,
         effort,
@@ -1645,9 +1645,9 @@ pub async fn send_chat_message(
                     partial_stream.lock().await.note_streamed_text(chunk.len());
                     let _ = app_stream.emit("chat-stream", json!({ "chatId": cid_stream, "kind": "text", "chunk": chunk }));
                 }
-                // В песочнице инструменты не выполняются — вызов upstream'а
-                // показываем текстом, чтобы пользователь видел, что модель
-                // хотела сделать.
+                // In the sandbox tools aren't executed — show the upstream call
+                // as text so the user sees what the model
+                // wanted to do.
                 StreamEvent::ToolUse { name, input_json, .. } => {
                     partial_stream.lock().await.note_streamed_text(input_json.len());
                     let chunk = format!("\n\n[Tool Call: {name}]\n{input_json}");
@@ -1898,15 +1898,15 @@ pub struct ProxyTestResult {
     pub provider_status: Option<u16>,
     #[serde(default)]
     pub geo_blocked: Option<bool>,
-    /// false — хост провайдера по этому пути вообще недоступен (DNS/TCP/TLS).
+    /// false — the provider's host is completely unreachable via this path (DNS/TCP/TLS).
     #[serde(default)]
     pub provider_reachable: Option<bool>,
 }
 
-/// Проверяет путь к провайдеру: через заданный прокси, а при пустом адресе —
-/// напрямую. Выходной IP и страну берёт с ipwho.is (одним запросом, без ключа);
-/// при его недоступности откатывается на ipify без страны. Затем пробует
-/// API-хост провайдера и распознаёт региональную блокировку по телу ответа.
+    /// Checks the path to the provider: via the specified proxy, and with an empty address —
+    /// directly. Outbound IP and country are taken from ipwho.is (one request, no key);
+    /// if it's unavailable, falls back to ipify without the country. Then it tries
+    /// the provider's API host and detects the regional block by the response body.
 #[tauri::command]
 pub async fn test_proxy_connection(proxy_url: String, provider: Option<String>) -> Result<ProxyTestResult, String> {
     let direct = proxy_url.trim().is_empty();
@@ -1915,7 +1915,7 @@ pub async fn test_proxy_connection(proxy_url: String, provider: Option<String>) 
         Some(std::time::Duration::from_secs(15)),
         None,
     )?;
-    let path_label = if direct { "напрямую" } else { "через прокси" };
+    let path_label = if direct { "direct" } else { "via proxy" };
     let started = std::time::Instant::now();
 
     let mut ip = String::new();
@@ -1937,14 +1937,14 @@ pub async fn test_proxy_connection(proxy_url: String, provider: Option<String>) 
         }
     }
     if !ip_ok {
-        // Фолбэк без страны: главное — вообще доказать связность пути.
+        // Fallback without country: the main thing is to prove the path is reachable at all.
         let resp = client
             .get("https://api.ipify.org")
             .send()
             .await
-            .map_err(|e| format!("Соединение {path_label} не удалось: {e}"))?;
+            .map_err(|e| format!("Connection {path_label} failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!("Проверочный запрос {path_label} вернул HTTP {}", resp.status()));
+            return Err(format!("Verification request {path_label} returned HTTP {}", resp.status()));
         }
         let body = resp.text().await.unwrap_or_default();
         ip = body.trim().chars().take(64).collect();
@@ -1999,10 +1999,10 @@ pub async fn apply_system_proxy(
     state: State<'_, Arc<AppState>>,
     proxy_url: String,
 ) -> Result<crate::sysproxy::SystemProxyState, String> {
-    // Если локальный маршрутизатор запущен, системный прокси указывает на
-    // него, а не на upstream напрямую: так приложения вроде Antigravity IDE
-    // получают per-domain маршрутизацию (Google-домены через upstream,
-    // остальное напрямую) без патчинга бинарников.
+    // If the local router is running, the system proxy points at it,
+    // not at the upstream directly: that way apps like Antigravity IDE
+    // get per-domain routing (Google domains via upstream,
+    // the rest directly) without patching the binaries.
     let fp = state.forward_proxy.lock().await;
     let s = state.settings.read().await;
     let effective = if fp.shutdown_tx.is_some() && s.router_proxy_enabled {
@@ -2092,32 +2092,32 @@ mod tests {
 
     #[test]
     fn signed_in_detection_covers_vendor_and_home_layouts() {
-        // vendor-layout: CODEX_HOME=profile → auth.json в корне профиля
+        // vendor-layout: CODEX_HOME=profile → auth.json in the profile root
         let dir = temp_profile("vendor");
         std::fs::write(dir.join("auth.json"), "{}").unwrap();
         assert!(provider_signed_in_at("codex", &dir));
         let _ = std::fs::remove_dir_all(&dir);
 
-        // home-layout: vendor-переменная не сработала, CLI написал в изолированный HOME
+        // home-layout: the vendor variable didn't take effect, CLI wrote to the isolated HOME
         let dir = temp_profile("home");
         let nested = dir.join("home").join(".codex");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("auth.json"), "{}").unwrap();
         assert!(provider_signed_in_at("codex", &dir));
-        assert!(!provider_signed_in_at("grok", &dir), "чужой layout не должен считаться входом grok");
+        assert!(!provider_signed_in_at("grok", &dir), "foreign layout should not count as a grok sign-in");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn empty_prepared_profile_is_not_signed_in() {
-        // prepare_profile_dirs создаёт только каталоги — детект не должен
-        // срабатывать на пустую структуру даже для tree-scan провайдеров.
+        // prepare_profile_dirs only creates directories — detection should not
+        // trigger on an empty structure even for tree-scan providers.
         let dir = temp_profile("empty");
         for child in ["home", "appdata", "local-appdata", "xdg-config", "xdg-data", "xdg-cache"] {
             std::fs::create_dir_all(dir.join(child)).unwrap();
         }
         for provider in ["codex", "grok", "copilot", "mistral", "kimi", "opencode", "devin", "hermes", "cline", "cursor"] {
-            assert!(!provider_signed_in_at(provider, &dir), "{provider}: пустой профиль не может быть signed-in");
+            assert!(!provider_signed_in_at(provider, &dir), "{provider}: an empty profile cannot be signed-in");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -23,10 +23,10 @@ use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 #[derive(Clone)]
 pub enum StreamEvent {
     Thinking(String),
-    /// Настоящая подпись thinking-блока от Anthropic-совместимого upstream'а.
+    /// Real signature of the thinking block from an Anthropic-compatible upstream.
     ThinkingSignature(String),
     Text(String),
-    /// Завершённый вызов инструмента (input_json уже собран целиком).
+    /// Completed tool call (input_json already fully assembled).
     ToolUse { id: String, name: String, input_json: String },
     Usage { input_tokens: u64, output_tokens: u64, cache_read_tokens: u64, acu: f64 },
 }
@@ -81,9 +81,9 @@ pub struct AcpEndpointConfig {
     pub opencode_filter: Option<(OpenCodeFilterMode, Vec<String>)>,
     pub kilo_filter: Option<KiloFilterMode>,
     pub discovery_cwd: Option<String>,
-    /// Управляемая директория профиля аккаунта (только для multi-account
-    /// бэкендов). Используется для ротации machine-identity, когда включена
-    /// подмена идентификаторов. Никогда не указывает на реальный home пользователя.
+    /// Configurable account profile directory (multi-account backends only
+    /// backends). Used for machine-identity rotation when identifier spoofing
+    /// is enabled. Never points at the user's real home.
     pub identity_profile_dir: Option<std::path::PathBuf>,
 }
 
@@ -133,9 +133,9 @@ pub struct AcpBackend {
     last_msg_ms: Arc<AtomicU64>,
     tools_in_flight: Arc<AtomicUsize>,
     running_tools: Arc<Mutex<HashMap<String, ()>>>,
-    /// Последняя непустая строка stderr CLI. Когда процесс падает до ответа на
-    /// RPC, настоящая причина обычно написана именно там; без этого буфера
-    /// UI показывал только «ACP stdout closed» или таймаут initialize.
+    /// Last non-empty CLI stderr line. When the process dies before answering the
+    /// RPC, the real cause is usually written exactly there; without this buffer
+    /// The UI only showed «ACP stdout closed» or initialize timeout.
     stderr_tail: Arc<Mutex<Option<String>>>,
 }
 
@@ -143,8 +143,8 @@ fn now_ms() -> u64 {
     Utc::now().timestamp_millis().max(0) as u64
 }
 
-/// Пока агент выполняет инструмент (сборка, тесты, длинная команда), он
-/// законно не присылает событий. На это время лимит тишины не ниже получаса.
+/// While the agent executes a tool (build, tests, a long command), it
+/// legitimately sends no events. For this period the silence limit is at least half an hour.
 const TOOL_IDLE_FLOOR_MS: u64 = 30 * 60_000;
 
 pub fn hash_system(text: &str) -> String {
@@ -185,9 +185,9 @@ fn map_mode_for_backend(kind: BackendKind, requested: DevinMode, supported: &[St
     None
 }
 
-/// Allow-правила турбо-посева Antigravity — по одному wildcard на каждое
-/// документированное действие fine-grained пермишенов CLI: команды внутри и
-/// вне песочницы, файлы, веб и MCP.
+/// Antigravity turbo-seeding allow-rules — one wildcard for every documented
+/// fine-grained CLI permission action: commands inside and outside the sandbox,
+/// files, web, and MCP.
 const ANTIGRAVITY_TURBO_ALLOW_RULES: [&str; 7] = [
     "command(*)",
     "unsandboxed(*)",
@@ -198,17 +198,17 @@ const ANTIGRAVITY_TURBO_ALLOW_RULES: [&str; 7] = [
     "mcp(*)",
 ];
 
-/// В этих режимах прокси всё равно авто-одобряет каждую эскалацию, поэтому
-/// турбо-посев ничего не ослабляет — он лишь убирает сами эскалации (и их
-/// раундтрипы/зависания) вместе с песочницей, ломающей сетевые команды.
-/// Ask и Plan — осознанно ограничительные режимы, их посев не касается.
+/// In these modes the proxy still auto-approves every escalation, so turbo-seeding
+/// weakens nothing — it merely removes the escalations themselves (and their
+/// roundtrips/hangs) along with the sandbox, which breaks network commands.
+/// Ask and Plan — deliberately restrictive modes; their seeding is left untouched.
 fn antigravity_turbo_enabled(mode: DevinMode) -> bool {
     matches!(mode, DevinMode::Bypass | DevinMode::AcceptEdits | DevinMode::Smart)
 }
 
-/// Фактический каталог app-data Antigravity: значение `--app-data-dir` из
-/// аргументов запуска, относительные пути резолвятся внутри gemini-dir
-/// (там же лежит и oauth-токен аккаунта). Без флага не угадываем.
+/// Actual app-data directory of Antigravity: the `--app-data-dir` value from
+/// launch arguments; relative paths are resolved inside gemini-dir
+/// (which also holds the account's oauth token). Without the flag we don't guess.
 fn antigravity_app_data_dir(profile_dir: &std::path::Path, args: &[String]) -> Option<std::path::PathBuf> {
     let mut value: Option<String> = None;
     let mut i = 0;
@@ -229,24 +229,24 @@ fn antigravity_app_data_dir(profile_dir: &std::path::Path, args: &[String]) -> O
     Some(if p.is_absolute() { p } else { profile_dir.join(p) })
 }
 
-/// Мерджит турбо-ключи в `<app-data>/settings.json` Antigravity, сохраняя
-/// всё, что пишет туда сам CLI (модель, gcp-проект, чужие allow/ask/deny).
-/// turbo=true — проставляет `toolPermission: always-proceed`,
-/// `allowNonWorkspaceAccess` и wildcard allow-правила; turbo=false — снимает
-/// ровно то, что проставил посев, не трогая остальное. Возвращает true,
-/// если файл реально изменился. Битый JSON не перезаписываем — ошибка.
+/// Merges the turbo keys into `<app-data>/settings.json` of Antigravity, preserving
+/// everything the CLI itself writes there (model, gcp project, other allow/ask/deny).
+/// turbo=true — sets `toolPermission: always-proceed`,
+/// `allowNonWorkspaceAccess` and wildcard allow rules; turbo=false — removes
+/// exactly what the seeding set, without touching the rest. Returns true
+/// if the file actually changed. Broken JSON is not overwritten — error.
 fn seed_antigravity_settings(settings_path: &std::path::Path, turbo: bool) -> Result<bool, String> {
     let original_raw = std::fs::read_to_string(settings_path).ok();
     let original: Value = match &original_raw {
         Some(text) if !text.trim().is_empty() => match serde_json::from_str::<Value>(text) {
             Ok(v) if v.is_object() => v,
-            Ok(_) => return Err("settings.json существует, но не является JSON-объектом".into()),
-            Err(e) => return Err(format!("settings.json не читается как JSON: {e}")),
+            Ok(_) => return Err("settings.json exists but is not a JSON object".into()),
+            Err(e) => return Err(format!("settings.json cannot be read as JSON: {e}")),
         },
         _ => json!({}),
     };
     let mut root = original.clone();
-    let obj = root.as_object_mut().ok_or("settings.json не объект")?;
+    let obj = root.as_object_mut().ok_or("settings.json is not an object")?;
 
     if turbo {
         obj.insert("toolPermission".into(), json!("always-proceed"));
@@ -255,12 +255,12 @@ fn seed_antigravity_settings(settings_path: &std::path::Path, turbo: bool) -> Re
         if !perms.is_object() {
             *perms = json!({});
         }
-        let perms_obj = perms.as_object_mut().ok_or("permissions не объект")?;
+        let perms_obj = perms.as_object_mut().ok_or("permissions is not an object")?;
         let allow = perms_obj.entry("allow".to_string()).or_insert_with(|| json!([]));
         if !allow.is_array() {
             *allow = json!([]);
         }
-        let arr = allow.as_array_mut().ok_or("allow не массив")?;
+        let arr = allow.as_array_mut().ok_or("allow is not an array")?;
         for rule in ANTIGRAVITY_TURBO_ALLOW_RULES {
             if !arr.iter().any(|v| v.as_str() == Some(rule)) {
                 arr.push(json!(rule));
@@ -298,10 +298,10 @@ fn seed_antigravity_settings(settings_path: &std::path::Path, turbo: bool) -> Re
         return Ok(false);
     }
     if let Some(parent) = settings_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("не создать каталог {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
     }
-    let body = serde_json::to_string_pretty(&root).map_err(|e| format!("settings.json сериализация: {e}"))?;
-    std::fs::write(settings_path, format!("{body}\n")).map_err(|e| format!("settings.json запись: {e}"))?;
+    let body = serde_json::to_string_pretty(&root).map_err(|e| format!("settings.json serialization: {e}"))?;
+    std::fs::write(settings_path, format!("{body}\n")).map_err(|e| format!("settings.json write: {e}"))?;
     Ok(true)
 }
 
@@ -363,7 +363,7 @@ impl AcpBackend {
         (self.log)(
             "info",
             &format!("acp:{}", self.cfg.key),
-            &format!("Запуск {} {}", self.cfg.executable, self.cfg.args.join(" ")),
+            &format!("Launching {} {}", self.cfg.executable, self.cfg.args.join(" ")),
         );
 
         let mut cmd = crate::procenv::hidden_tokio_command(&self.cfg.executable);
@@ -391,9 +391,9 @@ impl AcpBackend {
                 )
             };
             crate::net::apply_proxy_env(&mut cmd, proxy.as_deref(), &self.cfg.env_overrides);
-            // Подмена machine-identity: стабильный per-аккаунт installation/agent id внутри
-            // управляемого профиля аккаунта до старта CLI. Только для managed
-            // профилей — реальный home пользователя сюда никогда не попадает.
+            // Machine-identity spoofing: stable per-account installation/agent id within
+            // the managed account profile before CLI launch. Only for managed
+            // profiles — the real user home never ends up here.
             if spoof_identity {
                 if let Some(dir) = &self.cfg.identity_profile_dir {
                     let rotated = crate::accounts::enforce_stable_profile_identity(dir);
@@ -401,18 +401,18 @@ impl AcpBackend {
                         (self.log)(
                             "info",
                             &format!("acp:{}", self.cfg.key),
-                            &format!("Подмена идентификаторов: стабильный machine-id: обновлено файлов: {rotated}"),
+                            &format!("Identifier spoofing: stable machine-id: files updated: {rotated}"),
                         );
                     }
                 }
             }
         }
-        // Турбо-посев Antigravity до старта CLI. В разрешающих режимах прокси
-        // всё равно авто-одобряет каждую эскалацию — посев убирает саму
-        // эскалацию: нет раундтрипов permission-запросов (на которых сессии
-        // зависали) и командная песочница без сети не мешает dev-работе.
-        // В Ask/Plan посевные ключи снимаются. Только managed-профили —
-        // в чужие настройки не лезем. Чужие ключи файла сохраняются.
+        // Antigravity turbo-seeding before CLI launch. In allow modes the proxy
+        // still auto-approves every escalation — seeding removes the escalation itself:
+        // no permission-request roundtrips (on which sessions
+        // stalled), and the offline command sandbox does not hinder dev work.
+        // In Ask/Plan the seeding keys are removed. Only managed profiles —
+        // we don't touch foreign configs. Foreign config file keys are preserved.
         if self.cfg.kind == BackendKind::Antigravity {
             if let Some(dir) = &self.cfg.identity_profile_dir {
                 if let Some(app_data) = antigravity_app_data_dir(dir, &self.cfg.args) {
@@ -424,8 +424,8 @@ impl AcpBackend {
                                 "info",
                                 &format!("acp:{}", self.cfg.key),
                                 &format!(
-                                    "Турбо-посев Antigravity ({}): {}",
-                                    if turbo { "always-proceed" } else { "снятие" },
+                                    "Antigravity turbo-seeding ({}): {}",
+                                    if turbo { "always-proceed" } else { "removal" },
                                     settings_path.display()
                                 ),
                             );
@@ -435,7 +435,7 @@ impl AcpBackend {
                             (self.log)(
                                 "warn",
                                 &format!("acp:{}", self.cfg.key),
-                                &format!("Турбо-посев Antigravity пропущен: {e}"),
+                                &format!("Turbo-planting Antigravity skipped: {e}"),
                             );
                         }
                     }
@@ -446,9 +446,9 @@ impl AcpBackend {
             .spawn()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("Не удалось запустить {}: {}", self.cfg.label, crate::procenv::spawn_hint(&self.cfg.executable))
+                    format!("Failed to launch {}: {}", self.cfg.label, crate::procenv::spawn_hint(&self.cfg.executable))
                 } else {
-                    format!("Не удалось запустить {}: {e}", self.cfg.label)
+                    format!("Failed to launch {}: {e}", self.cfg.label)
                 }
             })?;
         let stdin = child.stdin.take().ok_or("No stdin")?;
@@ -475,8 +475,8 @@ impl AcpBackend {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    // Хвост stderr переживает смерть процесса: по нему
-                    // handle_process_exit сообщает настоящую причину.
+                    // The stderr tail outlives the process: it lets
+                    // handle_process_exit report the real cause.
                     *tail.lock().await = Some(trimmed.chars().take(400).collect());
                     if settings.read().await.debug || trimmed.to_lowercase().contains("error") {
                         log("debug", &src, trimmed);
@@ -541,10 +541,10 @@ impl AcpBackend {
     }
 
     async fn handle_incoming(self: &Arc<Self>, msg: Value) {
-        // JSON-RPC разрешает id как число, так и строку. Antigravity шлёт
-        // серверные запросы (session/request_permission) со строковым id —
-        // если читать id только как u64, такой запрос молча выбрасывается,
-        // ответ никогда не уходит и агент ждёт разрешения бесконечно.
+        // JSON-RPC allows id as both a number and a string. Antigravity sends
+        // server requests (session/request_permission) with a string id —
+        // if id is read only as u64, such a request is silently discarded,
+        // the reply never goes out and the agent waits for permission forever.
         let id_raw = msg.get("id").cloned().filter(|v| !v.is_null());
         let id = id_raw
             .as_ref()
@@ -662,8 +662,8 @@ impl AcpBackend {
     }
 
     async fn handle_process_exit(&self, reason: &str) {
-        // Настоящая причина смерти CLI обычно в stderr («failed to load …»,
-        // 401, «permission denied»); без неё UI показывал только «stdout closed».
+        // The real cause of CLI death is usually in stderr («failed to load …»,
+        // 401, «permission denied»); without it the UI only showed «stdout closed».
         let tail = self.stderr_tail.lock().await.clone();
         let detail = tail
             .filter(|t| !t.trim().is_empty())
@@ -701,7 +701,7 @@ impl AcpBackend {
             let mut st = self.proc_state.lock().await;
             let Some(stdin) = st.stdin.as_mut() else {
                 self.pending.lock().await.remove(&id);
-                return Err(format!("{} ACP процесс не запущен", self.cfg.label));
+                return Err(format!("{} ACP process not launched", self.cfg.label));
             };
             if let Err(e) = stdin.write_all(line.as_bytes()).await {
                 self.pending.lock().await.remove(&id);
@@ -711,17 +711,17 @@ impl AcpBackend {
 
         match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), rx).await {
             Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(format!("{} канал RPC закрыт", self.cfg.label)),
+            Ok(Err(_)) => Err(format!("{} RPC channel closed", self.cfg.label)),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
-                Err(format!("{} RPC \"{method}\" таймаут {timeout_ms}мс", self.cfg.label))
+                Err(format!("{} RPC \"{method}\" timeout {timeout_ms}ms", self.cfg.label))
             }
         }
     }
 
-    /// Ждёт ответ, считая таймаут по времени молчания, а не по общей длительности.
-    /// Пока агент присылает session/update (текст, размышления, вызовы инструментов),
-    /// запрос живёт; обрывается только если процесс замолчал на idle_ms.
+    /// Waits for the response, treating the timeout as silence duration, not total duration.
+    /// While the agent keeps sending session/update (text, thinking, tool calls),
+    /// the request stays alive; it aborts only if the process goes silent for idle_ms.
     async fn rpc_request_idle(&self, method: &str, params: Value, idle_ms: u64) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, mut rx) = oneshot::channel();
@@ -733,7 +733,7 @@ impl AcpBackend {
             let mut st = self.proc_state.lock().await;
             let Some(stdin) = st.stdin.as_mut() else {
                 self.pending.lock().await.remove(&id);
-                return Err(format!("{} ACP процесс не запущен", self.cfg.label));
+                return Err(format!("{} ACP process is not running", self.cfg.label));
             };
             if let Err(e) = stdin.write_all(line.as_bytes()).await {
                 self.pending.lock().await.remove(&id);
@@ -745,7 +745,7 @@ impl AcpBackend {
         loop {
             match tokio::time::timeout(std::time::Duration::from_millis(1_000), &mut rx).await {
                 Ok(Ok(res)) => return res,
-                Ok(Err(_)) => return Err(format!("{} канал RPC закрыт", self.cfg.label)),
+                Ok(Err(_)) => return Err(format!("{} RPC channel closed", self.cfg.label)),
                 Err(_) => {
                     let busy = self.tools_in_flight.load(Ordering::SeqCst);
                     let limit = if busy > 0 { idle_ms.max(TOOL_IDLE_FLOOR_MS) } else { idle_ms };
@@ -753,12 +753,12 @@ impl AcpBackend {
                     if silent >= limit {
                         self.pending.lock().await.remove(&id);
                         let hint = if busy > 0 {
-                            format!(", инструмент так и не завершился за {} мин", limit / 60_000)
+                            format!(", tool never completed within {} min", limit / 60_000)
                         } else {
                             String::new()
                         };
                         return Err(format!(
-                            "{} молчит {} с (\"{method}\"){hint}: похоже, зависло — попробуйте ещё раз",
+                            "{} silent for {} s ({method}){hint}: looks stuck — try again",
                             self.cfg.label,
                             silent / 1000
                         ));
@@ -766,7 +766,7 @@ impl AcpBackend {
                     if silent >= 60_000 && silent / 60_000 > last_report {
                         last_report = silent / 60_000;
                         let suffix = if busy > 0 {
-                            format!("; выполняется инструмент, лимит продлён до {} мин", limit / 60_000)
+                            format!("; a tool is running, limit extended to {} min", limit / 60_000)
                         } else {
                             String::new()
                         };
@@ -774,7 +774,7 @@ impl AcpBackend {
                             "info",
                             &format!("acp:{}", self.cfg.key),
                             &format!(
-                                "{} ждёт ответа {} с: агент не присылает ни текста, ни событий{}",
+                                "{} waiting for a response {} s: the agent sends no text, no events{}",
                                 self.cfg.label,
                                 silent / 1000,
                                 suffix
@@ -802,7 +802,7 @@ impl AcpBackend {
         let line = format!("{}\n", json!({ "jsonrpc": "2.0", "method": method, "params": params }));
         let mut st = self.proc_state.lock().await;
         let Some(stdin) = st.stdin.as_mut() else {
-            return Err(format!("{} ACP процесс не запущен", self.cfg.label));
+            return Err(format!("{} ACP process is not running", self.cfg.label));
         };
         stdin.write_all(line.as_bytes()).await.map_err(|e| e.to_string())
     }
@@ -950,14 +950,14 @@ impl AcpBackend {
                 };
                 let display_raw = crate::models::strip_effort_display_noise(&display_raw);
 
-                // Подменяются все айди без исключений — в том числе claude-*:
-                // распознав оригинальный айди, Claude-клиент переключается на
-                // первопартийное поведение и ломает запрос (см. models.rs).
+                // All ids are replaced with no exceptions — including claude-*:
+                // once the original id is recognized, the Claude client switches to
+                // first-party behavior and breaks the request (see models.rs).
                 let gateway_id = to_gateway_model_id(&qualified_id);
 
-                // Единое правило бесплатности — то же, что применяется к
-                // записям дискового кэша при загрузке: живой каталог и кэш
-                // обязаны согласовываться, иначе протухший кэш тихо побеждает.
+                // A single no-charge rule — the same one applied to
+                // Disk cache writes on load: the live catalog and the cache
+                // must stay in agreement, otherwise a stale cache quietly wins.
                 let is_free = crate::models::infer_is_free(self.cfg.kind, &m.id, &m.name);
 
                 BackendModelEntry {
@@ -1002,8 +1002,8 @@ impl AcpBackend {
             active_sessions: self.active_session_count().await,
             error: self.last_error.read().await.clone(),
             executable: Some(self.cfg.executable.clone()),
-            // Бинарник на месте — бэкенд доступен. Процесс стартует лениво,
-            // поэтому `ready=false` здесь нормален и не означает «спит».
+            // Binary is in place — backend is available. The process starts lazily,
+            // so `ready=false` here is normal and does not mean "sleeping".
             available: std::path::Path::new(&self.cfg.executable).exists(),
         }
     }
@@ -1016,9 +1016,9 @@ impl AcpBackend {
         cancel_notify: Option<Arc<CancelToken>>,
     ) -> Result<TurnResult, String> {
         if self.models.read().await.is_empty() {
-            // Провал прогрева нельзя глотать: дальше rpc_request всё равно
-            // упрётся в «процесс не запущен», и клиент получит 502 без
-            // настоящей причины (таймаут initialize, ошибка auth, stderr CLI).
+            // A failed warm-up must not be swallowed: rpc_request will still
+            // hits "process not running", and the client gets a 502 without
+            // the real cause (initialize timeout, auth error, CLI stderr).
             self.warm_up(false).await?;
         } else {
             self.ensure_ready().await?;
@@ -1431,7 +1431,7 @@ impl AcpBackend {
                 res = prompt_fut => res,
                 _ = notify.cancelled() => {
                     self.cancel_session(&sid_clone).await;
-                    Err("Запрос отменён пользователем".to_string())
+                    Err("Request cancelled by user".to_string())
                 }
             }
         } else {
@@ -1606,18 +1606,18 @@ mod tests {
 
     #[test]
     fn devin_thought_chunks_get_markdown_paragraph_boundaries() {
-        assert_eq!(devin_thought_chunk(BackendKind::Devin, "", "Первый шаг."), "Первый шаг.");
+        assert_eq!(devin_thought_chunk(BackendKind::Devin, "", "First step."), "First step.");
         assert_eq!(
-            devin_thought_chunk(BackendKind::Devin, "Первый шаг.", "Второй шаг."),
-            "\n\nВторой шаг."
+            devin_thought_chunk(BackendKind::Devin, "First step.", "Second step."),
+            "\n\nSecond step."
         );
         assert_eq!(
-            devin_thought_chunk(BackendKind::Devin, "Замерю отказ.", "93 миллисекунды."),
-            "\n\n93 миллисекунды."
+            devin_thought_chunk(BackendKind::Devin, "Measuring the refusal.", "93 milliseconds."),
+            "\n\n93 milliseconds."
         );
         assert_eq!(
-            devin_thought_chunk(BackendKind::Devin, "Гляну в файл.", "`config.toml` важен."),
-            "\n\n`config.toml` важен."
+            devin_thought_chunk(BackendKind::Devin, "Looking into the file.", "`config.toml` matters."),
+            "\n\n`config.toml` matters."
         );
     }
 
@@ -1628,24 +1628,24 @@ mod tests {
             "token"
         );
         assert_eq!(
-            devin_thought_chunk(BackendKind::Devin, "Первый шаг. ", "Второй шаг."),
-            "Второй шаг."
+            devin_thought_chunk(BackendKind::Devin, "First step. ", "Second step."),
+            "Second step."
         );
         assert_eq!(
-            devin_thought_chunk(BackendKind::Devin, "Первый шаг.\n", "Второй шаг."),
-            "Второй шаг."
+            devin_thought_chunk(BackendKind::Devin, "First step.\n", "Second step."),
+            "Second step."
         );
     }
 
     #[test]
     fn non_devin_thought_chunks_stay_byte_exact() {
         assert_eq!(
-            devin_thought_chunk(BackendKind::Custom, "Первый шаг.", "Второй шаг."),
-            "Второй шаг."
+            devin_thought_chunk(BackendKind::Custom, "First step.", "Second step."),
+            "Second step."
         );
         assert_eq!(
-            devin_thought_chunk(BackendKind::Antigravity, "Первый шаг.", "Второй шаг."),
-            "Второй шаг."
+            devin_thought_chunk(BackendKind::Antigravity, "First step.", "Second step."),
+            "Second step."
         );
     }
 
@@ -1705,8 +1705,8 @@ mod cancel_integration_tests {
         }
     }
 
-    /// Вспомогательный вход в тестовом бинарнике: при установленной env-переменной
-    /// процесс работает как минимальный ACP agent поверх stdio.
+    /// Auxiliary entry point in the test binary: with the env variable set,
+    /// the process acts as a minimal ACP agent over stdio.
     #[test]
     fn fake_acp_cancel_child() {
         if std::env::var("AI_PROXY_FAKE_ACP_CHILD").is_err() {
@@ -1906,9 +1906,9 @@ mod cancel_integration_tests {
         backend.shutdown().await;
     }
 
-    /// Минимальный ACP agent, который на prompt отвечает запросом разрешения
-    /// со СТРОКОВЫМ id — ровно так ведёт себя Antigravity. Промпт завершается,
-    /// только когда клиент отвечает на запрос разрешения эхом того же id.
+    /// Minimal ACP agent that answers a prompt with an approval request
+    /// carrying a STRING id — exactly how Antigravity behaves. The prompt is
+    /// completed only when the client echoes the same id in reply to the approval request.
     #[test]
     fn fake_acp_permission_child() {
         if std::env::var("AI_PROXY_FAKE_ACP_PERM_CHILD").is_err() {
@@ -2141,7 +2141,7 @@ mod cancel_integration_tests {
         let dir = seed_test_dir("remove");
         let settings = dir.join("antigravity-acp").join("settings.json");
         seed_antigravity_settings(&settings, true).expect("seed");
-        // CLI дописал свои ключи поверх посева
+        // CLI added its own keys on top of the seed
         let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         v.as_object_mut().unwrap().insert("model".into(), json!("gemini-3-pro"));
         v.as_object_mut()
@@ -2180,7 +2180,7 @@ mod cancel_integration_tests {
         let settings = dir.join("antigravity-acp").join("settings.json");
         assert!(seed_antigravity_settings(&settings, true).expect("seed"));
         assert!(!seed_antigravity_settings(&settings, true).expect("re-seed"), "second seed must be a no-op");
-        // Режим Ask на чистом профиле: файла нет и создаваться не должен.
+        // Ask mode on a clean profile: no file, and it should not be created.
         let dir2 = seed_test_dir("idem-ask");
         let settings2 = dir2.join("antigravity-acp").join("settings.json");
         assert!(!seed_antigravity_settings(&settings2, false).expect("unseed noop"));

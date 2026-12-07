@@ -1,13 +1,13 @@
 use crate::types::{ExternalProviderConfig, ProxyMode};
 use std::time::Duration;
 
-/// Собирает reqwest-клиент с явным прокси (или без него).
-/// Пустая строка прокси трактуется как отсутствие прокси.
+/// Builds a reqwest client with an explicit proxy (or without one).
+/// An empty proxy string is treated as no proxy.
 pub fn build_client(proxy_url: Option<&str>, timeout: Option<Duration>, spoof_seed: Option<&str>) -> Result<reqwest::Client, String> {
     // Proxy usage is explicit in this application. In particular, "disabled"
     // must mean direct even when Windows/VPN software configures a system proxy.
-    // При включённой подмене идентификаторов UA не выдаёт приложение и стабилен
-    // для конкретного ключа аккаунта — ротация на каждый запрос была бы бот-сигналом.
+    // When UA spoofing is enabled, it must not be handed to the app and must stay stable
+    // for a specific account key — rotating on every request would be a bot signal.
     let ua = spoof_seed
         .map(spoofed_user_agent)
         .unwrap_or_else(|| "AI-Proxy-Desktop".to_string());
@@ -19,15 +19,15 @@ pub fn build_client(proxy_url: Option<&str>, timeout: Option<Duration>, spoof_se
     }
     if let Some(url) = proxy_url.and_then(normalize_proxy_url) {
         let proxy = reqwest::Proxy::all(&url)
-            .map_err(|e| format!("Некорректный адрес прокси «{url}»: {e}"))?
+            .map_err(|e| format!("Invalid proxy address «{url}»: {e}"))?
             .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
         builder = builder.proxy(proxy);
     }
-    builder.build().map_err(|e| format!("Не удалось создать HTTP-клиент: {e}"))
+    builder.build().map_err(|e| format!("Failed to create the HTTP client: {e}"))
 }
 
-/// Эффективный прокси для конкретного внешнего провайдера:
-/// inherit — глобальный из настроек, disabled — напрямую, custom — свой адрес.
+/// Effective proxy for a specific external provider:
+/// inherit — global from settings, disabled — direct, custom — own address.
 pub fn effective_proxy_for<'a>(
     provider: &'a ExternalProviderConfig,
     global: Option<&'a str>,
@@ -39,21 +39,21 @@ pub fn effective_proxy_for<'a>(
     }
 }
 
-/// Нормализует base_url OpenAI-совместимого API: убирает хвостовые слэши,
-/// добавляет /v1 если путь пустой (типичная ошибка при вводе) и срезает
-/// эндпоинт, если пользователь вставил его в поле base URL.
+/// Normalizes the base_url of an OpenAI-compatible API: strips trailing slashes,
+/// adds /v1 if the path is empty (a common input mistake) and removes
+/// the endpoint if the user pasted it into the base URL field.
 ///
-/// Последнее важно: клиент дописывает путь сам (`{base}/chat/completions`,
-/// `{base}/messages`, `{base}/models`). Вбитый `…/v1/chat/completions` давал
-/// `…/v1/chat/completions/chat/completions` → 404, а `{base}/models` —
-/// `…/v1/chat/completions/models`, из-за чего каталог падал в ручные модели.
+/// The latter matters: the client appends the path itself (`{base}/chat/completions`,
+/// `{base}/messages`, `{base}/models`). A baked-in `…/v1/chat/completions` gave
+/// `…/v1/chat/completions/chat/completions` → 404, and `{base}/models` —
+/// `…/v1/chat/completions/models`, which made the catalog fall back to manual models.
 pub fn normalize_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("Пустой base URL".to_string());
+        return Err("Empty base URL".to_string());
     }
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return Err(format!("Base URL должен начинаться с http:// или https://: «{trimmed}»"));
+        return Err(format!("Base URL must start with http:// or https://: «{trimmed}»"));
     }
     let normalized = strip_endpoint_suffix(trimmed);
     let without_scheme = normalized.split_once("://").map(|(_, rest)| rest).unwrap_or("");
@@ -65,8 +65,8 @@ pub fn normalize_base_url(raw: &str) -> Result<String, String> {
     }
 }
 
-/// Срезает известный хвост эндпоинта, который клиент дописывает сам.
-/// Путь с другими сегментами (прокси-гейтвей, регион) не трогаем.
+/// Strips the known endpoint suffix that the client appends itself.
+/// Path with other segments (proxy gateway, region) is left untouched.
 fn strip_endpoint_suffix(base: &str) -> &str {
     const SUFFIXES: [&str; 5] = [
         "/chat/completions",
@@ -87,9 +87,9 @@ fn strip_endpoint_suffix(base: &str) -> &str {
 }
 
 
-/// Один уровень переопределения прокси: либо отвечает окончательно
-/// (disabled → напрямую, custom с адресом → этот адрес), либо откладывает
-/// решение ниже по цепочке (inherit или custom с пустым адресом).
+/// One level of proxy override: either answers definitively
+/// (disabled → direct, custom with an address → that address), or defers
+/// the decision further down the chain (inherit or custom with an empty address).
 fn proxy_level_answer<'a>(cfg: &'a crate::types::ProviderProxyConfig) -> Option<Option<&'a str>> {
     match cfg.mode {
         crate::types::ProxyMode::Disabled => Some(None),
@@ -103,9 +103,9 @@ fn proxy_level_answer<'a>(cfg: &'a crate::types::ProviderProxyConfig) -> Option<
     }
 }
 
-/// Эффективный прокси по ключу бэкенда, цепочка:
-/// переопределение аккаунта (antigravity:abc) → переопределение провайдера
-/// (antigravity) → глобальный прокси → напрямую.
+/// Effective proxy by backend key, chain:
+/// account override (antigravity:abc) → provider override
+/// (antigravity) → global proxy → direct.
 pub fn resolve_provider_proxy<'a>(
     provider_key: &str,
     overrides: &'a std::collections::HashMap<String, crate::types::ProviderProxyConfig>,
@@ -128,9 +128,9 @@ pub fn resolve_provider_proxy<'a>(
     global.map(str::trim).filter(|u| !u.is_empty())
 }
 
-/// Включена ли подмена идентификаторов для ключа бэкенда.
-/// Цепочка та же, что у прокси: аккаунт → провайдер → выключено.
-/// Inherit на любом уровне откладывает решение ниже.
+/// Whether identifier spoofing is enabled for the backend key.
+/// Same chain as the proxy: account → provider → disabled.
+/// Inherit at any level defers the decision further down.
 pub fn resolve_identity_mode(
     provider_key: &str,
     overrides: &std::collections::HashMap<String, crate::types::ProviderProxyConfig>,
@@ -160,12 +160,12 @@ pub fn resolve_identity_mode(
     false
 }
 
-/// Стабильный для ключа правдоподобный User-Agent вместо «AI-Proxy-Desktop».
-/// Детерминизм важен: ротация UA на каждый запрос сама по себе бот-сигнал,
-/// а у реального клиента fingerprint стабилен. Разные аккаунты получают
-/// разные UA за счёт seed из ключа бэкенда.
+/// A plausible User-Agent, stable for the key, instead of «AI-Proxy-Desktop».
+/// Determinism matters: rotating UA on every request is itself a bot signal,
+/// whereas the real client's fingerprint is stable. Different accounts get
+/// different UA thanks to the seed from the backend key.
 pub fn spoofed_user_agent(seed: &str) -> String {
-    // FNV-1a — достаточно для равномерного выбора, без внешних зависимостей.
+    // FNV-1a — sufficient for uniform selection, without external dependencies.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in seed.as_bytes() {
         h ^= *b as u64;
@@ -217,18 +217,18 @@ pub fn provider_probe_url(provider_key: &str) -> Option<&'static str> {
     }
 }
 
-/// Проставляет HTTP(S)_PROXY дочернему процессу, если задан глобальный прокси
-/// и пользователь не переопределил эти переменные явно в конфиге бэкенда.
-/// Локальные адреса всегда идут напрямую через NO_PROXY.
-/// Прокси-адрес в виде, который понимают HTTP-клиенты и CLI.
+/// Sets HTTP(S)_PROXY for the child process if a global proxy is specified
+/// and the user did not explicitly override these variables in the backend config.
+/// Local addresses always go directly via NO_PROXY.
+/// Proxy address in a format understood by HTTP clients and the CLI.
 ///
-/// Пользователи часто вставляют строку вида `user:pass@host:port` без схемы.
-/// Без `http://` такой URL парсится как схема `user`, и Node/reqwest уходят
-/// резолвить хостом логин — отсюда `getaddrinfo ENOTFOUND <login>` и молчащий
-/// провайдер через прокси.
+/// Users often insert strings like `user:pass@host:port` without a scheme.
+/// Without `http://` such a URL is parsed with scheme `user`, and Node/reqwest go
+/// to resolve the host as a login — hence `getaddrinfo ENOTFOUND <login>` and the
+/// silent provider through the proxy.
 pub fn normalize_proxy_url(raw: &str) -> Option<String> {
-    // Хвостовой слэш срезается: env-переменные прокси пишутся как голый адрес,
-    // и `http://host:port/` в HTTP_PROXY выглядит как другой прокси в логах.
+    // Trailing slash is trimmed: proxy env variables are written as a bare address,
+    // and `http://host:port/` in HTTP_PROXY looks like a different proxy in the logs.
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return None;
@@ -301,7 +301,7 @@ mod tests {
         ] {
             assert!(provider_probe_url(key).is_some(), "probe url missing for {key}");
         }
-        // custom ACP — чужой неизвестный бэкенд, пробовать нечего
+        // custom ACP — a third-party unknown backend, nothing to try
         assert!(provider_probe_url("custom").is_none());
     }
 
@@ -322,8 +322,8 @@ mod tests {
 
     #[test]
     fn base_url_with_endpoint_suffix_does_not_double_the_path() {
-        // Реальный случай: NVIDIA Build вставляли как полный URL эндпоинта,
-        // клиент дописывал путь ещё раз и получал 404.
+        // Real case: NVIDIA Build was inserted as the full endpoint URL,
+        // The client appended the path again and got a 404.
         for (raw, want) in [
             (
                 "https://integrate.api.nvidia.com/v1/chat/completions",
@@ -334,9 +334,9 @@ mod tests {
             ("https://api.openai.com/v1/models", "https://api.openai.com/v1"),
             ("https://api.tokenrouter.com/v1/", "https://api.tokenrouter.com/v1"),
         ] {
-            assert_eq!(normalize_base_url(raw).unwrap(), want, "для {raw}");
+            assert_eq!(normalize_base_url(raw).unwrap(), want, "for {raw}");
         }
-        // Прочие пути (гейтвей, регион) не срезаются.
+        // Other paths (gateway, region) are not trimmed.
         assert_eq!(
             normalize_base_url("https://gw.example.com/openai/v1").unwrap(),
             "https://gw.example.com/openai/v1"
@@ -345,8 +345,8 @@ mod tests {
 
     #[test]
     fn proxy_url_gets_scheme_when_missing() {
-        // Реальный случай: прокси вставляли как `user:pass@host:port` без схемы;
-        // Node парсил логин как хост → getaddrinfo ENOTFOUND, провайдер молчал.
+        // Real case: the proxy was inserted as `user:pass@host:port` without a scheme;
+        // Node parsed the login as the host → getaddrinfo ENOTFOUND, the provider stayed silent.
         assert_eq!(
             normalize_proxy_url("user:pass@45.38.107.97:6014").as_deref(),
             Some("http://user:pass@45.38.107.97:6014")

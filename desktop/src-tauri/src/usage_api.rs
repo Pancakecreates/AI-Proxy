@@ -3,8 +3,8 @@ use chrono::Utc;
 use serde_json::Value;
 use std::path::Path;
 
-/// Прямое чтение лимитов через usage-эндпоинты провайдеров (подход bb/account-pool):
-/// OAuth-токены CLI используются для вызова официальных usage API без запуска CLI.
+/// Direct reading of limits via provider usage endpoints (bb/account-pool approach):
+/// CLI OAuth tokens are used to call official usage APIs without launching the CLI.
 ///
 /// Codex:  GET https://chatgpt.com/backend-api/wham/usage
 /// Claude: GET https://api.anthropic.com/api/oauth/usage
@@ -41,8 +41,8 @@ fn b64url_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// exp-claim JWT payload в unix-секундах, без проверки подписи
-/// (подпись проверяет сервер; нам нужно лишь понять, не протух ли токен локально).
+/// exp-claim JWT payload in unix seconds, without signature verification
+/// (the signature is verified by the server; we only need to know whether the token is stale locally).
 fn jwt_exp_unix(token: &str) -> Option<i64> {
     let payload = token.split('.').nth(1)?;
     let raw = b64url_decode(payload)?;
@@ -53,23 +53,23 @@ fn jwt_exp_unix(token: &str) -> Option<i64> {
 fn token_expired(exp_unix: Option<i64>, margin_secs: i64) -> bool {
     match exp_unix {
         Some(exp) => exp - margin_secs <= Utc::now().timestamp(),
-        // Неизвестный срок — пробуем использовать как есть: сервер сам ответит 401.
+        // Unknown duration — try using it as-is: the server will answer 401 itself.
         None => false,
     }
 }
 
 pub(crate) fn window_label(minutes: Option<u64>) -> String {
     match minutes {
-        Some(300) => "Окно 5 ч".to_string(),
-        Some(1440) => "Дневной лимит".to_string(),
-        Some(10080) => "Недельный лимит".to_string(),
-        // Codex Go: primary_window приходит с limit_window_seconds = 2592000,
-        // то есть 30 суток. Без явного кейса подпись была бы «Лимит 30 дн.».
-        Some(43200) => "Месячный лимит".to_string(),
-        Some(m) if m % 1440 == 0 => format!("Лимит {} дн.", m / 1440),
-        Some(m) if m % 60 == 0 => format!("Окно {} ч", m / 60),
-        Some(m) => format!("Окно {} мин", m),
-        None => "Лимит".to_string(),
+        Some(300) => "5h window".to_string(),
+        Some(1440) => "Daily limit".to_string(),
+        Some(10080) => "Weekly limit".to_string(),
+        // Codex Go: primary_window comes with limit_window_seconds = 2592000,
+        // i.e. 30 days. Without an explicit case the signature would be «Limit 30 days».
+        Some(43200) => "Monthly limit".to_string(),
+        Some(m) if m % 1440 == 0 => format!("{}-day limit", m / 1440),
+        Some(m) if m % 60 == 0 => format!("Window {} h", m / 60),
+        Some(m) => format!("Window {} min", m),
+        None => "Limit".to_string(),
     }
 }
 
@@ -80,7 +80,7 @@ fn reset_iso_from_unix(ts: i64) -> Option<String> {
 fn parse_reset_value(v: Option<&Value>) -> Option<String> {
     match v {
         Some(Value::Number(n)) => n.as_i64().and_then(|ts| {
-            // reset_at приходит в секундах или миллисекундах.
+            // reset_at arrives in seconds or milliseconds.
             let secs = if ts > 1_000_000_000_000 { ts / 1000 } else { ts };
             reset_iso_from_unix(secs)
         }),
@@ -131,7 +131,7 @@ fn read_codex_tokens(codex_home: &Path) -> Option<CodexTokens> {
 }
 
 
-/// Парсинг ответа wham/usage в окна квот. Чистая функция для тестов.
+/// Parsing of the wham/usage response into quota windows. Pure function for tests.
 pub fn parse_codex_usage(payload: &Value) -> (Vec<QuotaWindowInfo>, Option<String>) {
     let mut windows = Vec::new();
     let plan = payload
@@ -162,8 +162,8 @@ pub fn parse_codex_usage(payload: &Value) -> (Vec<QuotaWindowInfo>, Option<Strin
     (windows, plan)
 }
 
-/// Читает лимиты Codex напрямую через usage API. Возвращает None, если нет OAuth-токенов
-/// (тогда вызывающий код может использовать fallback через codex app-server RPC).
+/// Reads Codex limits directly via the usage API. Returns None if there are no OAuth tokens
+/// (then the calling code can fall back to the codex app-server RPC).
 pub async fn fetch_codex_usage_direct(
     codex_home: &Path,
     proxy: Option<&str>,
@@ -172,15 +172,15 @@ pub async fn fetch_codex_usage_direct(
     let tokens = read_codex_tokens(codex_home)?;
     let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(10)), spoof_seed).ok()?;
 
-    // ВАЖНО: refresh-токены одноразовые и принадлежат CLI. Мы только читаем;
-    // протухший токен — честный статус «нужен повторный вход через codex login».
+    // IMPORTANT: refresh tokens are single-use and belong to the CLI. We only read them;
+    // expired token — honest status «needs a re-login via codex login».
     if token_expired(jwt_exp_unix(&tokens.access_token), 120) {
         return Some((Vec::new(), None, Some("__expired__".to_string())));
     }
     let _ = &client;
 
     let account_id = tokens.account_id.clone().or_else(|| {
-        // account_id лежит и в id_token/access_token JWT-claims некоторых выдач.
+        // account_id is also present in the id_token/access_token JWT claims of some issuances.
         jwt_account_id(&tokens.access_token)
     })?;
 
@@ -253,11 +253,11 @@ fn percent_fraction(v: Option<&Value>) -> Option<f64> {
         Some(Value::String(s)) => s.parse::<f64>().ok()?,
         _ => return None,
     };
-    // utilization в ответе — доля (0..1) или проценты (0..100) в разных полях.
+    // utilization in the response is a fraction (0..1) or percentages (0..100) in different fields.
     Some(if raw <= 1.0 { raw * 100.0 } else { raw })
 }
 
-/// Парсинг ответа api/oauth/usage. Чистая функция для тестов.
+/// Parsing of the api/oauth/usage response. Pure function for tests.
 pub fn parse_claude_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
     let mut windows = Vec::new();
     let buckets = [
@@ -279,10 +279,10 @@ pub fn parse_claude_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
         let Some(used) = used else { continue };
         let label = match key {
             "five_hour" => window_label(minutes),
-            "seven_day" => "Недельный лимит".to_string(),
+            "seven_day" => "Weekly limit".to_string(),
             other => {
                 let fam = other.trim_start_matches("seven_day_");
-                format!("Неделя · {}", fam)
+                format!("Week · {}", fam)
             }
         };
         windows.push(QuotaWindowInfo {
@@ -302,8 +302,8 @@ pub fn parse_claude_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
     windows
 }
 
-/// Читает лимиты подписки Claude через oauth usage API.
-/// Возвращает (windows, email, subscription), None если нет входа или ошибка сети.
+/// Reads Claude subscription limits via the oauth usage API.
+/// Returns (windows, email, subscription), None if there is no login or a network error.
 pub async fn fetch_claude_usage_direct(
     config_dir: &Path,
     proxy: Option<&str>,
@@ -312,7 +312,7 @@ pub async fn fetch_claude_usage_direct(
     let oauth = read_claude_oauth(config_dir)?;
     let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(10)), spoof_seed).ok()?;
 
-    // Только чтение: refresh-токены одноразовые и принадлежат Claude Code.
+    // Read-only: refresh tokens are single-use and belong to Claude Code.
     let expired = oauth
         .expires_at_ms
         .map(|ms| ms - 120_000 <= Utc::now().timestamp_millis())
@@ -336,7 +336,7 @@ pub async fn fetch_claude_usage_direct(
     let payload: Value = res.json().await.ok()?;
     let windows = parse_claude_usage(&payload);
 
-    // email и тариф — из профиля (best effort).
+    // email and plan — from the profile (best effort).
     let mut email = None;
     let mut subscription = oauth.subscription_type.clone();
     if let Ok(profile_res) = client
@@ -371,8 +371,8 @@ pub async fn fetch_claude_usage_direct(
     Some((windows, email, subscription))
 }
 
-/// Проверяет, есть ли Claude OAuth-вход в стандартных расположениях,
-/// не раскрывая секретов: возвращает путь конфиг-директории.
+/// Checks whether a Claude OAuth login exists in standard locations,
+/// without revealing secrets: returns config directory path.
 pub fn find_claude_config_dir() -> Option<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
@@ -392,7 +392,7 @@ pub fn claude_oauth_present(config_dir: &Path) -> bool {
     read_claude_oauth(config_dir).is_some()
 }
 
-// ---------- отчёты ----------
+// ---------- reports ----------
 
 pub fn codex_report_from_usage(
     account_key: &str,
@@ -415,7 +415,7 @@ pub fn codex_report_from_usage(
         checked_at: Utc::now().to_rfc3339(),
     };
     if report.windows.is_empty() {
-        report.error = Some("Usage API не вернул окон лимитов.".to_string());
+        report.error = Some("Usage API did not return limit windows.".to_string());
     }
     report
 }
@@ -428,8 +428,8 @@ pub fn claude_report_from_usage(
         account_key: "claude".to_string(),
         provider: "claude".to_string(),
         label: match &subscription {
-            Some(s) => format!("Claude (подписка) · {s}"),
-            None => "Claude (подписка)".to_string(),
+            Some(s) => format!("Claude (subscription) · {s}"),
+            None => "Claude (subscription)".to_string(),
         },
         email,
         signed_in: true,
@@ -439,7 +439,7 @@ pub fn claude_report_from_usage(
         checked_at: Utc::now().to_rfc3339(),
     };
     if report.windows.is_empty() {
-        report.error = Some("Usage API не вернул окон лимитов.".to_string());
+        report.error = Some("Usage API did not return limit windows.".to_string());
     }
     report
 }
@@ -491,11 +491,11 @@ mod tests {
         let (windows, plan) = parse_codex_usage(&payload);
         assert_eq!(plan.as_deref(), Some("plus"));
         assert_eq!(windows.len(), 2);
-        assert_eq!(windows[0].label, "Окно 5 ч");
+        assert_eq!(windows[0].label, "5h window");
         assert_eq!(windows[0].used_percent, 41.0);
         assert_eq!(windows[0].remaining_percent, 59.0);
         assert!(windows[0].resets_at.is_some());
-        assert_eq!(windows[1].label, "Недельный лимит");
+        assert_eq!(windows[1].label, "Weekly limit");
         assert!(windows[1].resets_at.is_some());
     }
 
@@ -517,16 +517,16 @@ mod tests {
         });
         let windows = parse_claude_usage(&payload);
         assert_eq!(windows.len(), 3);
-        assert_eq!(windows[0].label, "Окно 5 ч");
+        assert_eq!(windows[0].label, "5h window");
         assert_eq!(windows[0].used_percent, 34.0);
-        assert_eq!(windows[1].label, "Недельный лимит");
-        assert_eq!(windows[2].label, "Неделя · opus");
+        assert_eq!(windows[1].label, "Weekly limit");
+        assert_eq!(windows[2].label, "Week · opus");
         assert_eq!(windows[2].used_percent, 55.0);
     }
 
     #[test]
     fn claude_usage_handles_percent_scale() {
-        // used_percentage приходит в процентах 0..100, не в долях.
+        // used_percentage arrives as percent 0..100, not as a fraction.
         let payload = json!({
             "five_hour": { "used_percentage": 41.0 }
         });
@@ -545,17 +545,17 @@ mod tests {
 
     #[test]
     fn window_labels_are_human() {
-        assert_eq!(window_label(Some(300)), "Окно 5 ч");
-        assert_eq!(window_label(Some(43200)), "Месячный лимит");
-        assert_eq!(window_label(Some(10080)), "Недельный лимит");
-        assert_eq!(window_label(Some(1440)), "Дневной лимит");
-        assert_eq!(window_label(Some(2880)), "Лимит 2 дн.");
+        assert_eq!(window_label(Some(300)), "5h window");
+        assert_eq!(window_label(Some(43200)), "Monthly limit");
+        assert_eq!(window_label(Some(10080)), "Weekly limit");
+        assert_eq!(window_label(Some(1440)), "Daily limit");
+        assert_eq!(window_label(Some(2880)), "2-day limit");
     }
 }
 
 // ---------- GitHub Copilot ----------
 
-/// GET https://api.github.com/copilot_internal/user — снапшоты квот Copilot.
+/// GET https://api.github.com/copilot_internal/user — Copilot quota snapshots.
 pub fn parse_copilot_usage(payload: &Value) -> (Vec<QuotaWindowInfo>, Option<String>) {
     let mut windows = Vec::new();
     let plan = payload.get("copilot_plan").and_then(|p| p.as_str()).map(str::to_string);
@@ -572,9 +572,9 @@ pub fn parse_copilot_usage(payload: &Value) -> (Vec<QuotaWindowInfo>, Option<Str
             }
             let used = ((entitlement - remaining) / entitlement * 100.0).clamp(0.0, 100.0);
             let label = match name.as_str() {
-                "premium_interactions" => "Премиум-запросы".to_string(),
-                "chat" => "Чат".to_string(),
-                "completions" => "Автодополнение".to_string(),
+                "premium_interactions" => "Premium requests".to_string(),
+                "chat" => "Chat".to_string(),
+                "completions" => "Auto-completion".to_string(),
                 other => other.to_string(),
             };
             windows.push(QuotaWindowInfo {
@@ -615,7 +615,7 @@ pub async fn fetch_copilot_usage_direct(
     Some((windows, plan))
 }
 
-/// Токен Copilot: env → `gh auth token` → hosts.json legacy.
+/// Copilot token: env → `gh auth token` → hosts.json legacy.
 pub fn resolve_copilot_token(copilot_home: Option<&Path>) -> Option<String> {
     for var in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
         if let Ok(t) = std::env::var(var) {
@@ -624,7 +624,7 @@ pub fn resolve_copilot_token(copilot_home: Option<&Path>) -> Option<String> {
             }
         }
     }
-    // legacy hosts.json/apps.json от старого Copilot CLI
+    // legacy hosts.json/apps.json from the old Copilot CLI
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(home) = copilot_home {
         candidates.push(home.join("hosts.json"));
@@ -649,7 +649,7 @@ pub fn resolve_copilot_token(copilot_home: Option<&Path>) -> Option<String> {
             }
         }
     }
-    // gh CLI как последний источник
+    // gh CLI as last source
     if let Ok(out) = crate::procenv::hidden_std_command("gh")
         .args(["auth", "token"])
         .output()
@@ -666,7 +666,7 @@ pub fn resolve_copilot_token(copilot_home: Option<&Path>) -> Option<String> {
 
 // ---------- Kimi ----------
 
-/// GET https://api.kimi.com/coding/v1/usages — лимиты Kimi for Coding.
+/// GET https://api.kimi.com/coding/v1/usages — Kimi for Coding limits.
 pub fn parse_kimi_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
     let mut windows = Vec::new();
     let num = |v: Option<&Value>| -> Option<f64> {
@@ -707,15 +707,15 @@ pub fn parse_kimi_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
         }
     }
     if windows.is_empty() {
-        // новый формат: usages.<key>.used_ratio (0..1)
+        // new format: usages.<key>.used_ratio (0..1)
         if let Some(usages) = payload.get("usages").and_then(|u| u.as_object()) {
             for (key, row) in usages {
                 let Some(ratio) = num(row.get("used_ratio")) else { continue };
                 let used = (ratio * 100.0).clamp(0.0, 100.0);
                 let label = if key.contains("5h") {
-                    "Окно 5 ч".to_string()
+                    "5h window".to_string()
                 } else if key.contains("week") {
-                    "Недельный лимит".to_string()
+                    "Weekly limit".to_string()
                 } else {
                     key.clone()
                 };
@@ -784,7 +784,7 @@ pub struct GrokCred {
     pub expires_at: Option<String>,
 }
 
-/// grok auth.json: записи вида "<oidc_issuer>::<client_id>" с key/user_id.
+/// grok auth.json: entries like "<oidc_issuer>::<client_id>" with key/user_id.
 pub fn read_grok_cred(grok_home: &Path) -> Option<GrokCred> {
     let raw = std::fs::read_to_string(grok_home.join("auth.json")).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;
@@ -792,7 +792,7 @@ pub fn read_grok_cred(grok_home: &Path) -> Option<GrokCred> {
     let mut fallback: Option<&Value> = None;
     for (_k, entry) in obj {
         if entry.get("auth_mode").and_then(|m| m.as_str()) == Some("api_key") {
-            continue; // xAI API key — не подписка SuperGrok
+            continue; // xAI API key — not a SuperGrok subscription
         }
         if entry.get("key").and_then(|t| t.as_str()).is_some() {
             fallback = Some(entry);
@@ -843,11 +843,11 @@ fn grok_period_window(cfg: &Value, used: f64) -> QuotaWindowInfo {
 pub fn parse_grok_billing(payload: &Value) -> Vec<QuotaWindowInfo> {
     let mut windows = Vec::new();
     let Some(cfg) = payload.get("config") else { return windows };
-    // Текущий формат: weekly credits percent
+    // Current format: weekly credits percent
     if let Some(used) = cfg.get("creditUsagePercent").and_then(|p| p.as_f64()) {
         windows.push(grok_period_window(cfg, used));
     }
-    // Legacy: monthlyLimit/used в центах
+    // Legacy: monthlyLimit/used in cents
     if windows.is_empty() {
         let limit = cfg.get("monthlyLimit").and_then(|v| v.get("val")).and_then(|v| v.as_f64());
         let used_v = cfg.get("used").and_then(|v| v.get("val")).and_then(|v| v.as_f64());
@@ -855,7 +855,7 @@ pub fn parse_grok_billing(payload: &Value) -> Vec<QuotaWindowInfo> {
             if limit > 0.0 {
                 let used = (used_v / limit * 100.0).clamp(0.0, 100.0);
                 windows.push(QuotaWindowInfo {
-                    label: "Месячный лимит".to_string(),
+                    label: "Monthly limit".to_string(),
                     used_percent: (used * 10.0).round() / 10.0,
                     remaining_percent: ((100.0 - used) * 10.0).round() / 10.0,
                     resets_at: parse_reset_value(cfg.get("billingPeriodEnd")),
@@ -865,7 +865,7 @@ pub fn parse_grok_billing(payload: &Value) -> Vec<QuotaWindowInfo> {
             }
         }
     }
-    // Proto3 JSON / unified billing опускает нулевое scalar-поле creditUsagePercent при 0% расхода.
+    // Proto3 JSON / unified billing drops the zero scalar field creditUsagePercent at 0% usage.
     if windows.is_empty() && cfg.get("currentPeriod").and_then(|p| p.as_object()).is_some() {
         windows.push(grok_period_window(cfg, 0.0));
     }
@@ -879,7 +879,7 @@ pub async fn fetch_grok_usage_direct(
     spoof_seed: Option<&str>,
 ) -> Result<Vec<QuotaWindowInfo>, String> {
     let client = crate::net::build_client(proxy, Some(std::time::Duration::from_secs(12)), spoof_seed)
-        .map_err(|e| format!("Ошибка HTTP-клиента Grok: {e}"))?;
+        .map_err(|e| format!("Grok HTTP client error: {e}"))?;
     let mut req = client
         .get("https://cli-chat-proxy.grok.com/v1/billing?format=credits")
         .header("authorization", format!("Bearer {cred_key}"))
@@ -891,21 +891,21 @@ pub async fn fetch_grok_usage_direct(
     let res = req
         .send()
         .await
-        .map_err(|e| format!("Не удалось связаться с сервером лимитов Grok: {}", e.without_url()))?;
+        .map_err(|e| format!("Failed to reach the Grok limits server: {}", e.without_url()))?;
     let status = res.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err("Токен Grok протух или отклонён — выполните вход в grok заново.".to_string());
+        return Err("Grok token is stale or rejected — log into grok again.".to_string());
     }
     if !status.is_success() {
-        return Err(format!("Не удалось прочитать лимиты Grok (HTTP {}).", status.as_u16()));
+        return Err(format!("Failed to read Grok limits (HTTP {}).", status.as_u16()));
     }
     let payload: Value = res
         .json()
         .await
-        .map_err(|_| "Не удалось разобрать ответ биллинга Grok.".to_string())?;
+        .map_err(|_| "Failed to parse the Grok billing response.".to_string())?;
     let windows = parse_grok_billing(&payload);
     if windows.is_empty() {
-        return Err("Сервер биллинга Grok не вернул данных о лимитах.".to_string());
+        return Err("The Grok billing server returned no limit data.".to_string());
     }
     Ok(windows)
 }
@@ -929,7 +929,7 @@ mod extra_tests {
         let (windows, plan) = parse_copilot_usage(&payload);
         assert_eq!(plan.as_deref(), Some("individual"));
         assert_eq!(windows.len(), 2);
-        let premium = windows.iter().find(|w| w.label == "Премиум-запросы").unwrap();
+        let premium = windows.iter().find(|w| w.label == "Premium requests").unwrap();
         assert_eq!(premium.used_percent, 22.8);
         assert!(premium.resets_at.is_some());
     }
@@ -946,7 +946,7 @@ mod extra_tests {
         });
         let windows = parse_kimi_usage(&payload);
         assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].label, "Окно 5 ч");
+        assert_eq!(windows[0].label, "5h window");
         assert_eq!(windows[0].used_percent, 5.0);
     }
 
@@ -970,7 +970,7 @@ mod extra_tests {
         });
         let windows = parse_grok_billing(&payload);
         assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].label, "Недельный лимит");
+        assert_eq!(windows[0].label, "Weekly limit");
         assert_eq!(windows[0].used_percent, 75.0);
     }
 
@@ -989,7 +989,7 @@ mod extra_tests {
         });
         let windows = parse_grok_billing(&payload);
         assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].label, "Недельный лимит");
+        assert_eq!(windows[0].label, "Weekly limit");
         assert_eq!(windows[0].used_percent, 0.0);
         assert_eq!(windows[0].remaining_percent, 100.0);
         assert!(windows[0].resets_at.is_some());

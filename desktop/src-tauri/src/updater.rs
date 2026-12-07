@@ -200,10 +200,10 @@ pub async fn check_for_updates() -> Result<AppUpdateInfo, String> {
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("Не удалось проверить обновления: {e}"))?;
+        .map_err(|e| format!("Failed to check for updates: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("GitHub Releases ответил со статусом {}", resp.status()));
+        return Err(format!("GitHub Releases responded with status {}", resp.status()));
     }
 
     let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -439,16 +439,16 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 #[cfg(target_os = "windows")]
 fn copy_update_binary(source: &Path, target: &Path) -> Result<(), String> {
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку версии: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create the version folder: {e}"))?;
     }
     let tmp = target.with_file_name(format!("{APP_EXE_NAME}.new"));
-    let mut last_error = "неизвестная ошибка копирования".to_string();
+    let mut last_error = "unknown copy error".to_string();
     for _ in 0..40 {
         match fs::copy(source, &tmp) {
             Ok(_) => {
                 if target.exists() {
                     if let Err(err) = fs::remove_file(target) {
-                        last_error = format!("Не удалось заменить файл версии: {err}");
+                        last_error = format!("Failed to replace the version file: {err}");
                         std::thread::sleep(std::time::Duration::from_millis(250));
                         continue;
                     }
@@ -456,12 +456,12 @@ fn copy_update_binary(source: &Path, target: &Path) -> Result<(), String> {
                 match fs::rename(&tmp, target) {
                     Ok(()) => return Ok(()),
                     Err(err) => {
-                        last_error = format!("Не удалось сохранить файл версии: {err}");
+                        last_error = format!("Failed to save the version file: {err}");
                     }
                 }
             }
             Err(err) => {
-                last_error = format!("Не удалось скопировать новый exe: {err}");
+                last_error = format!("Failed to copy the new exe: {err}");
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -473,7 +473,7 @@ fn copy_update_binary(source: &Path, target: &Path) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn write_registry_display_version(key: &windows_registry::Key, version: &str) -> Result<(), String> {
     key.set_string("DisplayVersion", version)
-        .map_err(|e| format!("Не удалось обновить DisplayVersion: {e}"))
+        .map_err(|e| format!("Failed to update DisplayVersion: {e}"))
 }
 
 #[cfg(target_os = "windows")]
@@ -483,7 +483,7 @@ fn refresh_installed_version_registry(version: &str) -> Result<(), String> {
         .options()
         .write()
         .open(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AI Proxy")
-        .map_err(|e| format!("Не удалось открыть запись установки Windows: {e}"))?;
+        .map_err(|e| format!("Failed to open the Windows registry installation entry: {e}"))?;
     write_registry_display_version(&key, version)
 }
 
@@ -609,7 +609,7 @@ pub fn run_update_helper_if_requested() -> Option<i32> {
 
 fn file_sha256_hex(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    let bytes = fs::read(path).map_err(|e| format!("Не удалось прочитать файл обновления: {e}"))?;
+    let bytes = fs::read(path).map_err(|e| format!("Failed to read the update file: {e}"))?;
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
@@ -618,12 +618,12 @@ async fn download_expected_sha256(client: &reqwest::Client, url: &str) -> Result
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("Не удалось скачать контрольную сумму: {e}"))?
+        .map_err(|e| format!("Failed to download the checksum: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Не удалось скачать контрольную сумму: {e}"))?
+        .map_err(|e| format!("Failed to download the checksum: {e}"))?
         .text()
         .await
-        .map_err(|e| format!("Не удалось прочитать контрольную сумму: {e}"))?;
+        .map_err(|e| format!("Failed to read the checksum: {e}"))?;
     let hash = text
         .split_whitespace()
         .next()
@@ -633,7 +633,7 @@ async fn download_expected_sha256(client: &reqwest::Client, url: &str) -> Result
     if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
         Ok(hash)
     } else {
-        Err("Файл контрольной суммы повреждён".to_string())
+        Err("The checksum file is corrupted".to_string())
     }
 }
 
@@ -646,20 +646,20 @@ fn extract_update_exe(zip_path: &Path, target_dir: &Path) -> Result<PathBuf, Str
     use std::io::Read;
 
     let file = File::open(zip_path)
-        .map_err(|e| format!("Не удалось открыть архив обновления: {e}"))?;
+        .map_err(|e| format!("Failed to open the update archive: {e}"))?;
     let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Архив обновления повреждён: {e}"))?;
+        .map_err(|e| format!("Update archive is corrupted: {e}"))?;
 
     let mut exe_index: Option<usize> = None;
     for i in 0..archive.len() {
         let entry = archive
             .by_index(i)
-            .map_err(|e| format!("Архив обновления повреждён: {e}"))?;
+            .map_err(|e| format!("Update archive is corrupted: {e}"))?;
         if entry.is_dir() {
             continue;
         }
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err("Архив обновления содержит небезопасный путь".to_string());
+            return Err("Update archive contains an unsafe path".to_string());
         };
         let is_exe = enclosed
             .extension()
@@ -670,12 +670,12 @@ fn extract_update_exe(zip_path: &Path, target_dir: &Path) -> Result<PathBuf, Str
             continue;
         }
         if exe_index.is_some() {
-            return Err("Архив обновления содержит несколько исполняемых файлов".to_string());
+            return Err("Update archive contains multiple executable files".to_string());
         }
         exe_index = Some(i);
     }
     let Some(index) = exe_index else {
-        return Err("В архиве обновления нет исполняемого файла".to_string());
+        return Err("Update archive has no executable file".to_string());
     };
 
     let file_name = archive
@@ -683,27 +683,27 @@ fn extract_update_exe(zip_path: &Path, target_dir: &Path) -> Result<PathBuf, Str
         .ok()
         .and_then(|entry| entry.enclosed_name().map(|p| p.to_path_buf()))
         .and_then(|p| p.file_name().map(|n| n.to_os_string()))
-        .ok_or_else(|| "Архив обновления повреждён".to_string())?;
+        .ok_or_else(|| "Update archive is corrupted".to_string())?;
 
     let mut entry = archive
         .by_index(index)
-        .map_err(|e| format!("Архив обновления повреждён: {e}"))?;
+        .map_err(|e| format!("Update archive is corrupted: {e}"))?;
     if entry.size() > 512 * 1024 * 1024 {
-        return Err("Исполняемый файл обновления подозрительно большой".to_string());
+        return Err("Update executable is suspiciously large".to_string());
     }
     let mut bytes = Vec::with_capacity(entry.size() as usize);
     entry
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("Не удалось распаковать обновление: {e}"))?;
+        .map_err(|e| format!("Failed to extract update: {e}"))?;
     drop(entry);
     drop(archive);
 
     if bytes.len() < 2 || &bytes[..2] != b"MZ" {
-        return Err("Распакованный файл обновления не является исполняемым".to_string());
+        return Err("Extracted update file is not an executable".to_string());
     }
 
     let target = target_dir.join(file_name);
-    fs::write(&target, &bytes).map_err(|e| format!("Не удалось сохранить обновление: {e}"))?;
+    fs::write(&target, &bytes).map_err(|e| format!("Failed to save update: {e}"))?;
     Ok(target)
 }
 
@@ -737,7 +737,7 @@ fn spawn_windows_silent_updater(installer_path: &PathBuf) -> Result<(), String> 
     cmd.stderr(Stdio::null());
     cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     cmd.spawn()
-        .map_err(|e| format!("Не удалось запустить установщик обновления: {e}"))?;
+        .map_err(|e| format!("Failed to run update installer: {e}"))?;
     Ok(())
 }
 
@@ -750,7 +750,7 @@ fn spawn_windows_direct_updater(package_path: &PathBuf, version: &str) -> Result
 
     let current_exe = std::env::current_exe()
         .map(|p| crate::discovery::simplify_unc_path(&p))
-        .map_err(|e| format!("Не удалось определить текущий exe: {e}"))?;
+        .map_err(|e| format!("Failed to determine current exe: {e}"))?;
     let install_root = install_root_for_exe(Path::new(&current_exe));
     let mut cmd = std::process::Command::new(package_path);
     cmd.arg("--ai-proxy-apply-update")
@@ -765,7 +765,7 @@ fn spawn_windows_direct_updater(package_path: &PathBuf, version: &str) -> Result
     cmd.stderr(Stdio::null());
     cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     cmd.spawn()
-        .map_err(|e| format!("Не удалось запустить пакет обновления: {e}"))?;
+        .map_err(|e| format!("Failed to run update package: {e}"))?;
     Ok(())
 }
 
@@ -784,7 +784,7 @@ fn state_from_download(dl: &DownloadedUpdate, percent: f64, message: impl Into<S
 pub async fn get_update_download_state() -> Option<UpdateDownloadState> {
     let slot = downloaded_slot().lock().await;
     slot.as_ref().filter(|dl| dl.path.exists()).map(|dl| {
-        state_from_download(dl, 100.0, format!("Версия {} готова к установке", dl.version))
+        state_from_download(dl, 100.0, format!("Version {} is ready to install", dl.version))
     })
 }
 
@@ -808,7 +808,7 @@ pub async fn download_update(
             ready: false,
             downloading: false,
             percent: 0.0,
-            message: "Для этой платформы нет файла обновления — открыта страница релиза".to_string(),
+            message: "No update file for this platform — release page is open".to_string(),
             path: None,
             error: None,
         });
@@ -820,7 +820,7 @@ pub async fn download_update(
         let slot = downloaded_slot().lock().await;
         if let Some(dl) = slot.as_ref() {
             if dl.version == version && dl.path.exists() {
-                return Ok(state_from_download(dl, 100.0, format!("Версия {} готова к установке", dl.version)));
+                return Ok(state_from_download(dl, 100.0, format!("Version {} is ready to install", dl.version)));
             }
         }
     }
@@ -831,7 +831,7 @@ pub async fn download_update(
     let direct_exe = cfg!(target_os = "windows") && is_direct_update_asset_name(&filename);
     let is_zip_package = cfg!(target_os = "windows") && is_direct_update_zip_name(&filename);
     if direct_exe && asset_sha256_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
-        return Err("Для прямого обновления нет контрольной суммы — установка отменена".to_string());
+        return Err("No checksum for direct update — installation aborted".to_string());
     }
 
     let safe_version: String = version
@@ -848,7 +848,7 @@ pub async fn download_update(
     let target_path = target_dir.join(&filename);
     let part_path = target_dir.join(format!("{filename}.part"));
 
-    emit_progress(app, "downloading", 0, 0, "Подключение к GitHub Releases...");
+    emit_progress(app, "downloading", 0, 0, "Connecting to GitHub Releases...");
 
     let result: Result<PathBuf, String> = async {
         let client = reqwest::Client::builder()
@@ -861,57 +861,57 @@ pub async fn download_update(
             .get(&url)
             .send()
             .await
-            .map_err(|e| format!("Ошибка загрузки установщика: {e}"))?
+            .map_err(|e| format!("Installer download error: {e}"))?
             .error_for_status()
-            .map_err(|e| format!("Ошибка сервера при загрузке: {e}"))?;
+            .map_err(|e| format!("Server error during download: {e}"))?;
 
         let total = resp.content_length().unwrap_or(0);
         let mut stream = resp.bytes_stream();
-        let mut file = File::create(&part_path).map_err(|e| format!("Ошибка создания файла: {e}"))?;
+        let mut file = File::create(&part_path).map_err(|e| format!("File creation error: {e}"))?;
         let mut downloaded: u64 = 0;
         let mut last_emitted: u64 = 0;
 
         while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| format!("Ошибка скачивания: {e}"))?;
+            let bytes = chunk.map_err(|e| format!("Download error: {e}"))?;
             file.write_all(&bytes)
-                .map_err(|e| format!("Ошибка записи файла: {e}"))?;
+                .map_err(|e| format!("File write error: {e}"))?;
             downloaded += bytes.len() as u64;
             if downloaded - last_emitted >= 65_536 || (total > 0 && downloaded >= total) {
                 last_emitted = downloaded;
                 let mb = downloaded as f64 / 1_048_576.0;
                 let msg = if total > 0 {
-                    format!("Загрузка {mb:.1} из {:.1} МБ", total as f64 / 1_048_576.0)
+                    format!("Downloading {mb:.1} of {:.1} MB", total as f64 / 1_048_576.0)
                 } else {
-                    format!("Загружено {mb:.1} МБ")
+                    format!("Downloaded {mb:.1} MB")
                 };
                 emit_progress(app, "downloading", downloaded, total, msg);
             }
         }
-        file.flush().map_err(|e| format!("Ошибка записи файла: {e}"))?;
+        file.flush().map_err(|e| format!("File write error: {e}"))?;
         drop(file);
 
         if total > 0 && downloaded < total {
             return Err(format!(
-                "Файл скачан не полностью: {downloaded} из {total} байт"
+                "File downloaded incompletely: {downloaded} of {total} bytes"
             ));
         }
 
         if let Some(sha_url) = asset_sha256_url.as_deref().filter(|u| !u.trim().is_empty()) {
-            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Проверка целостности файла...");
+            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Verifying file integrity...");
             let expected = download_expected_sha256(&client, sha_url).await?;
             let actual = file_sha256_hex(&part_path)?;
             if !actual.eq_ignore_ascii_case(&expected) {
-                return Err("Контрольная сумма скачанного обновления не совпала".to_string());
+                return Err("Checksum of downloaded update does not match".to_string());
             }
         }
 
         if target_path.exists() {
             let _ = fs::remove_file(&target_path);
         }
-        fs::rename(&part_path, &target_path).map_err(|e| format!("Ошибка сохранения файла: {e}"))?;
+        fs::rename(&part_path, &target_path).map_err(|e| format!("File save error: {e}"))?;
 
         if is_zip_package {
-            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Распаковка пакета обновления...");
+            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Unpacking update package...");
             let extracted = extract_update_exe(&target_path, &target_dir)?;
             let _ = fs::remove_file(&target_path);
             Ok(extracted)
@@ -959,7 +959,7 @@ pub async fn download_update(
     let state = state_from_download(
         &downloaded_update,
         100.0,
-        format!("Версия {version} скачана и готова к установке"),
+        format!("Version {version} downloaded and ready to install"),
     );
 
     emit_progress(app, "ready", 1, 1, state.message.clone());
@@ -972,20 +972,20 @@ pub async fn download_update(
 pub async fn install_downloaded_update(app: &AppHandle) -> Result<(String, bool), String> {
     let slot = downloaded_slot().lock().await;
     let Some(dl) = slot.as_ref() else {
-        return Err("Обновление ещё не скачано".to_string());
+        return Err("Update not yet downloaded".to_string());
     };
     if !dl.path.exists() {
-        return Err("Файл обновления исчез из временной папки — скачайте его заново".to_string());
+        return Err("Update file disappeared from the temporary folder — download it again".to_string());
     }
 
     #[cfg(target_os = "windows")]
     {
-        emit_progress(app, "installing", 1, 1, "Установка обновления и перезапуск...");
+        emit_progress(app, "installing", 1, 1, "Installing update and restarting...");
         if dl.direct_exe {
             spawn_windows_direct_updater(&dl.path, &dl.version)?;
             return Ok((
                 format!(
-                    "Версия {} установится в фоне и AI Proxy откроется заново…",
+                    "Version {} will be installed in the background and AI Proxy will reopen…",
                     dl.version
                 ),
                 true,
@@ -994,7 +994,7 @@ pub async fn install_downloaded_update(app: &AppHandle) -> Result<(String, bool)
         spawn_windows_silent_updater(&dl.path)?;
         Ok((
             format!(
-                "Установка версии {} ({}) и перезапуск AI Proxy…",
+                "Installing version {} ({}) and restarting AI Proxy…",
                 dl.version, dl.asset_name
             ),
             true,
@@ -1005,9 +1005,9 @@ pub async fn install_downloaded_update(app: &AppHandle) -> Result<(String, bool)
     {
         app.opener()
             .open_path(dl.path.to_string_lossy().as_ref(), None::<&str>)
-            .map_err(|e| format!("Не удалось открыть {}: {e}", dl.path.display()))?;
+            .map_err(|e| format!("Failed to open {}: {e}", dl.path.display()))?;
         Ok((
-            format!("Установщик {} открыт: {}", dl.version, dl.asset_name),
+            format!("Installer {} opened: {}", dl.version, dl.asset_name),
             false,
         ))
     }

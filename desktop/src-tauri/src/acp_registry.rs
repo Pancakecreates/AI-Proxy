@@ -102,7 +102,7 @@ fn registry_platform_key() -> &'static str {
 
 fn parse_agents(json_text: &str) -> Result<Vec<AcpRegistryAgentInfo>, String> {
     let file: RegistryFile =
-        serde_json::from_str(json_text).map_err(|e| format!("Некорректный JSON реестра: {e}"))?;
+        serde_json::from_str(json_text).map_err(|e| format!("Invalid registry JSON: {e}"))?;
     let plat = registry_platform_key();
     let mut out = Vec::new();
     for a in file.agents {
@@ -174,7 +174,7 @@ pub async fn fetch_registry(global_proxy: Option<&str>) -> Result<Vec<AcpRegistr
             let text = resp
                 .text()
                 .await
-                .map_err(|e| format!("Не удалось прочитать ответ реестра: {e}"))?;
+                .map_err(|e| format!("Failed to read registry response: {e}"))?;
             let agents = parse_agents(&text)?;
             if let Some(parent) = cache.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -186,13 +186,13 @@ pub async fn fetch_registry(global_proxy: Option<&str>) -> Result<Vec<AcpRegistr
             if let Some(agents) = read_cache() {
                 return Ok(agents);
             }
-            Err(format!("Реестр ACP вернул HTTP {}", resp.status()))
+            Err(format!("ACP registry returned HTTP {}", resp.status()))
         }
         Err(e) => {
             if let Some(agents) = read_cache() {
                 return Ok(agents);
             }
-            Err(format!("Не удалось загрузить реестр ACP: {e}"))
+            Err(format!("Failed to download ACP registry: {e}"))
         }
     }
 }
@@ -246,7 +246,7 @@ fn sanitize_id(id: &str) -> Result<String, String> {
     if valid {
         Ok(id.to_string())
     } else {
-        Err(format!("Некорректный идентификатор агента «{id}»"))
+        Err(format!("Invalid agent identifier «{id}»"))
     }
 }
 
@@ -265,16 +265,16 @@ pub async fn install_binary(
     let agent = agents
         .iter()
         .find(|a| a.id == agent_id)
-        .ok_or_else(|| format!("Агент «{agent_id}» не найден в реестре"))?;
+        .ok_or_else(|| format!("Agent «{agent_id}» not found in registry"))?;
     if !agent.has_binary {
-        return Err(format!("Для «{}» нет бинарной сборки под эту платформу", agent.name));
+        return Err(format!("No binary build for this platform for «{}»", agent.name));
     }
 
     // Re-read the raw cache for exact archive metadata (parse_agents flattens it away).
     let cache_text = fs::read_to_string(registry_cache_path())
-        .map_err(|_| "Локальный снимок реестра не найден".to_string())?;
+        .map_err(|_| "Local registry snapshot not found".to_string())?;
     let raw: serde_json::Value =
-        serde_json::from_str(&cache_text).map_err(|e| format!("Некорректный кеш реестра: {e}"))?;
+        serde_json::from_str(&cache_text).map_err(|e| format!("Invalid registry cache: {e}"))?;
     let plat = registry_platform_key();
     let entry = raw
         .get("agents")
@@ -284,20 +284,20 @@ pub async fn install_binary(
         .and_then(|d| d.get("binary"))
         .and_then(|b| b.get(plat))
         .cloned()
-        .ok_or_else(|| "Бинарная сборка для этой платформы не найдена".to_string())?;
+        .ok_or_else(|| "No binary build found for this platform".to_string())?;
 
     let archive_url = entry
         .get("archive")
         .and_then(|u| u.as_str())
-        .ok_or("В записи реестра нет ссылки на архив")?
+        .ok_or("Registry entry has no archive link")?
         .to_string();
     if !archive_url.starts_with("https://") {
-        return Err("Ссылка на архив должна быть https".to_string());
+        return Err("Archive link must be https".to_string());
     }
     let cmd_rel = entry
         .get("cmd")
         .and_then(|u| u.as_str())
-        .ok_or("В записи реестра нет пути к исполняемому файлу")?
+        .ok_or("Registry entry has no executable path")?
         .to_string();
     let args: Vec<String> = entry
         .get("args")
@@ -323,16 +323,16 @@ pub async fn install_binary(
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    emit_acp_progress(app, &agent_id, "downloading", 5.0, &format!("Скачивание {} v{}...", agent.name, version));
+    emit_acp_progress(app, &agent_id, "downloading", 5.0, &format!("Downloading {} v{}...", agent.name, version));
 
     let client = build_client(global_proxy, Some(std::time::Duration::from_secs(600)), None)?;
     let resp = client
         .get(&archive_url)
         .send()
         .await
-        .map_err(|e| format!("Ошибка загрузки: {e}"))?;
+        .map_err(|e| format!("Download error: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("HTTP {} при загрузке архива", resp.status()));
+        return Err(format!("HTTP {} when downloading the archive", resp.status()));
     }
 
     let total = resp.content_length().unwrap_or(0);
@@ -345,7 +345,7 @@ pub async fn install_binary(
     use futures::StreamExt;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Ошибка потока загрузки: {e}"))?;
+        let bytes = chunk.map_err(|e| format!("Download stream error: {e}"))?;
         out_file.write_all(&bytes).map_err(|e| e.to_string())?;
         hasher.update(&bytes);
         downloaded += bytes.len() as u64;
@@ -358,7 +358,7 @@ pub async fn install_binary(
                     &agent_id,
                     "downloading",
                     pct,
-                    &format!("Загружено {:.1} МБ...", downloaded as f64 / 1_048_576.0),
+                    &format!("Downloaded {:.1} MB...", downloaded as f64 / 1_048_576.0),
                 );
             }
         }
@@ -369,11 +369,11 @@ pub async fn install_binary(
         let actual = format!("{:x}", hasher.finalize());
         if &actual != expected {
             let _ = fs::remove_dir_all(&staging);
-            return Err("Хеш архива не совпал с реестром — установка отменена".to_string());
+            return Err("Archive hash does not match the registry — installation aborted".to_string());
         }
     }
 
-    emit_acp_progress(app, &agent_id, "extracting", 85.0, "Распаковка...");
+    emit_acp_progress(app, &agent_id, "extracting", 85.0, "Extracting...");
     let extract_dir = staging.join("extracted");
     fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
 
@@ -392,16 +392,16 @@ pub async fn install_binary(
             };
     if is_zip {
         let f = File::open(&archive_path).map_err(|e| e.to_string())?;
-        let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("Ошибка ZIP: {e}"))?;
+        let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("ZIP error: {e}"))?;
         archive
             .extract(&extract_dir)
-            .map_err(|e| format!("Ошибка распаковки ZIP: {e}"))?;
+            .map_err(|e| format!("ZIP extraction error: {e}"))?;
     } else {
         let f = File::open(&archive_path).map_err(|e| e.to_string())?;
         let gz = flate2::read::GzDecoder::new(f);
         let mut tar = tar::Archive::new(gz);
         tar.unpack(&extract_dir)
-            .map_err(|e| format!("Ошибка распаковки tar.gz: {e}"))?;
+            .map_err(|e| format!("tar.gz extraction error: {e}"))?;
     }
 
     // The registry `cmd` may be a nested relative path ("./bin/devin"); locate
@@ -409,10 +409,10 @@ pub async fn install_binary(
     let exe_file_name = Path::new(cmd_rel.trim_start_matches("./"))
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or("Некорректный cmd в записи реестра")?
+        .ok_or("Invalid cmd in registry entry")?
         .to_string();
     let found = find_executable_recursive(&extract_dir, &exe_file_name)
-        .ok_or_else(|| format!("В архиве не найден исполняемый файл {exe_file_name}"))?;
+        .ok_or_else(|| format!("Executable file {exe_file_name} not found in archive"))?;
 
     // Move the whole extracted tree (not just the binary) into place: agents
     // like devin keep sidecar files next to the executable.
@@ -436,7 +436,7 @@ pub async fn install_binary(
     let final_exe = final_root.join(&exe_file_name);
     if !final_exe.is_file() {
         let _ = fs::remove_dir_all(&staging);
-        return Err("Не удалось разместить исполняемый файл".to_string());
+        return Err("Failed to place the executable file".to_string());
     }
 
     #[cfg(unix)]
@@ -450,7 +450,7 @@ pub async fn install_binary(
     }
 
     let _ = fs::remove_dir_all(&staging);
-    emit_acp_progress(app, &agent_id, "done", 100.0, "Установлено");
+    emit_acp_progress(app, &agent_id, "done", 100.0, "Installed");
     Ok(InstalledAcpBinary {
         command: final_exe.to_string_lossy().to_string(),
         args,

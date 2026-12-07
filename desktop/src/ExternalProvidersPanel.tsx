@@ -340,7 +340,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
                   className="mt-2"
                   value={draft.proxyUrl}
                   onChange={(e) => setDraft({ ...draft, proxyUrl: e.target.value })}
-                  placeholder="http://user:pass@host:port или socks5://host:port"
+                  placeholder={t("http://user:pass@host:port или socks5://host:port")}
                 />
               )}
             </div>
@@ -549,7 +549,7 @@ export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, o
               setResult(null);
               setError(null);
             }}
-            placeholder="http://user:pass@host:8080 или socks5://127.0.0.1:1080"
+            placeholder={t("http://user:pass@host:8080 или socks5://127.0.0.1:1080")}
           />
         </label>
         <Button variant="secondary" size="sm" onClick={test} disabled={testing}>
@@ -655,11 +655,10 @@ type PathProbeState =
   | { kind: "unreachable" }
   | { kind: "fail"; message: string };
 
-// Автопроба пути к провайдеру: при появлении строки и после изменения
-// эффективного пути проверяет доступность хоста провайдера (через прокси
-// или напрямую) и компактно показывает страну выхода, регионную блокировку
-// или недоступность — до того как пользователь словит непрозрачную ошибку
-// на реальном запросе. Клик перезапускает пробу.
+// Automatic probe of the provider path: on row appearance and after the
+// effective path changes, checks provider host reachability (via proxy or
+// direct) and compactly shows exit country, regional block or unreachability —
+// before the user hits an opaque error on a real request. Click reruns the probe.
 export const ProviderPathProbe: React.FC<{ providerKey: string; proxyUrl: string }> = ({ providerKey, proxyUrl }) => {
   const { t } = useI18n();
   const [state, setState] = useState<PathProbeState>({ kind: "testing" });

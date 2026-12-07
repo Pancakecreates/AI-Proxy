@@ -223,9 +223,9 @@ pub fn spawn_hint(exe: &str) -> String {
     };
     match runtime {
         Some(rt) if is_bare_program_name(base) => {
-            format!("«{base}» не найден в PATH. Установите {rt} и перезапустите AI Proxy.")
+            format!("«{base}» not found in PATH. Install {rt} and restart AI Proxy.")
         }
-        _ => format!("«{base}» не найден в PATH. Проверьте, что программа установлена, и перезапустите AI Proxy."),
+        _ => format!("«{base}» not found in PATH. Check that the program is installed, and restart AI Proxy."),
     }
 }
 
@@ -282,7 +282,7 @@ mod tests {
     fn spawn_hint_mentions_node_for_npx() {
         assert!(spawn_hint("npx").contains("Node.js"));
         assert!(spawn_hint("uvx").contains("uv"));
-        assert!(spawn_hint("some-random-cli").contains("не найден"));
+        assert!(spawn_hint("some-random-cli").contains("not found"));
     }
 
 }

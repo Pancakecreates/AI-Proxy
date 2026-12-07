@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-/// Токен отмены с памятью состояния: в отличие от голого Notify,
-/// отмена не теряется, если она произошла до входа backend в select!.
+/// Cancellation token with state memory: unlike a bare Notify,
+/// cancellation isn't lost if it happened before the backend entered select!.
 pub struct CancelToken {
     cancelled: AtomicBool,
     tx: watch::Sender<bool>,
@@ -45,8 +45,8 @@ impl CancelToken {
     }
 }
 
-/// Drop-guard для handler-фьючеры axum: если клиент оборвал non-streaming
-/// запрос и hyper выкинул handler, фоновый backend-turn всё равно получает cancel.
+/// Drop-guard for the axum handler future: if the client aborted a non-streaming
+/// request and hyper threw the handler away, the background backend-turn still gets cancel.
 pub struct CancelOnDrop {
     token: Arc<CancelToken>,
     armed: bool,

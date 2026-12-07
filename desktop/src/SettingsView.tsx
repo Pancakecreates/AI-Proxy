@@ -85,8 +85,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { t } = useI18n();
   const [draft, setDraft] = useState<AppSettings>(settings);
 
-  // Аккаунты провайдера для сетевых переопределений: generic providerAccounts
-  // плюс legacy antigravity-аккаунты, дедупликация по id — как в AccountsView.
+  // Provider accounts for network overrides: generic providerAccounts
+  // plus legacy antigravity accounts, deduplicated by id — same as AccountsView.
   const accountsForNetworkRows = (
     key: string,
   ): { id: string; label: string; email?: string | null; enabled?: boolean }[] => {
@@ -610,8 +610,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     const current = draft.providerProxies?.[rowKey];
                     const mode = current?.mode ?? "inherit";
                     const identity: IdentityMode = current?.identityMode ?? "inherit";
-                    // Эффективный путь строки по цепочке аккаунт → провайдер → глобальный,
-                    // как в net::resolve_provider_proxy на бэкенде.
+                    // Effective row path along the chain account → provider → global,
+                    // mirroring net::resolve_provider_proxy on the backend.
                     const levelAnswer = (cfg: { mode: ProxyMode; proxyUrl: string | null } | undefined): string | undefined => {
                       if (!cfg) return undefined;
                       if (cfg.mode === "disabled") return "";
@@ -624,9 +624,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     if (accountScoped) effectiveProxy = levelAnswer(draft.providerProxies?.[rowKey]);
                     if (effectiveProxy === undefined) effectiveProxy = levelAnswer(draft.providerProxies?.[providerPart]);
                     if (effectiveProxy === undefined) effectiveProxy = draft.proxyUrl?.trim() || "";
-                    // Строка аккаунта без своего переопределения наследует путь провайдера —
-                    // её бейдж продублировал бы провайдерский, поэтому показываем пробу
-                    // на аккаунтах только с собственным ответом (custom/disabled).
+                    // An account row without its own override inherits the provider path —
+                    // its badge would duplicate the provider's, so probes show only on
+                    // accounts with their own setting (custom/disabled).
                     const accountHasOwnAnswer = isAccount && levelAnswer(draft.providerProxies?.[rowKey]) !== undefined;
                     const showProbe = !isAccount || accountHasOwnAnswer;
                     const setEntry = (patch: Partial<{ mode: ProxyMode; proxyUrl: string | null; identityMode: IdentityMode }>) => {
@@ -742,8 +742,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 };
 
 
-// Редактор подмены id моделей: одна строка — одно правило «входной-id = целевой-id».
-// Невалидные строки остаются в тексте, но в настройки не попадают.
+// Model id remap editor: one line per rule "incoming-id = target-id".
+// Invalid lines stay in the text but never reach the settings.
 const ModelMapEditor: React.FC<{
   value: Record<string, string>;
   onChange: (next: Record<string, string>) => void;

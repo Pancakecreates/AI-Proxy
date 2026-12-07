@@ -176,7 +176,7 @@ fn spec_for_provider(provider: &str) -> Result<DownloadSpec, String> {
                 exe_name: exe,
             })
         }
-        _ => Err(format!("Автоустановка для \"{provider}\" не поддерживается — укажите путь к бинарнику вручную")),
+        _ => Err(format!("Auto-install for \"{provider}\" is not supported — specify the binary path manually")),
     }
 }
 
@@ -232,7 +232,7 @@ pub async fn install_provider_runtime(
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    emit_progress(&app, provider, "downloading", 5.0, &format!("Скачивание {} v{}...", provider, spec.version));
+    emit_progress(&app, provider, "downloading", 5.0, &format!("Downloading {} v{}...", provider, spec.version));
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
@@ -244,10 +244,10 @@ pub async fn install_provider_runtime(
         .header("User-Agent", "AI-Proxy-Desktop/0.1.0")
         .send()
         .await
-        .map_err(|e| format!("Ошибка загрузки: {e}"))?;
+        .map_err(|e| format!("Download error: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("HTTP {} при загрузке {}", resp.status(), spec.url));
+        return Err(format!("HTTP {} while downloading {}", resp.status(), spec.url));
     }
 
     let total = resp.content_length().unwrap_or(0);
@@ -257,7 +257,7 @@ pub async fn install_provider_runtime(
     let mut downloaded = 0u64;
     let mut last_pct = 0.0f64;
 
-    while let Some(bytes) = resp.chunk().await.map_err(|e| format!("Ошибка потока загрузки: {e}"))? {
+    while let Some(bytes) = resp.chunk().await.map_err(|e| format!("Download stream error: {e}"))? {
         out_file.write_all(&bytes).map_err(|e| e.to_string())?;
         downloaded += bytes.len() as u64;
         if total > 0 {
@@ -269,14 +269,14 @@ pub async fn install_provider_runtime(
                     provider,
                     "downloading",
                     pct,
-                    &format!("Загружено {:.1} МБ...", downloaded as f64 / 1_048_576.0),
+                    &format!("Downloaded {:.1} MB...", downloaded as f64 / 1_048_576.0),
                 );
             }
         }
     }
     drop(out_file);
 
-    emit_progress(&app, provider, "extracting", 85.0, "Распаковка...");
+    emit_progress(&app, provider, "extracting", 85.0, "Extracting...");
 
     let extract_dir = staging.join("extracted");
     fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
@@ -286,13 +286,13 @@ pub async fn install_provider_runtime(
         fs::copy(&archive_path, &dest).map_err(|e| e.to_string())?;
     } else if spec.archive_kind == "zip" {
         let f = File::open(&archive_path).map_err(|e| e.to_string())?;
-        let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("Ошибка ZIP: {e}"))?;
-        archive.extract(&extract_dir).map_err(|e| format!("Ошибка распаковки ZIP: {e}"))?;
+        let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("ZIP error: {e}"))?;
+        archive.extract(&extract_dir).map_err(|e| format!("ZIP extraction error: {e}"))?;
     } else {
         let f = File::open(&archive_path).map_err(|e| e.to_string())?;
         let gz = flate2::read::GzDecoder::new(f);
         let mut tar = tar::Archive::new(gz);
-        tar.unpack(&extract_dir).map_err(|e| format!("Ошибка распаковки tar.gz: {e}"))?;
+        tar.unpack(&extract_dir).map_err(|e| format!("tar.gz extraction error: {e}"))?;
     }
 
     if spec.archive_kind != "raw_exe" {
@@ -310,7 +310,7 @@ pub async fn install_provider_runtime(
                 }
             }
         } else {
-            return Err(format!("В архиве не найден исполняемый файл {}", spec.exe_name));
+            return Err(format!("Executable {} not found in archive", spec.exe_name));
         }
     }
 
@@ -326,7 +326,7 @@ pub async fn install_provider_runtime(
     }
 
     let _ = fs::remove_dir_all(&staging);
-    emit_progress(&app, provider, "done", 100.0, &format!("Установлено: {}", final_exe.display()));
+    emit_progress(&app, provider, "done", 100.0, &format!("Installed: {}", final_exe.display()));
     Ok(final_exe.to_string_lossy().to_string())
 }
 

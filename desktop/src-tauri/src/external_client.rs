@@ -14,11 +14,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
-/// Память рассуждений бэкенда: текст ответа ассистента -> его reasoning.
-/// Клиенты (Codex и др.) не присылают reasoning_content обратно в истории,
-/// а thinking-апстримы рендерят шаблон с этим полем — без него точный
-/// префиксный кэш апстрима миссает каждый ход. Ключ — сам текст ответа:
-/// он уникален на ход, коллизии невозможны, сессии не нужны.
+/// Backend reasoning memory: assistant response text -> its reasoning.
+/// Clients (Codex and others) don't send reasoning_content back in the history,
+/// while thinking-upstreams render a template with this field — without it the exact
+/// upstream prefix cache misses on every turn. The key is the response text itself:
+/// it's unique per turn, collisions are impossible, sessions aren't needed.
 const REASONING_MEM_CAP: usize = 256;
 
 #[derive(Default)]
@@ -27,10 +27,10 @@ struct ReasoningMem {
     order: std::collections::VecDeque<String>,
 }
 
-/// Каноническая форма JSON: объекты с отсортированными ключами, компактная
-/// сериализация. Клиенты (Codex) пересериализуют аргументы инструментов
-/// при возврате в историю — пробелы и порядок ключей могут отличаться от
-/// сгенерированного потока, хотя семантика та же. Не JSON — как есть.
+/// Canonical JSON form: objects with sorted keys, compact
+/// serialization. Clients (Codex) re-serialize tool arguments
+/// when returning them to history — whitespace and key order may differ from
+/// the generated stream, though the semantics are the same. Not JSON — as-is.
 fn canonical_json_str(s: &str) -> String {
     fn write_canonical(v: &Value, out: &mut String) {
         match v {
@@ -71,10 +71,10 @@ fn canonical_json_str(s: &str) -> String {
     }
 }
 
-/// Ключ памяти: текст ответа + канонизированные аргументы вызовов
-/// инструментов. Чисто текстовый ответ ключируется текстом; у хода с
-/// вызовами текст часто пуст, зато input_json каждого вызова сгенерирован
-/// апстримом и возвращается клиентом семантически тем же — уникален на ход.
+/// Memory key: response text + canonicalized call arguments
+/// of tools. A pure text response is keyed by the text; for a turn with
+/// calls the text is often empty, but each call's input_json was generated
+/// upstream and returned by the client with the same semantics — unique per turn.
 fn reasoning_key(content: &str, tool_input_jsons: &[String]) -> Option<String> {
     if content.is_empty() && tool_input_jsons.is_empty() {
         return None;
@@ -112,15 +112,15 @@ impl ReasoningMem {
 
 const CONV_CHAIN_CAP: usize = 32;
 
-/// Байтовый потолок одной цепочки: больше — сброс, иначе долгий диалог
-/// с жирными tool-output раздует память процесса безгранично.
+/// Byte ceiling for a single chain: beyond it — reset, otherwise a long dialogue
+/// with heavy tool-outputs will bloat process memory indefinitely.
 const CONV_CHAIN_MAX_BYTES: usize = 1_000_000;
 
-/// Цепочки диалогов по prompt_cache_key: точные апстрим-сообщения в финальном
-/// формате, дописываются в конец после каждого хода. Клиенты вроде Codex
-/// перекраивают окно истории и компактят — точный префиксный кэш апстрима
-/// тогда не может хитить в принципе. Прокси собирает запрос из своей копии:
-/// история апстрима строго append-only, префикс неизменен.
+/// Dialogue chains by prompt_cache_key: exact upstream messages in the final
+/// format, appended to the end after each turn. Clients like Codex
+/// reshape the history window and compact it — the exact prefix upstream cache
+/// then cannot hit at all. The proxy assembles the request from its own copy:
+/// the upstream history is strictly append-only, the prefix unchanged.
 #[derive(Default)]
 struct ConvChains {
     map: std::collections::HashMap<String, Vec<Value>>,
@@ -138,8 +138,8 @@ impl ConvChains {
             .map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0))
             .sum();
         if size > CONV_CHAIN_MAX_BYTES {
-            // Потолок превышен — цепочка сбрасывается, диалог продолжается
-            // как раньше (окно клиента), просто без серверной сборки.
+            // Cap exceeded — the chain is reset, the dialogue continues
+            // as before (the client window), just without server-side assembly.
             self.map.remove(key);
             if let Some(pos) = self.order.iter().position(|k| k == key) {
                 self.order.remove(pos);
@@ -160,10 +160,10 @@ impl ConvChains {
     }
 }
 
-/// Сокращённый канонический отпечаток сообщения для сравнения окна клиента
-/// с цепочкой: роль, текст, вызовы (id, имя, канонизированные аргументы),
-/// reasoning. Нечувствителен к форме сериализации (null vs "", лишние ключи),
-/// чувствителен к содержанию.
+/// Reduced canonical message fingerprint for comparing the client window
+/// with the chain: role, text, calls (id, name, canonicalized arguments),
+/// reasoning. Insensitive to serialization form (null vs "", extra keys),
+/// sensitive to content.
 fn canonical_msg(v: &Value) -> String {
     let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
     let mut out = String::from(role);
@@ -201,8 +201,8 @@ fn canonical_msg(v: &Value) -> String {
 }
 
 
-/// Строгая форма UUID (8-4-4-4-12 hex): ключи такой формы практически
-/// уникальны на диалог — только они дают право на цепочку.
+/// Strict UUID form (8-4-4-4-12 hex): keys of that form are practically
+/// unique per dialogue — only they earn the right to a chain.
 fn looks_like_uuid(k: &str) -> bool {
     let parts: Vec<&str> = k.split('-').collect();
     if parts.len() != 5 {
@@ -215,20 +215,20 @@ fn looks_like_uuid(k: &str) -> bool {
         .all(|(p, l)| p.len() == l && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Собирает апстрим-историю из цепочки: окно клиента — только источник новых
-/// сообщений. Известные элементы окна — старая история в перекроенном виде, её
-/// полная версия уже в цепочке; неизвестные элементы левее последнего
-/// известного — переставленное старое (новое в append-only диалоге не может
-/// стоять раньше старого), выкидываем. Хвост после последнего известного —
-/// новое, дописываем. Если известного нет вовсе (компакшн переписал всё,
-/// другая ветка) — окно как есть, цепочка пересоберётся с нуля после хода.
+/// Assembles the upstream history from the chain: the client window — only the source of new
+/// messages. Known window elements — the old history in reshaped form, its
+/// full version already in the chain; unknown elements to the left of the last known one
+/// known — the rearranged old ones (new in an append-only dialogue can't
+/// sit before the old), discard them. The tail after the last known one —
+/// new, append it. If there's no known one at all (compaction rewrote everything,
+/// other branch) — window as is, chain will be rebuilt from scratch after the turn.
 fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
     let known: std::collections::HashSet<String> = chain.iter().map(canonical_msg).collect();
-    // Якорем может быть только эхо одного из последних сообщений цепочки:
-    // продолжающийся диалог всегда несёт хвост последних ходов. Старое эхо
-    // без хвоста — чужой диалог с тем же ключом кэша (prompt_cache_key —
-    // ключ маршрутизации, а не id беседы) или ветка, откатившаяся назад:
-    // в обоих случаях подмешивать цепочку нельзя, окно идёт как есть.
+    // The anchor can only be the echo of one of the latest messages in the chain:
+    // a continuing dialogue always carries the tail of recent turns. An old echo
+    // without a tail — a foreign dialogue with the same cache key (prompt_cache_key is
+    // a routing key, not a conversation id) or a branch that was rolled back:
+    // in both cases the chain can't be mixed in, the window goes as is.
     let tail: std::collections::HashSet<String> = chain
         .iter()
         .filter(|m| m.get("role").and_then(|r| r.as_str()) != Some("system"))
@@ -236,10 +236,10 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
         .take(3)
         .map(canonical_msg)
         .collect();
-    // Якорь обязан быть содержательным: короткое типовое эхо («готово», «ок»)
-    // может случайно совпасть в чужом диалоге даже в хвосте. Считаем якорем
-    // эхо с отпечатком от 48 символов материала либо требуем два различных
-    // совпадения из хвоста — пара типовых эхо в одном порядке уже не случайна.
+    // The anchor must be substantive: a short generic echo ("done", "ok")
+    // can accidentally match in a foreign dialogue even in the tail. We count as an anchor
+    // an echo with a fingerprint of at least 48 characters of material, or require two distinct
+    // matches from the tail — a pair of generic echoes in one order is no longer accidental.
     let mut last_known: Option<usize> = None;
     let mut substantive = false;
     let mut matches = std::collections::HashSet::new();
@@ -262,9 +262,9 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
     if !substantive && matches.len() < 2 {
         return incoming;
     }
-    // История переписана (edit/rerun), если одно и то же id вызова встречается
-    // с другими аргументами или выводом: точное эхо хвоста тогда ложь про
-    // неизменность, цепочке верить нельзя — окно как есть.
+    // History rewritten (edit/rerun) if the same call id occurs
+    // with other arguments or output: an exact echo of the tail is then a lie about
+    // immutability; you can't trust the chain — the window as it is.
     let mut chain_calls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut chain_outputs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for m in chain {
@@ -316,8 +316,8 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
             }
         }
     }
-    // Эхо в окне обязано идти в порядке цепочки: перестановка — признак
-    // переписанной истории, а не безобидной перекройки.
+    // The echo in the window must follow the chain order: a swap is a sign
+    // of a rewritten story, not a harmless reshuffle.
     let chain_pos: std::collections::HashMap<String, usize> = chain
         .iter()
         .enumerate()
@@ -333,9 +333,9 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
         }
     }
     let mut out: Vec<Value> = chain.to_vec();
-    // system текущего запроса важнее замороженного в цепочке — инструкции
-    // могли обновиться; расхождение стоит одного перечитывания, зато модель
-    // видит актуальные.
+    // the current request's system prompt matters more than one frozen in the chain — instructions
+    // may have been updated; a mismatch costs one re-read, while in return the model
+    // sees the current ones.
     if let Some(sys) = incoming
         .iter()
         .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
@@ -358,8 +358,8 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
     out
 }
 
-/// Бэкенд стороннего OpenAI-совместимого API: список моделей с /models,
-/// генерация через /chat/completions в потоковом режиме.
+/// Backend for a third-party OpenAI-compatible API: model list from /models,
+/// generation via /chat/completions in streaming mode.
 pub struct ExternalBackend {
     pub key: String,
     pub cfg: ExternalProviderConfig,
@@ -432,9 +432,9 @@ impl ExternalBackend {
                 }
             }
         }
-        // Порядок заголовков детерминирован: HashMap не гарантирует обход,
-        // а для воспроизводимых запросов (и кэширующих апстримов) порядок
-        // не должен зависеть от случайного состояния хэш-таблицы.
+        // Header order is deterministic: HashMap doesn't guarantee traversal,
+        // and for reproducible requests (and caching upstreams) the order
+        // must not depend on the random state of the hash table.
         let mut extra: Vec<(&String, &String)> = self.cfg.extra_headers.iter().collect();
         extra.sort_by(|a, b| a.0.cmp(b.0));
         for (k, v) in extra {
@@ -515,19 +515,19 @@ impl ExternalBackend {
             let body = resp.text().await.unwrap_or_default();
             let detail = extract_api_error(&body)
                 .unwrap_or_else(|| body.chars().take(200).collect::<String>());
-            return Err(format!("HTTP {status} при запросе списка моделей: {detail}"));
+        return Err(format!("HTTP {status} when requesting the model list: {detail}"));
         }
         let payload: Value = resp
             .json()
             .await
-            .map_err(|e| format!("Некорректный JSON списка моделей: {e}"))?;
+            .map_err(|e| format!("Invalid JSON of the model list: {e}"))?;
         let data = payload
             .get("data")
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
         if data.is_empty() {
-            return Err("Провайдер вернул пустой список моделей".to_string());
+            return Err("The provider returned an empty model list".to_string());
         }
 
         let entries: Vec<BackendModelEntry> = data
@@ -573,7 +573,7 @@ impl ExternalBackend {
             .collect();
 
         if entries.is_empty() {
-            return Err("Не удалось распознать ни одной модели в ответе провайдера".to_string());
+            return Err("Could not recognize any model in the provider response".to_string());
         }
         Ok(entries)
     }
@@ -615,11 +615,11 @@ impl ExternalBackend {
         *self.last_error.write().await = None;
         let count = entries.len();
         *self.models.write().await = entries.clone();
-        let suffix = if used_manual_fallback { " (вручную)" } else { "" };
+        let suffix = if used_manual_fallback { " (manual)" } else { "" };
         (self.log)(
             "info",
             &self.key,
-            &format!("Каталог {}: {} моделей{suffix}", self.cfg.display_name, count),
+            &format!("Catalog {}: {} models{suffix}", self.cfg.display_name, count),
         );
         Ok(entries)
     }
@@ -640,8 +640,8 @@ impl ExternalBackend {
             active_sessions: self.in_flight.load(Ordering::Relaxed),
             error: err,
             executable: self.base_url().ok(),
-            // Внешний API доступен, если задан корректный base URL и ключ.
-            // Проверка локальная — без тестового запроса к провайдеру.
+            // The external API is available if a valid base URL and key are set.
+            // The check is local — no test request to the provider.
             available: self
                 .base_url()
                 .map(|b| !b.trim().is_empty())
@@ -664,11 +664,11 @@ impl ExternalBackend {
     ) -> Result<TurnResult, String> {
         let base = self.base_url()?;
         let client = self.client().await?;
-        // max_tokens клиента ограничен сверху настройкой провайдера — она
-        // осознанный потолок расходов, а клиентское значение ожидание harness'а.
-        // 0/пусто в настройке — без лимита: значение клиента проходит как есть,
-        // а при его отсутствии поле не отправляется вовсе; исключение —
-        // Anthropic, где max_tokens обязателен, там берём большой резерв.
+        // The client's max_tokens is capped from above by the provider setting — it is
+        // a deliberate spending ceiling, while the client value is the harness' expectation.
+        // 0/empty in the setting — no limit: the client value passes through as is,
+        // and if it is absent the field is not sent at all; the exception is
+        // Anthropic, where max_tokens is required, there we take a large reserve.
         let cfg_cap = self.cfg.max_output_tokens.filter(|v| *v > 0);
         let max_tokens = match (req.max_tokens, cfg_cap) {
             (Some(client), Some(cap)) => Some(client.min(cap)),
@@ -687,10 +687,10 @@ impl ExternalBackend {
                 for m in &req.messages {
                     messages.extend(openai_messages(m));
                 }
-                // Reasoning memory: клиент не возвращает reasoning_content,
-                // а апстрим с точным префиксным кэшем рендерит шаблон с ним —
-                // подставляем запомненное рассуждение по тексту ответа.
-                // Свое поле клиента, если прислал, не трогаем.
+                // Reasoning memory: the client does not return reasoning_content,
+                // while upstream with exact prefix caching renders the template with it —
+                // we insert the remembered reasoning by the response text.
+                // We don't touch the client's own field, if it sent one.
                 if let Ok(mem) = self.reasoning_mem.lock() {
                     for msg in messages.iter_mut() {
                         if msg.get("role").and_then(|r| r.as_str()) != Some("assistant") {
@@ -719,13 +719,13 @@ impl ExternalBackend {
                         }
                     }
                 }
-                // Цепочка диалога: окно клиента служит источником нового хвоста,
-                // история апстрима строго append-only — иначе точный префиксный
-                // кэш не хитит никогда при перекройках/компакшне клиента.
-                // Цепочки — явный opt-in провайдера (conversation_memory) и
-                // только для ключей формы UUID: такие ключи практически
-                // уникальны на диалог (у Codex проверено на живом трафике).
-                // Без флага прокси прозрачен как раньше, что бы ни слал клиент.
+                // Dialogue chain: the client window serves as the source of the new tail,
+                // upstream history is strictly append-only — otherwise the exact-prefix
+                // cache never hits on rewrites/compaction on the client side.
+                // Chains are an explicit opt-in by the provider (conversation_memory) and
+                // only for UUID-shaped keys: such keys are practically
+                // unique per dialogue (verified on live traffic at Codex).
+                // Without the flag the proxy is transparent as before, whatever the client sent.
                 if let Some(key) = req
                     .prompt_cache_key
                     .as_deref()
@@ -793,9 +793,9 @@ impl ExternalBackend {
             ExternalApiFormat::Anthropic => {
                 let messages: Vec<Value> =
                     merge_anthropic_messages(req.messages.iter().map(anthropic_message).collect());
-                // Anthropic API требует max_tokens всегда, поэтому в безлимитном
-                // режиме берём большой резерв — upstream при необходимости урежет
-                // или вернёт понятную ошибку с указанием своего максимума.
+                // The Anthropic API always requires max_tokens, so in unlimited
+                // mode we take a large reserve — upstream will trim it if needed
+                // or return a clear error stating its own maximum.
                 let effective_max = max_tokens.unwrap_or(64000);
                 let mut body = json!({
                     "model": native_model_id,
@@ -869,10 +869,10 @@ impl ExternalBackend {
             .stream_completion(&client, &base, endpoint, &body, native_model_id, sink, cancel)
             .await;
         self.in_flight.fetch_sub(1, Ordering::Relaxed);
-        // Ход завершён — дописываем ответ в цепочку диалога в том же формате,
-        // что клиентская история проходит через openai_messages: цепочка
-        // самосогласована и байт-стабильна между ходами. Прерванный ход не
-        // пишется: его продолжение придёт в окне следующего запроса как новое.
+        // Turn finished — we append the answer to the dialogue chain in the same format
+        // that the client history passes through openai_messages: the chain is
+        // self-consistent and byte-stable between turns. An interrupted turn is not
+        // written: its continuation will arrive in the next request window as new.
         if let (Ok(turn), Some((key, mut msgs))) = (&result, chain_base) {
             if self.cfg.api_format == ExternalApiFormat::Openai {
                 let mut amsg = json!({ "role": "assistant", "content": turn.assistant_text });
@@ -915,12 +915,12 @@ impl ExternalBackend {
     ) -> Result<TurnResult, String> {
         let url = format!("{base}/{endpoint}");
         if cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
-            return Err("Запрос отменён".to_string());
+            return Err("Request cancelled".to_string());
         }
         let send_fut = self.apply_auth(client.post(&url).json(body)).send();
         let resp = if let Some(c) = &cancel {
             tokio::select! {
-                _ = c.cancelled() => return Err("Запрос отменён".to_string()),
+                _ = c.cancelled() => return Err("Request cancelled".to_string()),
                 r = send_fut => r,
             }
         } else {
@@ -949,9 +949,9 @@ impl ExternalBackend {
         let mut cache_read: u64 = 0;
         let mut reasoning_tokens: u64 = 0;
         let mut usage_seen = false;
-        // Завершённые вызовы инструментов в порядке генерации. OpenAI отдаёт
-        // tool_calls позиционно без явного конца — буферизуем до конца потока;
-        // Anthropic закрывает блок явно и эмитится сразу.
+        // Completed tool calls in generation order. OpenAI delivers
+        // tool_calls positionally without an explicit end — buffer until stream end;
+        // Anthropic closes the block explicitly and emits it immediately.
         let mut tool_calls: Vec<NormalizedToolCall> = Vec::new();
         let mut openai_tool_parts: Vec<(String, String, String)> = Vec::new();
         let mut anth_state = AnthropicStreamState::default();
@@ -961,7 +961,7 @@ impl ExternalBackend {
             let timed = tokio::time::timeout(idle, byte_stream.next());
             let item = if let Some(c) = &cancel {
                 tokio::select! {
-                    _ = c.cancelled() => return Err("Запрос отменён".to_string()),
+                    _ = c.cancelled() => return Err("Request cancelled".to_string()),
                     r = timed => r,
                 }
             } else {
@@ -971,12 +971,12 @@ impl ExternalBackend {
             let chunk = match item {
                 Err(_) => {
                     return Err(format!(
-                        "Провайдер не присылал данные {} сек — соединение сброшено по таймауту",
+                        "Provider sent no data for {} sec — connection reset due to timeout",
                         idle_ms / 1000
                     ))
                 }
                 Ok(None) => break,
-                Ok(Some(Err(e))) => return Err(format!("Ошибка чтения потока: {e}")),
+                Ok(Some(Err(e))) => return Err(format!("Stream read error: {e}")),
                 Ok(Some(Ok(bytes))) => bytes,
             };
 
@@ -1038,8 +1038,8 @@ impl ExternalBackend {
             }
         }
 
-        // OpenAI-формат: вызовы собраны позиционно — в конце потока все они
-        // завершены (явного события конца вызова в протоколе нет).
+        // OpenAI format: calls are gathered positionally — at stream end all of them
+        // are complete (no explicit call-end event in the protocol).
         for (id, name, input_json) in openai_tool_parts {
             if name.is_empty() {
                 continue;
@@ -1056,7 +1056,7 @@ impl ExternalBackend {
         }
 
         if assistant.is_empty() && thinking.is_empty() && tool_calls.is_empty() {
-            return Err("Провайдер завершил поток без единого фрагмента ответа".to_string());
+            return Err("Provider ended the stream without a single response chunk".to_string());
         }
 
         if let Some(s) = &sink {
@@ -1068,8 +1068,8 @@ impl ExternalBackend {
             });
         }
 
-        // Канонический словарь stop_reason внутри прокси — Anthropic-стиль:
-        // OpenAI-шный "tool_calls" нормализуется в "tool_use".
+        // Canonical stop_reason vocabulary inside the proxy — Anthropic style:
+        // OpenAI's "tool_calls" is normalized to "tool_use".
         let stop_reason = match finish_reason.as_str() {
             "stop" | "end_turn" | "" if tool_calls.is_empty() => "end_turn",
             "stop" | "end_turn" | "" if !tool_calls.is_empty() => "tool_use",
@@ -1129,9 +1129,9 @@ fn process_event(
             .and_then(|x| x.as_u64())
             .unwrap_or(0);
         if let Some(v) = usage.get("prompt_tokens").and_then(|x| x.as_u64()) {
-            // У OpenAI prompt_tokens включает cached_tokens. Нормализуем к
-            // «некэшированный вход» — как input_tokens у Anthropic: иначе
-            // кэшированная часть биллится по полной цене дважды.
+            // For OpenAI prompt_tokens includes cached_tokens. Normalize to
+            // "uncached input" — like Anthropic's input_tokens: otherwise
+            // the cached part is billed at full price twice.
             *usage_in = v.saturating_sub(cached);
             *usage_seen = true;
         }
@@ -1187,9 +1187,9 @@ fn process_event(
         }
     }
 
-    // delta.tool_calls: id и name приходят в первом чанке позиции, arguments
-    // стримятся строкой по кусочкам. Конца вызова в протоколе нет — позиции
-    // аккумулируются и флашатся после конца потока.
+    // delta.tool_calls: id and name arrive in the first chunk of the position, arguments
+    // streamed as a string in chunks. The protocol has no call end — the positions
+    // are accumulated and flagged after the stream ends.
     if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
         for call in calls {
             let idx = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -1212,9 +1212,9 @@ fn process_event(
     }
 }
 
-/// Состояние разбора Anthropic-потока: какой content block открыт и что
-/// в нём накоплено. content_block_stop типа не несёт — тип известен только
-/// из content_block_start.
+/// Parsing state of the Anthropic stream: which content block is open and what
+/// has been accumulated in it. content_block_stop doesn't carry the type — the type is known only
+/// from content_block_start.
 #[derive(Default)]
 struct AnthropicStreamState {
     block_kind: String,
@@ -1269,7 +1269,7 @@ fn process_anthropic_event(
                         .unwrap_or("")
                         .to_string();
                     state.tool_input.clear();
-                    // Некоторые совместимые API отдают input целиком уже в start.
+                    // Some compatible APIs deliver the whole input right in start.
                     if let Some(input) = block.get("input") {
                         if let Some(obj) = input.as_object() {
                             if !obj.is_empty() {
@@ -1341,10 +1341,10 @@ fn process_anthropic_event(
             }
             if state.block_kind == "thinking" && !state.sig_buffer.is_empty() {
                 let sig = std::mem::take(&mut state.sig_buffer);
-                // Настоящая подпись upstream'а едет клиенту вместо заглушки —
-                // тогда возвращённая им история валидна для обратного
-                // проксирования. В TurnResult сохраняем первую: блоков
-                // мышления в ответе почти всегда один.
+                // The real upstream signature goes to the client instead of a stub —
+                // then the history returned to them is valid for reverse
+                // proxying. We keep the first one in TurnResult: thinking blocks
+                // in the response are almost always one.
                 if thinking_signature.is_none() {
                     *thinking_signature = Some(sig.clone());
                 }
@@ -1375,7 +1375,7 @@ fn process_anthropic_event(
             let msg = event
                 .get("error")
                 .and_then(|e| e.get("message").and_then(|m| m.as_str()))
-                .unwrap_or("Ошибка потока Anthropic");
+                .unwrap_or("Anthropic stream error");
             return Some(msg.to_string());
         }
         _ => {}
@@ -1383,9 +1383,9 @@ fn process_anthropic_event(
     None
 }
 
-/// OpenAI-формат: результаты инструментов — отдельные сообщения role:"tool",
-/// вызовы — массив tool_calls в сообщении ассистента. Поэтому одно
-/// нормализованное сообщение может разложиться в несколько провайдерских.
+/// OpenAI format: tool results — separate role:"tool" messages,
+/// calls — a tool_calls array in the assistant message. Hence one
+/// normalized message may split into several provider-specific ones.
 fn openai_messages(m: &NormalizedMessage) -> Vec<Value> {
     let role = if m.role == "assistant" { "assistant" } else { "user" };
     let mut out: Vec<Value> = Vec::new();
@@ -1437,8 +1437,8 @@ fn openai_messages(m: &NormalizedMessage) -> Vec<Value> {
             .collect::<Vec<_>>()
             .join("\n");
         if !reasoning.trim().is_empty() {
-            // thinking-блоки клиента (если он их вернул) — первоисточник,
-            // они точнее памяти: подставляем сразу при сборке сообщения.
+            // the client's thinking blocks (if it returned them) — the original source,
+            // they are more precise than memory: we substitute it right away when assembling the message.
             msg["reasoning_content"] = json!(reasoning);
         }
     }
@@ -1453,10 +1453,10 @@ fn openai_messages(m: &NormalizedMessage) -> Vec<Value> {
     out
 }
 
-/// Anthropic-формат: всё едет content-блоками внутри сообщения. Thinking-блоки
-/// с подписью-заглушкой (порождённые не Anthropic upstream'ом) выкидываются —
-/// проверку подписи они не пройдут, а отсутствие блока валидаторы терпят
-/// лучше, чем битую подпись.
+/// Anthropic format: everything travels as content blocks inside the message. Thinking blocks
+/// with a placeholder signature (the generated ones don't come from Anthropic upstream) get thrown away —
+/// they won't pass the signature check, and validators tolerate a missing block
+/// better than a broken signature.
 fn anthropic_message(m: &NormalizedMessage) -> Value {
     let role = if m.role == "assistant" { "assistant" } else { "user" };
     let mut parts: Vec<Value> = Vec::new();
@@ -1519,11 +1519,11 @@ fn anthropic_message(m: &NormalizedMessage) -> Value {
     if parts.is_empty() {
         parts.push(json!({ "type": "text", "text": " " }));
     }
-    // cache_control возвращаем туда, где его поставил клиент. Маркер означает
-    // «кэшируй префикс до конца этого блока»: на последнем блоке мы бы
-    // кэшировали больше, чем просили, и платили за запись лишнего префикса.
-    // Тип блока приходит из нормализации; если его нет (OpenAI-клиент ставит
-    // маркер на сообщение целиком), падаем на последний блок.
+    // cache_control is returned to where the client placed it. The marker means
+    // "cache the prefix up to the end of this block": on the last block we would
+    // cache more than we were asked to, and pay for writing an extra prefix.
+    // The block type comes from normalization; if it's absent (an OpenAI client sets
+    // the marker on the whole message), we fall back to the last block.
     if let Some(cc) = &m.cache_control {
         let target = m.cache_control_target.as_deref();
         let idx = target
@@ -1540,10 +1540,10 @@ fn anthropic_message(m: &NormalizedMessage) -> Value {
     json!({ "role": role, "content": parts })
 }
 
-/// Anthropic требует чередования ролей и одно user-сообщение со всеми
-/// tool_result после assistant-сообщения с tool_use. OpenAI-подобные клиенты
-/// присылают результаты раздельными сообщениями — склеиваем подряд идущие
-/// сообщения одной роли в одно.
+/// Anthropic requires alternating roles and a single user message with all
+/// tool_results after the assistant message with tool_use. OpenAI-like clients
+/// send the results as separate messages — we glue consecutive
+/// messages of the same role into one.
 fn merge_anthropic_messages(msgs: Vec<Value>) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for msg in msgs {
@@ -1592,7 +1592,7 @@ mod tests {
     #[test]
     fn parses_openai_delta_event() {
         let event = json!({
-            "choices": [{ "delta": { "content": "Привет" }, "finish_reason": null }]
+            "choices": [{ "delta": { "content": "Hello" }, "finish_reason": null }]
         });
         let mut assistant = String::new();
         let mut thinking = String::new();
@@ -1604,7 +1604,7 @@ mod tests {
             &event, &mut assistant, &mut thinking, &mut finish,
             &mut ui, &mut uo, &mut cr, &mut rt, &mut seen, &mut tools, &None,
         );
-        assert_eq!(assistant, "Привет");
+        assert_eq!(assistant, "Hello");
         assert!(thinking.is_empty());
         assert!(!seen);
     }
@@ -1612,7 +1612,7 @@ mod tests {
     #[test]
     fn parses_reasoning_and_usage_event() {
         let event = json!({
-            "choices": [{ "delta": { "reasoning_content": "думаю" }, "finish_reason": "stop" }],
+            "choices": [{ "delta": { "reasoning_content": "thinking" }, "finish_reason": "stop" }],
             "usage": {
                 "prompt_tokens": 10,
                 "completion_tokens": 5,
@@ -1630,10 +1630,10 @@ mod tests {
             &event, &mut assistant, &mut thinking, &mut finish,
             &mut ui, &mut uo, &mut cr, &mut rt, &mut seen, &mut tools, &None,
         );
-        assert_eq!(thinking, "думаю");
+        assert_eq!(thinking, "thinking");
         assert_eq!(finish, "stop");
-        // prompt_tokens у OpenAI включает cached_tokens — вход нормализуется
-        // к некэшированной части, кэш учитывается отдельно.
+        // OpenAI's prompt_tokens includes cached_tokens — input is normalized
+        // to the non-cached part, cache is accounted for separately.
         assert_eq!(ui, 7);
         assert_eq!(uo, 5);
         assert_eq!(cr, 3);
@@ -1644,8 +1644,8 @@ mod tests {
     #[test]
     fn pricing_bills_cache_read_at_reduced_rate() {
         let settings = AppSettings::default();
-        // qwen → 0.50 USD за 1M входа. 1M некэшированного входа = 0.50;
-        // 1M кэш-чтения = 0.05 (0.1x). Раньше кэш шёл по полной внутри input.
+        // qwen → 0.50 USD per 1M input. 1M non-cached input = 0.50;
+        // 1M cache read = 0.05 (0.1x). Previously cache was charged at full input rate.
         let (cost, eq) = crate::pricing::calculate_costs(
             &settings,
             BackendKind::External,
@@ -1654,8 +1654,8 @@ mod tests {
             0,
             1_000_000,
         );
-        assert!((eq - 0.55).abs() < 1e-9, "0.5 + 0.05, получено {eq}");
-        // Без кэша — как раньше.
+        assert!((eq - 0.55).abs() < 1e-9, "0.5 + 0.05, got {eq}");
+        // Without cache — as before.
         let (_, eq_nocache) = crate::pricing::calculate_costs(&settings, BackendKind::External, "qwen3-coder", 1_000_000, 0, 0);
         assert!((eq_nocache - 0.5).abs() < 1e-9);
         let _ = cost;
@@ -1675,10 +1675,10 @@ mod tests {
 
         async fn completions() -> impl axum::response::IntoResponse {
             let events = [
-                json!({"choices":[{"delta":{"reasoning_content":"раз"}}]}),
-                json!({"choices":[{"delta":{"reasoning_content":"мышь"}}]}),
-                json!({"choices":[{"delta":{"content":"При"}}]}),
-                json!({"choices":[{"delta":{"content":"вет"},"finish_reason":"stop"}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"rea"}}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"son"}}]}),
+                json!({"choices":[{"delta":{"content":"Hel"}}]}),
+                json!({"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}),
                 json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}}),
             ];
             let mut body = String::new();
@@ -1804,8 +1804,8 @@ mod tests {
             assert_eq!(headers.get("x-api-key").and_then(|v| v.to_str().ok()), Some("ant-key"));
             let events = [
                 json!({"type":"message_start","message":{"usage":{"input_tokens":20,"cache_read_input_tokens":5}}}),
-                json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"дума"}}),
-                json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"Готово"}}),
+                json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"think"}}),
+                json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"Done"}}),
                 json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}),
                 json!({"type":"message_stop"}),
             ];
@@ -1871,8 +1871,8 @@ mod tests {
             .run_turn("claude-opus-4-6", &req, None, None)
             .await
             .expect("anthropic turn");
-        assert_eq!(turn.assistant_text, "Готово");
-        assert_eq!(turn.thinking_text, "дума");
+        assert_eq!(turn.assistant_text, "Done");
+        assert_eq!(turn.thinking_text, "think");
         assert_eq!(turn.usage.input_tokens, 20);
         assert_eq!(turn.usage.output_tokens, 7);
         assert_eq!(turn.usage.cache_read_tokens, 5);
@@ -1904,8 +1904,8 @@ mod tests {
             .run_turn("mock-model-1", &req, Some(tx), None)
             .await
             .expect("run turn");
-        assert_eq!(turn.assistant_text, "Привет");
-        assert_eq!(turn.thinking_text, "размышь");
+        assert_eq!(turn.assistant_text, "Hello");
+        assert_eq!(turn.thinking_text, "reason");
         assert_eq!(turn.stop_reason, "end_turn");
         assert_eq!(turn.usage.input_tokens, 12);
         assert_eq!(turn.usage.output_tokens, 4);
@@ -1917,7 +1917,7 @@ mod tests {
                 streamed.push_str(&t);
             }
         }
-        assert_eq!(streamed, "Привет");
+        assert_eq!(streamed, "Hello");
     }
 
     #[test]
@@ -1933,7 +1933,7 @@ mod tests {
 
     #[test]
     fn openai_messages_split_tool_results_and_attach_calls() {
-        let mut assistant = msg("assistant", "смотрю");
+        let mut assistant = msg("assistant", "watching");
         assistant.tool_calls.push(NormalizedToolCall {
             id: "call_1".into(),
             name: "Read".into(),
@@ -1961,13 +1961,13 @@ mod tests {
 
     #[test]
     fn anthropic_message_serializes_blocks_and_drops_placeholder_thinking() {
-        let mut assistant = msg("assistant", "текст");
+        let mut assistant = msg("assistant", "text");
         assistant.thinking_blocks.push(crate::types::NormalizedThinkingBlock {
-            text: "мысль".into(),
+            text: "thought".into(),
             signature: THINKING_SIGNATURE_PLACEHOLDER.into(),
         });
         assistant.thinking_blocks.push(crate::types::NormalizedThinkingBlock {
-            text: "настоящая".into(),
+            text: "real".into(),
             signature: "real-sig".into(),
         });
         assistant.tool_calls.push(NormalizedToolCall {
@@ -1983,7 +1983,7 @@ mod tests {
         assert!(content.iter().any(|b| b["type"] == "tool_use" && b["id"] == "toolu_1" && b["input"]["cmd"] == "ls"));
         assert!(content.iter().any(|b| b["type"] == "text"));
 
-        let mut user = msg("user", "и вопрос");
+        let mut user = msg("user", "and question");
         user.tool_results.push(crate::types::NormalizedToolResult {
             tool_use_id: "toolu_1".into(),
             text: "out".into(),
@@ -2003,8 +2003,8 @@ mod tests {
         let mut u2 = msg("user", "");
         u2.tool_results.push(crate::types::NormalizedToolResult { tool_use_id: "b".into(), text: "r2".into(), is_error: false });
         let merged = merge_anthropic_messages(vec![
-            anthropic_message(&msg("user", "вопрос")),
-            anthropic_message(&msg("assistant", "ответ")),
+            anthropic_message(&msg("user", "question")),
+            anthropic_message(&msg("assistant", "answer")),
             anthropic_message(&u1),
             anthropic_message(&u2),
         ]);
@@ -2049,7 +2049,7 @@ mod tests {
     fn anthropic_sse_tool_use_and_signature_collected() {
         let events = [
             json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"хм"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}),
             json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-real"}}),
             json!({"type":"content_block_stop","index":0}),
             json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_9","name":"Bash","input":{}}}),
@@ -2073,7 +2073,7 @@ mod tests {
                 &Some(tx.clone()),
             ).is_none());
         }
-        assert_eq!(thinking, "хм");
+        assert_eq!(thinking, "hmm");
         assert_eq!(sig.as_deref(), Some("sig-real"));
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "toolu_9");
@@ -2158,7 +2158,7 @@ mod tests {
         let mut user = msg("user", "");
         user.tool_results.push(crate::types::NormalizedToolResult {
             tool_use_id: "toolu_old".into(),
-            text: "содержимое".into(),
+            text: "content".into(),
             is_error: false,
         });
         let req = UnifiedTurnRequest {
@@ -2201,7 +2201,7 @@ mod tests {
             m["content"].as_array().map(|c| c.iter().any(|b| b["type"] == "tool_use" && b["id"] == "toolu_old")).unwrap_or(false)
         });
         let has_tool_result = msgs.iter().any(|m| {
-            m["content"].as_array().map(|c| c.iter().any(|b| b["type"] == "tool_result" && b["tool_use_id"] == "toolu_old" && b["content"] == "содержимое")).unwrap_or(false)
+            m["content"].as_array().map(|c| c.iter().any(|b| b["type"] == "tool_result" && b["tool_use_id"] == "toolu_old" && b["content"] == "content")).unwrap_or(false)
         });
         assert!(has_tool_use, "history tool_use serialized upstream: {msgs:?}");
         assert!(has_tool_result, "history tool_result serialized upstream: {msgs:?}");
@@ -2277,22 +2277,22 @@ mod tests {
             ..Default::default()
         };
 
-        // Без лимита: OpenAI — поле не отправляется вовсе.
+        // No limit: OpenAI — the field isn't sent at all.
         mk(ExternalApiFormat::Openai, None)
             .run_turn("m", &req, None, None)
             .await
             .expect("openai unlimited turn");
-        // Без лимита: Anthropic — обязательное поле, большой резерв.
+        // No limit: Anthropic — a required field, large headroom.
         mk(ExternalApiFormat::Anthropic, None)
             .run_turn("m", &req, None, None)
             .await
             .expect("anthropic unlimited turn");
-        // Явная настройка провайдера по-прежнему работает как потолок.
+        // Explicit provider config still works as the ceiling.
         mk(ExternalApiFormat::Openai, Some(4096))
             .run_turn("m", &req, None, None)
             .await
             .expect("openai capped turn");
-        // 0 в настройке равнозначен отсутствию лимита.
+        // 0 in config means no limit.
         mk(ExternalApiFormat::Openai, Some(0))
             .run_turn("m", &req, None, None)
             .await
@@ -2321,55 +2321,55 @@ mod tests {
     #[test]
     fn reasoning_mem_keys_and_eviction() {
         assert!(reasoning_key("", &[]).is_none());
-        assert_eq!(reasoning_key("текст", &[]).as_deref(), Some("текст"));
+        assert_eq!(reasoning_key("text", &[]).as_deref(), Some("text"));
         let inputs = vec!["{\"a\":1}".to_string()];
         assert_eq!(reasoning_key("", &inputs).as_deref(), Some("\u{0}{\"a\":1}"));
 
-        // Канонизация: пробелы и порядок ключей не влияют на ключ.
+        // Canonicalization: whitespace and key order don't affect the key.
         let streamed = vec!["{\"cmd\":\"ls\",\"workdir\":\"/tmp\"}".to_string()];
         let reserialized = vec!["{\"workdir\":\"/tmp\",\"cmd\":\"ls\"}".to_string()];
         let spaced = vec!["{ \"cmd\": \"ls\", \"workdir\": \"/tmp\" }".to_string()];
         assert_eq!(
             reasoning_key("", &streamed),
             reasoning_key("", &reserialized),
-            "переупорядоченные ключи дают тот же ключ"
+            "reordered keys give the same key"
         );
-        assert_eq!(reasoning_key("", &streamed), reasoning_key("", &spaced), "пробелы не влияют");
-        // Семантически другие аргументы — другой ключ.
+        assert_eq!(reasoning_key("", &streamed), reasoning_key("", &spaced), "whitespace doesn't affect");
+        // Semantically different args — different key.
         let other = vec!["{\"cmd\":\"ls -la\"}".to_string()];
         assert_ne!(reasoning_key("", &streamed), reasoning_key("", &other));
-        // Не-JSON строка — как есть.
-        let raw = vec!["не json".to_string()];
+        // Non-JSON string — as-is.
+        let raw = vec!["not json".to_string()];
         assert!(reasoning_key("", &raw).is_some());
 
         let mut mem = ReasoningMem::default();
-        mem.store("к1".into(), "р1");
-        mem.store("к1".into(), "другой");
-        assert_eq!(mem.get("к1"), Some("р1"), "первое значение не перезаписывается");
-        mem.store("к2".into(), "");
-        assert_eq!(mem.get("к2"), None, "пустой reasoning не хранится");
+        mem.store("k1".into(), "r1");
+        mem.store("k1".into(), "different");
+        assert_eq!(mem.get("k1"), Some("r1"), "first value isn't overwritten");
+        mem.store("k2".into(), "");
+        assert_eq!(mem.get("k2"), None, "empty reasoning is not stored");
         for i in 0..REASONING_MEM_CAP * 2 {
-            mem.store(format!("ключ{i}"), "р");
+            mem.store(format!("key{i}"), "r");
         }
-        assert!(mem.order.len() <= REASONING_MEM_CAP, "cap держится");
-        assert!(mem.get("к1").is_none(), "старые вытесняются");
+        assert!(mem.order.len() <= REASONING_MEM_CAP, "cap is held");
+        assert!(mem.get("k1").is_none(), "old ones get evicted");
     }
 
     #[test]
     fn openai_messages_injects_client_thinking_as_reasoning() {
-        let mut assistant = msg("assistant", "ответ");
+        let mut assistant = msg("assistant", "response");
         assistant.thinking_blocks.push(crate::types::NormalizedThinkingBlock {
-            text: "мысль клиента".into(),
+            text: "customer's thought".into(),
             signature: THINKING_SIGNATURE_PLACEHOLDER.into(),
         });
         let out = openai_messages(&assistant);
-        assert_eq!(out[0]["reasoning_content"], "мысль клиента");
+        assert_eq!(out[0]["reasoning_content"], "customer's thought");
 
-        let plain = openai_messages(&msg("assistant", "ответ"));
-        assert!(plain[0].get("reasoning_content").is_none(), "без thinking поля нет");
+        let plain = openai_messages(&msg("assistant", "response"));
+        assert!(plain[0].get("reasoning_content").is_none(), "no thinking field");
 
-        let user = openai_messages(&msg("user", "вопрос"));
-        assert!(user[0].get("reasoning_content").is_none(), "user без reasoning");
+        let user = openai_messages(&msg("user", "question"));
+        assert!(user[0].get("reasoning_content").is_none(), "user without reasoning");
     }
 
     #[tokio::test]
@@ -2386,9 +2386,9 @@ mod tests {
             let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
             shared.lock().await.push(parsed);
             let events = [
-                json!({"choices":[{"delta":{"reasoning_content":"раз"}}]}),
-                json!({"choices":[{"delta":{"reasoning_content":"мысль"}}]}),
-                json!({"choices":[{"delta":{"content":"Ответ"},"finish_reason":"stop"}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"part"}}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"thought"}}]}),
+                json!({"choices":[{"delta":{"content":"Response"},"finish_reason":"stop"}]}),
                 json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}),
             ];
             let mut out = String::new();
@@ -2412,19 +2412,19 @@ mod tests {
         let backend = test_backend(&format!("http://{addr}"));
         let turn1 = UnifiedTurnRequest {
             model: Some("m".into()),
-            messages: vec![msg("user", "привет")],
+            messages: vec![msg("user", "hello")],
             max_tokens: None,
             ..Default::default()
         };
         backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
 
-        // Ход 2 как его шлёт Codex: текст ответа в истории, reasoning нет.
+        // Turn 2 as Codex sends it: reply text in history, no reasoning.
         let turn2 = UnifiedTurnRequest {
             model: Some("m".into()),
             messages: vec![
-                msg("user", "привет"),
-                msg("assistant", "Ответ"),
-                msg("user", "продолжай"),
+                msg("user", "hello"),
+                msg("assistant", "Response"),
+                msg("user", "continue"),
             ],
             max_tokens: None,
             ..Default::default()
@@ -2436,7 +2436,7 @@ mod tests {
         let first_history = bodies[0]["messages"].as_array().unwrap();
         assert!(
             first_history.iter().all(|m| m.get("reasoning_content").is_none()),
-            "первый ход без reasoning: {first_history:?}"
+            "first turn without reasoning: {first_history:?}"
         );
         let second_history = bodies[1]["messages"].as_array().unwrap();
         let assistant_msg = second_history
@@ -2444,8 +2444,8 @@ mod tests {
             .find(|m| m["role"] == "assistant")
             .expect("assistant in history");
         assert_eq!(
-            assistant_msg["reasoning_content"], "размысль",
-            "запомненный reasoning подставлен: {assistant_msg:?}"
+            assistant_msg["reasoning_content"], "partthought",
+            "recalled reasoning substituted: {assistant_msg:?}"
         );
     }
 
@@ -2453,19 +2453,19 @@ mod tests {
 
     #[test]
     fn reconstruct_window_appends_only_new_tail() {
-        // Цепочка: sys, u1, a1(reasoning), tool-result пары нет. Окно клиента
-        // перекроено: a1 без части текста не бывает — точное эхо; мусорный
-        // мост перед ним неизвестен и стоит левее якоря — выкидывается.
+        // Chain: sys, u1, a1(reasoning), no tool-result pair. Client window
+        // reshaped: a1 without a text part never exists — exact echo; junk
+        // bridge before it is unknown and sits left of the anchor — discarded.
         let chain = vec![
             json!({"role":"system","content":"sys"}),
-            json!({"role":"user","content":"вопрос1"}),
-            json!({"role":"assistant","content":"ответ1","reasoning_content":"длинное рассуждение про вопрос номер один, больше сорока символов"}),
+            json!({"role":"user","content":"question1"}),
+            json!({"role":"assistant","content":"answer1","reasoning_content":"long reasoning about question number one, more than forty characters"}),
         ];
         let incoming = vec![
             json!({"role":"system","content":"sys"}),
-            json!({"role":"user","content":"мусорный мост, неизвестен"}),
-            json!({"role":"assistant","content":"ответ1","reasoning_content":"длинное рассуждение про вопрос номер один, больше сорока символов"}),
-            json!({"role":"user","content":"вопрос2"}),
+            json!({"role":"user","content":"junk bridge, unknown"}),
+            json!({"role":"assistant","content":"answer1","reasoning_content":"long reasoning about question number one, more than forty characters"}),
+            json!({"role":"user","content":"question2"}),
         ];
         let out = reconstruct_window(&chain, incoming);
         let roles_text: Vec<String> = out
@@ -2474,62 +2474,62 @@ mod tests {
             .collect();
         assert_eq!(
             roles_text,
-            vec!["system:sys", "user:вопрос1", "assistant:ответ1", "user:вопрос2"],
-            "мост выкинут, хвост дописан, порядок цепочки сохранён: {roles_text:?}"
+            vec!["system:sys", "user:question1", "assistant:answer1", "user:question2"],
+            "bridge discarded, tail appended, chain order preserved: {roles_text:?}"
         );
     }
 
     #[test]
     fn reconstruct_window_falls_back_when_nothing_known() {
         let chain = vec![
-            json!({"role":"user","content":"старое"}),
-            json!({"role":"assistant","content":"старый ответ"}),
+            json!({"role":"user","content":"old"}),
+            json!({"role":"assistant","content":"old answer"}),
         ];
         let incoming = vec![
-            json!({"role":"user","content":"всё переписано компакшном"}),
+            json!({"role":"user","content":"all rewritten compactly"}),
         ];
         let out = reconstruct_window(&chain, incoming.clone());
-        assert_eq!(out, incoming, "без якоря — окно как есть, цепочка пересоберётся");
+        assert_eq!(out, incoming, "no anchor — window as is, chain will be reassembled");
     }
 
     #[test]
     fn reconstruct_window_known_duplicates_in_tail_dropped() {
-        // Повторное получение того же tool-output в хвосте (retry-пересылка)
-        // не должно задваиваться в цепочке.
+        // Re-receiving the same tool-output in the tail (retry re-send)
+        // must not duplicate it in the chain.
         let chain = vec![
             json!({"role":"user","content":"u"}),
             json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{\"cmd\":\"ls\"}"}}]}),
-            json!({"role":"tool","tool_call_id":"c1","content":"вывод"}),
+            json!({"role":"tool","tool_call_id":"c1","content":"output"}),
         ];
         let incoming = vec![
             json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{\"cmd\": \"ls\"}"}}]}),
-            json!({"role":"tool","tool_call_id":"c1","content":"вывод"}),
-            json!({"role":"user","content":"новое"}),
+            json!({"role":"tool","tool_call_id":"c1","content":"output"}),
+            json!({"role":"user","content":"new"}),
         ];
         let out = reconstruct_window(&chain, incoming);
         let kinds: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
-        assert_eq!(kinds, vec!["user", "assistant", "tool", "user"], "без задвоения: {kinds:?}");
+        assert_eq!(kinds, vec!["user", "assistant", "tool", "user"], "no duplication: {kinds:?}");
     }
 
 
     #[test]
     fn reconstruct_window_rejects_foreign_dialog_same_key() {
-        // Два независимых диалога с одним prompt_cache_key (ключ маршрутизации,
-        // не id беседы): в чужом окне есть только старое эхо («привет»),
-        // хвоста цепочки нет — подмешивать цепочку нельзя, окно как есть.
+        // Two independent dialogues with one prompt_cache_key (routing key,
+        // not a conversation id): a foreign window only has an old echo ("hi"),
+        // The chain tail is missing — the chain must not be mixed in, window as is.
         let chain = vec![
-            json!({"role":"user","content":"привет"}),
-            json!({"role":"assistant","content":"развёрнутый ответ первого диалога"}),
-            json!({"role":"user","content":"продолжение первого диалога"}),
-            json!({"role":"assistant","content":"ещё ответ первого диалога"}),
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"assistant","content":"expanded answer from the first dialogue"}),
+            json!({"role":"user","content":"continuation of the first dialogue"}),
+            json!({"role":"assistant","content":"another answer from the first dialogue"}),
         ];
         let incoming = vec![
-            json!({"role":"user","content":"привет"}),
-            json!({"role":"assistant","content":"ок"}),
-            json!({"role":"user","content":"совсем другой вопрос"}),
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"assistant","content":"ok"}),
+            json!({"role":"user","content":"a completely different question"}),
         ];
         let out = reconstruct_window(&chain, incoming.clone());
-        assert_eq!(out, incoming, "чужой диалог не смешивается с цепочкой");
+        assert_eq!(out, incoming, "a foreign dialogue is not mixed with the chain");
     }
 
     #[test]
@@ -2537,7 +2537,7 @@ mod tests {
         let mut chains = ConvChains::default();
         let big = vec![json!({"role":"user","content":"x".repeat(CONV_CHAIN_MAX_BYTES + 10)})];
         chains.store("k", big);
-        assert!(chains.get("k").is_none(), "переросшая цепочка сброшена");
+        assert!(chains.get("k").is_none(), "the chain that outgrew its limit was reset");
         let small = vec![json!({"role":"user","content":"ok"})];
         chains.store("k", small.clone());
         assert_eq!(chains.get("k"), Some(&small));
@@ -2546,20 +2546,20 @@ mod tests {
 
     #[test]
     fn reconstruct_window_falls_back_on_rewritten_tool_output() {
-        // Тот же id вызова, но другой вывод — история переписана (rerun/edit):
-        // точное эхо хвоста не доказывает неизменность, доверяем окну клиента.
+        // Same call id, but different output — history rewritten (rerun/edit):
+        // Exact echo of the tail doesn't prove immutability, we trust the client window.
         let chain = vec![
             json!({"role":"user","content":"u"}),
             json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{}"}}]}),
-            json!({"role":"tool","tool_call_id":"c1","content":"старый вывод"}),
+            json!({"role":"tool","tool_call_id":"c1","content":"old output"}),
         ];
         let incoming = vec![
-            json!({"role":"tool","tool_call_id":"c1","content":"новый вывод"}),
+            json!({"role":"tool","tool_call_id":"c1","content":"new output"}),
             json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{}"}}]}),
-            json!({"role":"user","content":"дальше"}),
+            json!({"role":"user","content":"continue"}),
         ];
         let out = reconstruct_window(&chain, incoming.clone());
-        assert_eq!(out, incoming, "переписанный tool-output — fallback");
+        assert_eq!(out, incoming, "rewritten tool-output — fallback");
     }
 
     #[test]
@@ -2573,10 +2573,10 @@ mod tests {
         let incoming = vec![
             json!({"role":"assistant","content":"a2"}),
             json!({"role":"assistant","content":"a1"}),
-            json!({"role":"user","content":"новое"}),
+            json!({"role":"user","content":"new"}),
         ];
         let out = reconstruct_window(&chain, incoming.clone());
-        assert_eq!(out, incoming, "переставленные эхо — fallback");
+        assert_eq!(out, incoming, "rearranged echo — fallback");
     }
 
     #[tokio::test]
@@ -2593,8 +2593,8 @@ mod tests {
             let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
             shared.lock().await.push(parsed);
             let events = [
-                json!({"choices":[{"delta":{"reasoning_content":"развернутое рассуждение про ответ на приветствие, длинное"}}]}),
-                json!({"choices":[{"delta":{"content":"Ответ"},"finish_reason":"stop"}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"expanded reasoning about the response to the greeting, long"}}]}),
+                json!({"choices":[{"delta":{"content":"Response"},"finish_reason":"stop"}]}),
                 json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}),
             ];
             let mut out = String::new();
@@ -2618,23 +2618,23 @@ mod tests {
         let backend = test_backend(&format!("http://{addr}"));
         let turn1 = UnifiedTurnRequest {
             model: Some("m".into()),
-            messages: vec![msg("user", "привет")],
+            messages: vec![msg("user", "hi")],
             max_tokens: None,
             prompt_cache_key: Some("01a24ef3-615a-72b1-9801-e164d519f73f".into()),
             ..Default::default()
         };
         backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
 
-        // Ход 2 как у Codex: окно перекроено — вместо исходного «привет»
-        // мост-пересказ, потом точное эхо ответа, потом новый вопрос.
-        let mut bridge = msg("user", "ранее пользователь спросил привет");
-        bridge.text = "ранее пользователь спросил привет".into();
+        // Turn 2 as in Codex: the window is restructured — instead of the original "hi"
+        // a bridge retelling, then exact echo of the response, then a new question.
+        let mut bridge = msg("user", "previously the user asked hi");
+        bridge.text = "previously the user asked hi".into();
         let turn2 = UnifiedTurnRequest {
             model: Some("m".into()),
             messages: vec![
                 bridge,
-                msg("assistant", "Ответ"),
-                msg("user", "продолжай"),
+                msg("assistant", "Response"),
+                msg("user", "continue"),
             ],
             max_tokens: None,
             prompt_cache_key: Some("01a24ef3-615a-72b1-9801-e164d519f73f".into()),
@@ -2646,22 +2646,22 @@ mod tests {
         assert_eq!(bodies.len(), 2);
         let h1 = bodies[0]["messages"].as_array().unwrap();
         let h2 = bodies[1]["messages"].as_array().unwrap();
-        // Первые сообщения второго хода — точная копия первого хода плюс
-        // сгенерированный ответ: строгое append-only продолжение.
-        assert_eq!(h2.len(), h1.len() + 2, "chain + assistant + новый хвост: {h2:?}");
+        // First messages of turn 2 — exact copy of turn 1 plus
+        // the generated response: strict append-only continuation.
+        assert_eq!(h2.len(), h1.len() + 2, "chain + assistant + new tail: {h2:?}");
         for (i, m) in h1.iter().enumerate() {
-            assert_eq!(&h2[i], m, "префикс неизменен на позиции {i}");
+            assert_eq!(&h2[i], m, "prefix unchanged at position {i}");
         }
         assert_eq!(h2[h1.len()]["role"], "assistant");
-        assert_eq!(h2[h1.len()]["content"], "Ответ");
-        assert_eq!(h2[h1.len()]["reasoning_content"], "развернутое рассуждение про ответ на приветствие, длинное");
+        assert_eq!(h2[h1.len()]["content"], "Response");
+        assert_eq!(h2[h1.len()]["reasoning_content"], "expanded reasoning about the response to the greeting, long");
         let last = h2.last().unwrap();
         assert_eq!(last["role"], "user");
-        assert_eq!(last["content"], "продолжай", "новый вопрос в конце: {last:?}");
-        // Мост не попал в апстрим — он перекроенное старое.
+        assert_eq!(last["content"], "continue", "new question at the end: {last:?}");
+        // The bridge didn't make it upstream — it was a reworked version of the old one.
         assert!(
-            !h2.iter().any(|m| m["content"].as_str().unwrap_or("").contains("пересказ") || m["content"].as_str().unwrap_or("").contains("ранее пользователь")),
-            "мост выкинут: {h2:?}"
+            !h2.iter().any(|m| m["content"].as_str().unwrap_or("").contains("retelling") || m["content"].as_str().unwrap_or("").contains("previous user")),
+            "bridge thrown out: {h2:?}"
         );
     }
 
@@ -2679,7 +2679,7 @@ mod tests {
             let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
             shared.lock().await.push(parsed);
             let events = [
-                json!({"choices":[{"delta":{"content":"Ответ"},"finish_reason":"stop"}]}),
+                json!({"choices":[{"delta":{"content":"Answer"},"finish_reason":"stop"}]}),
                 json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}),
             ];
             let mut out = String::new();
@@ -2703,20 +2703,20 @@ mod tests {
         let backend = test_backend(&format!("http://{addr}"));
         let turn1 = UnifiedTurnRequest {
             model: Some("m".into()),
-            messages: vec![msg("user", "привет")],
+            messages: vec![msg("user", "hi")],
             max_tokens: None,
             prompt_cache_key: Some("01a24c78-be92-7de1-9eb5-3a4edf6c8b42".into()),
             ..Default::default()
         };
         backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
 
-        // Компакшн переписал всё: ничего известного — ход идёт как есть,
-        // цепочка пересобирается на новой основе и продолжает расти.
+        // Compaction rewrote everything: nothing known — the flow proceeds as is,
+        // the chain is reassembled on the new base and keeps growing.
         let turn2 = UnifiedTurnRequest {
             model: Some("m".into()),
             messages: vec![
-                msg("user", "Сжатое резюме беседы"),
-                msg("user", "дальше"),
+                msg("user", "Compressed conversation summary"),
+                msg("user", "go on"),
             ],
             max_tokens: None,
             prompt_cache_key: Some("01a24c78-be92-7de1-9eb5-3a4edf6c8b42".into()),
@@ -2727,11 +2727,11 @@ mod tests {
         let turn3 = UnifiedTurnRequest {
             model: Some("m".into()),
             messages: vec![
-                msg("user", "Сжатое резюме беседы"),
-                msg("assistant", "Ответ"),
-                msg("user", "дальше"),
-                msg("assistant", "Ответ"),
-                msg("user", "и ещё"),
+                msg("user", "Compressed conversation summary"),
+                msg("assistant", "Response"),
+                msg("user", "next"),
+                msg("assistant", "Response"),
+                msg("user", "and more"),
             ],
             max_tokens: None,
             prompt_cache_key: Some("01a24c78-be92-7de1-9eb5-3a4edf6c8b42".into()),
@@ -2742,10 +2742,10 @@ mod tests {
         let bodies = shared.lock().await;
         let h2 = bodies[1]["messages"].as_array().unwrap();
         let h3 = bodies[2]["messages"].as_array().unwrap();
-        assert_eq!(h2[0]["content"], "Сжатое резюме беседы", "переписанное окно прошло как есть");
+        assert_eq!(h2[0]["content"], "Compressed conversation summary", "the rewritten window passed unchanged");
         assert!(
             h3.len() >= h2.len(),
-            "после пересборки цепочка снова растёт: h2={} h3={}",
+            "after rebuilding the chain grows again: h2={} h3={}",
             h2.len(),
             h3.len()
         );
@@ -2753,30 +2753,30 @@ mod tests {
 
     #[test]
     fn anthropic_message_attaches_cache_control_to_last_block() {
-        let mut m = msg("user", "текст");
+        let mut m = msg("user", "text");
         m.cache_control = Some(json!({"type": "ephemeral"}));
         let v = anthropic_message(&m);
         let blocks = v["content"].as_array().unwrap();
         let last = blocks.last().unwrap();
-        assert_eq!(last["cache_control"], json!({"type": "ephemeral"}), "маркер на последнем блоке: {v:?}");
-        assert_eq!(last["text"], "текст");
+        assert_eq!(last["cache_control"], json!({"type": "ephemeral"}), "marker on the last block: {v:?}");
+        assert_eq!(last["text"], "text");
 
-        // Без маркера — поле не появляется вовсе.
-        let plain = anthropic_message(&msg("user", "текст"));
+        // Without a marker — the field never appears at all.
+        let plain = anthropic_message(&msg("user", "text"));
         assert!(plain["content"][0].get("cache_control").is_none());
     }
 
     #[test]
     fn cache_control_lands_on_the_block_client_marked() {
-        // Клиент пометил блок изображения, а текст идёт после него. Маркер
-        // должен остаться на изображении: иначе кэшируем и текст сверх
-        // запрошенного префикса и переплачиваем за запись.
+        // The client marked the image block, and text comes after it. The marker
+        // must stay on the image: otherwise we cache text beyond
+        // the requested prefix and overpay for writing it.
         let mut m = msg("user", "");
         m.images.push(crate::types::ImageAttachment {
             data: "AAA".into(),
             mime_type: "image/png".into(),
         });
-        m.text = "подпись после картинки".into();
+        m.text = "caption after the image".into();
         m.cache_control = Some(json!({"type": "ephemeral"}));
         m.cache_control_target = Some("image".into());
 
@@ -2786,15 +2786,15 @@ mod tests {
         assert_eq!(
             image["cache_control"],
             json!({"type": "ephemeral"}),
-            "маркер на помеченном блоке, а не на последнем: {v:?}"
+            "marker on the marked block, not on the last one: {v:?}"
         );
         let text = blocks.iter().find(|b| b["type"] == "text").unwrap();
-        assert!(text.get("cache_control").is_none(), "лишний блок не кэшируется");
+        assert!(text.get("cache_control").is_none(), "extra block is not cached");
 
-        // Неизвестный/отсутствующий тип — прежнее поведение (последний блок).
-        let mut fallback = msg("user", "текст");
+        // Unknown/missing type — previous behavior (last block).
+        let mut fallback = msg("user", "text");
         fallback.cache_control = Some(json!({"type": "ephemeral"}));
-        fallback.cache_control_target = Some("нет-такого".into());
+        fallback.cache_control_target = Some("no-such".into());
         let fv = anthropic_message(&fallback);
         assert_eq!(fv["content"][0]["cache_control"], json!({"type": "ephemeral"}));
     }
@@ -2807,16 +2807,16 @@ mod tests {
         };
         m.tool_results.push(crate::types::NormalizedToolResult {
             tool_use_id: "t1".into(),
-            text: "результат".into(),
+            text: "result".into(),
             is_error: false,
         });
-        m.text = "хвост".into();
+        m.text = "tail".into();
         m.cache_control = Some(json!({"type": "ephemeral"}));
         let v = anthropic_message(&m);
         let blocks = v["content"].as_array().unwrap();
         let last = blocks.last().unwrap();
         assert_eq!(last["cache_control"], json!({"type": "ephemeral"}));
-        // Маркер именно на последнем блоке (тексте), а не на tool_result.
+        // The marker is exactly on the last block (text), not on tool_result.
         assert!(blocks[0].get("cache_control").is_none());
     }
 
@@ -2833,7 +2833,7 @@ mod tests {
         ) -> impl axum::response::IntoResponse {
             let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
             shared.lock().await.push(parsed);
-            let out = "data: {\"choices\":[{\"delta\":{\"content\":\"ок\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+            let out = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
             ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], out)
         }
 
@@ -2850,7 +2850,7 @@ mod tests {
         let backend = test_backend(&format!("http://{addr}"));
         let mut turn = UnifiedTurnRequest {
             model: Some("m".into()),
-            messages: vec![msg("user", "привет")],
+            messages: vec![msg("user", "hello")],
             max_tokens: None,
             ..Default::default()
         };
@@ -2858,7 +2858,7 @@ mod tests {
         backend.run_turn("m", &turn, None, None).await.expect("turn");
 
         let bodies = shared.lock().await;
-        assert_eq!(bodies[0]["prompt_cache_key"], "conv-42", "ключ проброшен в тело: {:?}", bodies[0]);
+        assert_eq!(bodies[0]["prompt_cache_key"], "conv-42", "key passed through to the body: {:?}", bodies[0]);
     }
 
     #[test]

@@ -76,13 +76,13 @@ fn insert_home_isolation(env: &mut HashMap<String, Option<String>>, profile_dir:
     insert_env(env, "XDG_CACHE_HOME", profile_dir.join("xdg-cache").to_string_lossy().to_string());
 }
 
-/// Переменные окружения, которые дают CLI отдельное домашнее состояние для аккаунта.
-/// Для провайдеров с documented profile/home override используем его (наличие этих
-/// переменных проверено по строкам в бинарниках: CODEX_HOME, GROK_HOME, COPILOT_HOME,
-/// VIBE_HOME, OPENCODE_DB/XDG_DATA_HOME); поверх — всегда полная изоляция стандартных
-/// home/config/data locations как страховка: если vendor-переменная в конкретной
-/// версии CLI не сработает, файлы всё равно не попадут в реальный домашний каталог
-/// пользователя и не перезапишут вход основного профиля.
+/// Environment variables that give the CLI a separate home state for the account.
+/// For providers with documented profile/home override we use it (presence of these
+/// variables is verified by strings in the binaries: CODEX_HOME, GROK_HOME, COPILOT_HOME,
+/// VIBE_HOME, OPENCODE_DB/XDG_DATA_HOME); on top of that — always full isolation of the standard
+/// home/config/data locations as insurance: if the vendor variable doesn't work in a specific
+/// CLI version, the files still won't end up in the real home directory
+/// of the user and won't overwrite the input of the main profile.
 pub fn profile_env_overrides(provider: &str, account: &ProviderAccountConfig) -> HashMap<String, Option<String>> {
     let mut env = HashMap::new();
     let profile = PathBuf::from(&account.profile_dir);
@@ -105,10 +105,10 @@ pub fn profile_env_overrides(provider: &str, account: &ProviderAccountConfig) ->
         _ => {}
     }
 
-    // Агенты коммитят в рабочих репозиториях: без user.name/user.email git-пользователя
-    // из изолированного home коммит падает. Читаем реальный глобальный gitconfig
-    // пользователя напрямую — копия быстро устарела бы, а честной изоляции это не ломает:
-    // файл только читается, логин/пароли там не хранятся.
+    // Agents commit in the working repos: without user.name/user.email the git user
+    // from the isolated home the commit fails. Read the real global gitconfig
+    // of the user directly — a copy would get outdated quickly, and this doesn't break honest isolation:
+    // the file is only read, logins/passwords aren't stored there.
     if provider != "antigravity" {
         if let Some(real_home) = dirs::home_dir() {
             let gitconfig = real_home.join(".gitconfig");
@@ -134,9 +134,9 @@ pub fn prepare_profile_dirs(provider: &str, account: &ProviderAccountConfig) -> 
     Ok(())
 }
 
-/// Имена файлов, в которых CLI хранят machine/installation identity.
-/// Проверено по реальным профилям: gemini/antigravity пишет `installation_id`,
-/// grok пишет `agent_id` — оба 36-символьные UUID внутри домашней директории CLI.
+/// File names in which the CLI stores machine/installation identity.
+/// Verified against real profiles: gemini/antigravity writes `installation_id`,
+/// grok writes `agent_id` — both are 36-character UUIDs inside the CLI's home directory.
 const IDENTITY_ARTIFACT_NAMES: [&str; 2] = ["installation_id", "agent_id"];
 
 fn looks_like_uuid(content: &str) -> bool {
@@ -151,8 +151,8 @@ fn collect_identity_artifacts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) 
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        // Только реальные файлы/директории внутри профиля: симлинки пропускаем,
-        // чтобы никогда не выйти за пределы управляемой директории аккаунта.
+        // Only real files/directories inside the profile: symlinks are skipped,
+        // so that we never step outside the managed account directory.
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         if meta.is_symlink() {
             continue;
@@ -169,20 +169,20 @@ fn collect_identity_artifacts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) 
     }
 }
 
-/// Подмена machine-identity внутри управляемого профиля аккаунта.
+/// Machine-identity replacement inside the managed account profile.
 ///
-/// Семантика — стабильная машина на аккаунт, а не ротация на каждый запуск:
-/// для каждого файла-артефакта один раз генерируется случайный UUID, он
-/// запоминается в `.aipx-machine-ids` внутри профиля и дальше только
-/// *восстанавливается*, если CLI его перезаписал или перевыпустил. Аккаунт
-/// выглядит одной и той же физической машиной между перезапусками (постоянная
-/// смена machine-id — сама по себе бот-сигнал), а разные аккаунты получают
-/// разные идентификаторы, так что провайдер не связывает их между собой и с
-/// основной машиной пользователя.
+/// The semantics — a stable machine for the account, not rotation per run:
+/// for each file-artifact a random UUID is generated once, it
+/// is remembered in `.aipx-machine-ids` inside the profile and after that only
+/// *restored*, if the CLI overwrote or reissued it. The account
+/// looks like the same physical machine between restarts (constant
+/// machine-id changes are themselves a bot signal), while different accounts get
+/// different identifiers, so the provider doesn't link them to each other and to
+/// the user's main machine.
 ///
-/// Возвращает число перезаписанных файлов. Никогда не трогает ничего вне
-/// переданной директории профиля — дефолтный (неизолированный) профиль
-/// пользователя сюда не передают.
+/// Returns the number of overwritten files. Never touches anything outside
+/// the passed profile directory — the default (unisolated) user
+/// profile is not passed here.
 pub fn enforce_stable_profile_identity(profile_dir: &Path) -> usize {
     let store_path = profile_dir.join(".aipx-machine-ids");
     let mut assignments: Vec<(String, String)> = std::fs::read_to_string(&store_path)
@@ -236,12 +236,12 @@ pub fn enforce_stable_profile_identity(profile_dir: &Path) -> usize {
     rewritten
 }
 
-/// Перегенерация machine-identity профиля: забывает все сохранённые UUID и
-/// выписывает свежие для существующих артефактов. Аккаунт после этого выглядит
-/// новой машиной — например, если старый идентификатор скомпрометирован или
-/// пользователь хочет чистую историю. Артефакты, которых пока нет на диске,
-/// получат свежие UUID автоматически при первом появлении — стирание хранилища
-/// уже гарантирует, что ничего старого не восстановится.
+/// Regenerating the profile's machine-identity: forgets all saved UUIDs and
+/// issues fresh ones for existing artifacts. After this the account looks like
+/// a new machine — e.g. if the old identifier is compromised or
+/// the user wants a clean history. Artifacts not yet present on disk,
+/// will get fresh UUIDs automatically on first appearance — wiping the store
+/// already guarantees that nothing old will be restored.
 pub fn regenerate_profile_identity(profile_dir: &Path) -> usize {
     let _ = std::fs::remove_file(profile_dir.join(".aipx-machine-ids"));
     enforce_stable_profile_identity(profile_dir)
@@ -288,16 +288,16 @@ mod tests {
             enabled: true,
             managed: true,
         };
-        // Страховка против неработающих vendor-overrides: любой провайдер с
-        // managed-аккаунтами обязан получать изолированные home/data locations,
-        // иначе вход второго аккаунта перезапишет реальный логин пользователя.
+        // Guard against non-working vendor-overrides: any provider with
+        // managed accounts must get isolated home/data locations,
+        // otherwise the second account's entry will overwrite the user's real login.
         for provider in ["codex", "grok", "copilot", "mistral", "kimi", "hermes", "opencode", "devin", "cline", "cursor"] {
             let env = profile_env_overrides(provider, &acc);
             for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
                 let val = env.get(key).and_then(|v| v.as_deref());
                 assert!(
                     val.map(|v| v.starts_with(&acc.profile_dir)).unwrap_or(false),
-                    "{provider}: {key} должен указывать внутрь профиля, got {val:?}"
+                    "{provider}: {key} must point inside the profile, got {val:?}"
                 );
             }
         }
@@ -311,10 +311,10 @@ mod tests {
         let artifact = nested.join("installation_id");
         let original = uuid::Uuid::new_v4().to_string();
         std::fs::write(&artifact, &original).unwrap();
-        // Файл с тем же именем, но не UUID-содержимым — не трогаем.
+        // A file with the same name but not UUID content — leave alone.
         let odd = root.join("agent_id");
         std::fs::write(&odd, "not-a-uuid-content").unwrap();
-        // Случайный другой файл — не трогаем.
+        // A random other file — leave alone.
         let other = nested.join("settings.json");
         std::fs::write(&other, "{}").unwrap();
 
@@ -327,19 +327,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&odd).unwrap(), "not-a-uuid-content");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
 
-        // Повторный прогон — ничего не перезаписывает: машина стабильна.
+        // Re-run — nothing overwrites: the machine is stable.
         let rewritten2 = enforce_stable_profile_identity(&root);
         assert_eq!(rewritten2, 0);
         assert_eq!(std::fs::read_to_string(&artifact).unwrap(), stable);
 
-        // CLI перевыпустил свой id — подмена восстанавливает стабильный.
+        // CLI reissued its id — the replacement restores the stable one.
         let regenerated = uuid::Uuid::new_v4().to_string();
         std::fs::write(&artifact, &regenerated).unwrap();
         let rewritten3 = enforce_stable_profile_identity(&root);
         assert_eq!(rewritten3, 1);
         assert_eq!(std::fs::read_to_string(&artifact).unwrap(), stable);
 
-        // Другой профиль получает другой стабильный id.
+        // Another profile gets another stable id.
         let root2 = std::env::temp_dir().join(format!("aipx-idtest-{}", uuid::Uuid::new_v4()));
         let nested2 = root2.join("home").join(".gemini");
         std::fs::create_dir_all(&nested2).unwrap();
@@ -369,18 +369,18 @@ mod tests {
         assert_eq!(enforce_stable_profile_identity(&root), 1);
         let first = std::fs::read_to_string(&artifact).unwrap();
 
-        // Перегенерация обязана выдать другой UUID, а не восстановить старый.
+        // Regeneration must yield a different UUID, not restore the old one.
         assert_eq!(regenerate_profile_identity(&root), 1);
         let second = std::fs::read_to_string(&artifact).unwrap();
         assert_ne!(second, first, "regeneration must not reuse the previous machine id");
         assert!(looks_like_uuid(&second));
 
-        // После перегенерации машина снова стабильна.
+        // After regeneration the machine is stable again.
         assert_eq!(enforce_stable_profile_identity(&root), 0);
         assert_eq!(std::fs::read_to_string(&artifact).unwrap(), second);
 
-        // Даже если CLI перевыпустит id между перегенерацией и запуском —
-        // восстановится уже новый, а не исходный.
+        // Even if the CLI reissues the id between the regeneration and the run —
+        // it will already be restored to the new one, not the original.
         std::fs::write(&artifact, uuid::Uuid::new_v4().to_string()).unwrap();
         assert_eq!(enforce_stable_profile_identity(&root), 1);
         assert_eq!(std::fs::read_to_string(&artifact).unwrap(), second);

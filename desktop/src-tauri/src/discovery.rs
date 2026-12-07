@@ -58,10 +58,10 @@ fn openbot_platform_dir() -> &'static str {
     }
 }
 
-/// Имена бинарника Antigravity CLI при автоопределении: официальный бинарь
-/// Google называется `agy` (`agy.exe` на Windows), `antigravity` — shim-лаунчер
-/// в managed runtime и имя ранних версий CLI. Порядок важен: существующие
-/// установки `antigravity` находятся первыми, поведение не меняется.
+/// Antigravity CLI binary names for auto-detection: the official binary
+/// Google's is called `agy` (`agy.exe` on Windows), `antigravity` is a shim launcher
+/// in the managed runtime and the name of early CLI versions. Order matters: existing
+/// `antigravity` installations come first, behavior doesn't change.
 pub(crate) const ANTIGRAVITY_BINARY_NAMES: &[&str] = &["antigravity", "agy"];
 
 pub fn resolve_runtime_executable(

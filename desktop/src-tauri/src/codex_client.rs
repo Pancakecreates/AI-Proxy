@@ -40,10 +40,10 @@ struct TurnState {
     assistant_text: String,
     thinking_text: String,
     commentary_items: HashSet<String>,
-    /// Источник последней мысли (reasoning/commentary item). Каждый такой
-    /// item — законченный статус или секция: когда начинается следующий,
-    /// без разделителя его текст склеивается с предыдущим в одно предложение
-    /// («туда.Есть папка»), а markdown-рендерер клиента это уже не разорвёт.
+    /// Source of the last thought (reasoning/commentary item). Each such
+    /// item — a finished status or section: when the next one begins,
+    /// without a separator its text is glued to the previous one into a single sentence
+    /// («there. There is a folder»), and the client's markdown renderer can no longer split it apart.
     last_thinking_source: Option<String>,
     tool_activity: ToolActivityTracker,
     input_tokens: u64,
@@ -54,9 +54,9 @@ struct TurnState {
     done_tx: Option<oneshot::Sender<Result<(), String>>>,
 }
 
-/// Разделитель перед новой секцией мышления. Одиночный \n markdown
-/// схлопывает в пробел или вовсе выбрасывает, поэтому граница абзаца —
-/// пустая строка; недостающие переводы строк достраиваем до \n\n.
+/// Separator before a new reasoning section. A single \n in markdown
+/// collapses into a space or is dropped entirely, so the paragraph boundary —
+/// a blank line; missing newlines are padded up to \n\n.
 fn thinking_break(existing: &str) -> &'static str {
     if existing.is_empty() || existing.ends_with("\n\n") {
         ""
@@ -77,8 +77,8 @@ fn push_thinking(active: &mut TurnState, text: &str) {
     }
 }
 
-/// Переключает активный источник мышления: при смене item'а вставляет
-/// абзацную границу, чтобы статусы разных шагов не склеивались.
+/// Switches the active reasoning source: when the item changes it inserts
+/// a paragraph boundary so statuses of different steps don't get glued together.
 fn switch_thinking_source(active: &mut TurnState, key: &str) {
     if key.is_empty() || active.last_thinking_source.as_deref() == Some(key) {
         return;
@@ -96,7 +96,7 @@ pub struct CodexBackend {
     pub label: String,
     pub qualified_prefix: String,
     pub env_overrides: HashMap<String, Option<String>>,
-    /// Управляемая директория профиля аккаунта для ротации machine-identity.
+    /// Configurable account profile directory for rotating machine-identity.
     pub identity_profile_dir: Option<std::path::PathBuf>,
     settings: Arc<RwLock<AppSettings>>,
     log: LogFn,
@@ -115,8 +115,8 @@ pub struct CodexBackend {
     running_tools: Arc<Mutex<HashMap<String, ()>>>,
 }
 
-/// Пока инструмент выполняется (сборка, тесты, длинная команда), Codex
-/// законно молчит. На это время лимит тишины не ниже получаса.
+/// While the tool is running (build, tests, a long command), Codex
+/// is legitimately silent. The silence limit for this duration is no less than half an hour.
 const TOOL_IDLE_FLOOR_MS: u64 = 30 * 60_000;
 
 fn now_ms() -> u64 {
@@ -132,9 +132,9 @@ fn map_codex_sandbox(mode: DevinMode) -> (&'static str, &'static str) {
     }
 }
 
-/// Куда реально смотрит домашняя директория Codex у порождаемого процесса:
-/// явный CODEX_HOME из overrides, затем унаследованный из окружения приложения,
-/// иначе `<home>/.codex` с учётом home-изоляции managed-аккаунтов.
+/// Where the home Codex directory actually points for the spawned process:
+/// explicit CODEX_HOME from overrides, then inherited from the app's environment,
+/// otherwise `<home>/.codex`, accounting for home-isolation of managed accounts.
 fn effective_codex_home(env_overrides: &HashMap<String, Option<String>>) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     match env_overrides.get("CODEX_HOME") {
@@ -159,10 +159,10 @@ fn effective_codex_home(env_overrides: &HashMap<String, Option<String>>) -> Opti
     Some(base.join(".codex"))
 }
 
-/// Минимальный разбор config.toml Codex: верхнеуровневый `model_provider` и
-/// `base_url` его секции `[model_providers.<name>]`. Полноценный TOML-парсер
-/// не нужен — интересуют ровно два ключа; при любой неоднозначности честно
-/// отвечаем None (поведение как раньше, без переопределения).
+/// Minimal parse of Codex config.toml: top-level `model_provider` and
+/// `base_url` of its `[model_providers.<name>]` section. A full TOML parser
+/// is not needed — exactly two keys matter; on any ambiguity we honestly
+/// return None (same behavior as before, no override).
 fn parse_codex_provider_base_url(config_text: &str) -> Option<(String, String)> {
     fn unquote(v: &str) -> Option<String> {
         let v = v.trim();
@@ -223,7 +223,7 @@ fn parse_codex_provider_base_url(config_text: &str) -> Option<(String, String)> 
     Some((provider, url))
 }
 
-/// Порт, если URL указывает на loopback (127.0.0.1 / localhost / ::1).
+/// Port, if the URL points to loopback (127.0.0.1 / localhost / ::1).
 fn loopback_url_port(url: &str) -> Option<u16> {
     let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let authority = after_scheme.split('/').next()?;
@@ -244,12 +244,12 @@ fn loopback_url_port(url: &str) -> Option<u16> {
     port_s.trim().parse::<u16>().ok()
 }
 
-/// Если конфиг профиля Codex направляет провайдера обратно в сам прокси
-/// (пользователь осознанно направил интерактивный Codex через AI-Proxy),
-/// бэкенд зацикливается: model/list и все ходы возвращаются в прокси, а не в
-/// OpenAI. Возвращает имя зацикленного провайдера, чтобы процесс бэкенда
-/// хирургически переключить на прямой `openai` — интерактивный конфиг
-/// пользователя при этом не трогаем.
+/// If the Codex profile config routes the provider back to the proxy itself
+/// (the user deliberately routed interactive Codex through AI-Proxy),
+/// the backend self-loops: model/list and all turns return to the proxy, not to
+/// OpenAI. Returns the name of the self-looping provider so the backend process
+/// can be surgically switched to direct `openai` — the user's interactive config
+/// is left untouched in the meantime.
 fn detect_upstream_loop(codex_home: &std::path::Path, proxy_ports: &[u16]) -> Option<String> {
     let config = std::fs::read_to_string(codex_home.join("config.toml")).ok()?;
     let (provider, base_url) = parse_codex_provider_base_url(&config)?;
@@ -332,7 +332,7 @@ impl CodexBackend {
         (self.log)(
             "info",
             "codex",
-            &format!("Запуск {} app-server --listen stdio://", self.executable),
+            &format!("Running {} app-server --listen stdio://", self.executable),
         );
 
         let mut cmd = crate::procenv::hidden_tokio_command(&self.executable);
@@ -340,9 +340,9 @@ impl CodexBackend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // Разрыв петли: если конфиг этого профиля направляет Codex обратно в сам
-        // прокси, бэкенд обязан идти в OpenAI напрямую — иначе model/list и ходы
-        // реимпортируют собственный каталог прокси вместо моделей ChatGPT-плана.
+        // Breaking the loop: if this profile's config routes Codex back to the
+        // proxy itself, the backend must go to OpenAI directly — otherwise
+        // model/list and turns re-import the proxy's own catalog instead of ChatGPT-plan models.
         {
             let (proxy_ports, codex_home) = {
                 let s = self.settings.read().await;
@@ -357,8 +357,8 @@ impl CodexBackend {
                         "info",
                         "codex",
                         &format!(
-                            "Профиль направляет провайдера «{provider}» обратно в прокси — \
-                             процесс бэкенда переключён на прямой openai, конфиг пользователя не изменён"
+                            "The profile routes provider «{provider}» back to the proxy — \
+                             backend process is switched to direct openai, user config unchanged"
                         ),
                     );
                     cmd.args(["-c", "model_provider=\"openai\""]);
@@ -392,7 +392,7 @@ impl CodexBackend {
                         (self.log)(
                             "info",
                             "codex",
-                            &format!("Подмена идентификаторов: стабильный machine-id: обновлено файлов: {rotated}"),
+                            &format!("Identifier swap: stable machine-id: files updated: {rotated}"),
                         );
                     }
                 }
@@ -402,9 +402,9 @@ impl CodexBackend {
             .spawn()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("Не удалось запустить Codex: {}", crate::procenv::spawn_hint(&self.executable))
+                    format!("Failed to launch Codex: {}", crate::procenv::spawn_hint(&self.executable))
                 } else {
-                    format!("Не удалось запустить Codex: {e}")
+                    format!("Failed to launch Codex: {e}")
                 }
             })?;
         let stdin = child.stdin.take().ok_or("No stdin")?;
@@ -548,8 +548,8 @@ impl CodexBackend {
                 }
             }
             "item/reasoning/summaryPartAdded" => {
-                // Граница summary-part: абзацный разделитель, но не в начале
-                // потока — иначе первая секция открывается пустой строкой.
+                // summary-part boundary: paragraph separator, but not at the start
+                // of the stream — otherwise the first section opens with an empty line.
                 let br = thinking_break(&active.thinking_text);
                 if !br.is_empty() {
                     push_thinking(active, br);
@@ -743,7 +743,7 @@ impl CodexBackend {
             let mut st = self.proc_state.lock().await;
             let Some(stdin) = st.stdin.as_mut() else {
                 self.pending.lock().await.remove(&id);
-                return Err("Codex app-server не запущен".to_string());
+                return Err("Codex app-server is not running".to_string());
             };
             if let Err(e) = stdin.write_all(line.as_bytes()).await {
                 self.pending.lock().await.remove(&id);
@@ -753,10 +753,10 @@ impl CodexBackend {
 
         match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), rx).await {
             Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err("Codex канал RPC закрыт".to_string()),
+            Ok(Err(_)) => Err("Codex RPC channel closed".to_string()),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
-                Err(format!("Codex RPC \"{method}\" таймаут {timeout_ms}мс"))
+                Err(format!("Codex RPC \"{method}\" timeout {timeout_ms}ms"))
             }
         }
     }
@@ -814,10 +814,10 @@ impl CodexBackend {
                                     if !efforts.contains(&norm) {
                                         efforts.push(norm);
                                     }
-                                    // Первое wire-значение выигрывает: ultra нормализуется
-                                    // в тот же Max, что и max, иначе более поздний ultra
-                                    // затёр бы точное совпадение и клиент просил бы сильнее,
-                                    // чем выбрал.
+                                    // First wire value wins: ultra normalizes to the same Max
+                                    // as max, otherwise a later ultra would have erased the exact match
+                                    // and the client would have asked for something stronger
+                                    // than it chose.
                                     wire_map.entry(norm).or_insert_with(|| wire.to_string());
                                 }
                             }
@@ -1094,7 +1094,7 @@ impl CodexBackend {
                     self.interrupt_active_turn(&thread.thread_id).await;
                     self.active_turns.lock().await.remove(&thread.thread_id);
                     self.threads.lock().await.remove(&thread.thread_id);
-                    return Err("Запрос отменён пользователем".to_string());
+                    return Err("Request cancelled by the user".to_string());
                 }
             }
         } else {
@@ -1133,12 +1133,12 @@ impl CodexBackend {
                             let silent = now_ms().saturating_sub(last.load(Ordering::SeqCst));
                             if silent >= limit {
                                 let hint = if busy > 0 {
-                                    format!(", инструмент так и не завершился за {} мин", limit / 60_000)
+                                    format!(", the tool never completed within {} min", limit / 60_000)
                                 } else {
                                     String::new()
                                 };
                                 return Err(format!(
-                                    "Codex молчит {} с{hint}: похоже, зависло — попробуйте ещё раз",
+                                    "Codex has been silent {} s{hint}: looks like it hung — try again",
                                     silent / 1000
                                 ));
                             }
@@ -1153,7 +1153,7 @@ impl CodexBackend {
                 res = wait_fut => res,
                 _ = notify.cancelled() => {
                     self.interrupt_active_turn(&thread.thread_id).await;
-                    Err("Запрос отменён пользователем".to_string())
+                    Err("Request cancelled by user".to_string())
                 }
             }
         } else {
@@ -1265,7 +1265,7 @@ model_provider = "aiproxy"
 model = "claude-fable-acp-flex"
 
 [model_providers.aiproxy]
-base_url = "http://127.0.0.1:8788/v1" # комментарий не мешает
+base_url = "http://127.0.0.1:8788/v1" # comment doesn't get in the way
 wire_api = "responses"
 
 [model_providers.other]
@@ -1312,9 +1312,9 @@ base_url = "https://api.example.com/v1"
                 done_tx: Some(tx),
             },
         );
-        // Два commentary item'а — это два разных статуса агента. Раньше их
-        // дельты склеивались без единого разделителя («туда.Есть папка»),
-        // и markdown в клиенте уже не мог их разорвать.
+        // Two commentary items — these are two different agent statuses. Previously their
+        // deltas were glued together without any separator («there. There is a folder»),
+        // and the client's markdown could no longer break them apart.
         backend
             .handle_incoming(json!({
                 "method": "item/started",
@@ -1324,7 +1324,7 @@ base_url = "https://api.example.com/v1"
         backend
             .handle_incoming(json!({
                 "method": "item/agentMessage/delta",
-                "params": { "threadId": "thread-1", "itemId": "c1", "delta": "Первый статус." }
+                "params": { "threadId": "thread-1", "itemId": "c1", "delta": "First status." }
             }))
             .await;
         backend
@@ -1336,19 +1336,19 @@ base_url = "https://api.example.com/v1"
         backend
             .handle_incoming(json!({
                 "method": "item/agentMessage/delta",
-                "params": { "threadId": "thread-1", "itemId": "c2", "delta": "Второй статус." }
+                "params": { "threadId": "thread-1", "itemId": "c2", "delta": "Second status." }
             }))
             .await;
-        // продолжение того же item'а разделителя не добавляет
+        // a continuation of the same item doesn't add a separator
         backend
             .handle_incoming(json!({
                 "method": "item/agentMessage/delta",
-                "params": { "threadId": "thread-1", "itemId": "c2", "delta": " продолжается." }
+                "params": { "threadId": "thread-1", "itemId": "c2", "delta": " continues." }
             }))
             .await;
         let turns = backend.active_turns.lock().await;
         let st = turns.get("thread-1").unwrap();
-        assert_eq!(st.thinking_text, "Первый статус.\n\nВторой статус. продолжается.");
+        assert_eq!(st.thinking_text, "First status.\n\nSecond status. continues.");
     }
 
     #[test]
@@ -1374,7 +1374,7 @@ base_url = "https://api.example.com/v1"
             detect_upstream_loop(&dir, &[8787, 8788, 8789]),
             Some("aiproxy".to_string())
         );
-        // Другой локальный порт — не петля: может быть честный локальный сервер.
+        // A different local port — not a loop: it may be an honest local server.
         assert!(detect_upstream_loop(&dir, &[1234]).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1389,7 +1389,7 @@ base_url = "https://api.example.com/v1"
         )
         .unwrap();
         assert!(detect_upstream_loop(&dir, &[8787, 8788]).is_none());
-        // Отсутствующий конфиг — тоже не петля.
+        // A missing config — also not a loop.
         let missing = dir.join("nope");
         assert!(detect_upstream_loop(&missing, &[8788]).is_none());
         let _ = std::fs::remove_dir_all(&dir);

@@ -27,11 +27,11 @@ use std::time::Instant;
 use tokio::sync::{mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
-// Подпись-заглушка вынесена в types.rs: Anthropic thinking blocks несут
-// криптографическую подпись сервера. Прокси отдаёт клиенту настоящую подпись,
-// если её прислал upstream, а иначе заглушку — она синтаксически валидна для
-// клиентов, но при проксировании обратно в Anthropic-формат такие блоки
-// отбрасываются.
+// Stub signature moved out to types.rs: Anthropic thinking blocks carry
+// a cryptographic signature from the server. The proxy gives the client the real signature,
+// if upstream sent it, and otherwise a stub — it is syntactically valid for
+// clients, but when proxied back into the Anthropic format such blocks
+// are discarded.
 
 #[derive(Clone)]
 pub struct HttpSharedState {
@@ -111,7 +111,7 @@ async fn run_nonstreaming_turn(
     let result = match turn_task.await {
         Ok(result) => result,
         Err(err) => Err(RunTurnError::from(format!(
-            "Фоновая задача backend-turn завершилась с ошибкой: {err}"
+            "Background backend-turn task failed with an error: {err}"
         ))),
     };
     cancel_guard.disarm();
@@ -210,9 +210,9 @@ fn extract_anthropic_system(val: Option<&Value>) -> String {
     parts.join("\n\n").trim().to_string()
 }
 
-/// Результат разбора content'а Anthropic-сообщения: чистый текст без
-/// tool-маркеров плюс структурированные инструментные данные. Для executor
-/// бэкендов текст восстанавливается через NormalizedMessage::flattened_text.
+/// Parsing result of an Anthropic message's content: clean text without
+/// tool markers plus structured tool data. For backend executors text is restored
+/// via NormalizedMessage::flattened_text.
 #[derive(Default)]
 struct AnthropicContent {    text: String,
     images: Vec<ImageAttachment>,
@@ -223,22 +223,22 @@ struct AnthropicContent {    text: String,
     cache_control_target: Option<String>,
 }
 
-/// Пустой ход: клиент нажал Enter по пустому полю и прислал `.` (Claude Code
-/// подставляет точку как минимальный текст). Такой ход тащит полный контекст
-/// (у Devin это ~94k входных токенов) и ничего не делает — дешевле отсечь его
-/// до маршрутизации, чем оплачивать пустой ответ.
+/// Empty turn: the client pressed Enter on an empty field and sent `.` (Claude Code
+/// inserts a dot as minimal text). Such a turn drags the full context
+/// (for Devin that's ~94k input tokens) and does nothing — cheaper to cut it off
+/// before routing than to pay for an empty response.
 ///
-/// Отбраковываем только заведомо пустое: нет картинок, tool-блоков и текста
-/// длиннее пары символов. Короткие осмысленные ответы («да», «ок», «1»)
-/// проходят — они не превышают порог по длине только если это одна буква.
+/// We reject only definitely empty ones: no images, tool blocks, and text
+/// longer than a pair of characters. Short meaningful answers («yes», «ok», «1»)
+/// pass — they don't exceed the length threshold only if it's a single character.
 fn is_empty_turn_text(text: &str) -> bool {
     let t = text.trim();
     t.is_empty() || t == "." || t == ".." || t == "…"
 }
 
-/// Проверяет, что единственное содержательное сообщение — пустой ход.
-/// Возвращает true только для последнего user-сообщения с пустым текстом и без
-/// вложений: остальные сообщения истории на это решение не влияют.
+/// Checks that the only meaningful message is an empty turn.
+/// Returns true only for the last user message with empty text and no
+/// attachments: the rest of the history messages don't affect this decision.
 fn last_user_message_is_empty(raw_messages: &[Value]) -> bool {
     let Some(last) = raw_messages
         .iter()
@@ -254,7 +254,7 @@ fn last_user_message_is_empty(raw_messages: &[Value]) -> bool {
         return is_empty_turn_text(s);
     }
     let Some(arr) = content.as_array() else { return true };
-    // Любой блок, кроме текста, делает ход непустым: картинка, документ, tool.
+    // Any block other than text makes the turn non-empty: image, document, tool.
     for block in arr {
         let kind = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match kind {
@@ -285,8 +285,8 @@ fn normalize_anthropic_content(val: Option<&Value>) -> AnthropicContent {    let
     for block in arr {
         if let Some(cc) = block.get("cache_control") {
             out.cache_control = Some(cc.clone());
-            // Запоминаем тип блока: без него маркер придётся ставить на
-            // последний блок и кэшировать больше, чем просил клиент.
+            // Remember the block type: without it the marker will have to be set on
+            // the last block and cache more than the client asked for.
             out.cache_control_target = block
                 .get("type")
                 .and_then(|t| t.as_str())
@@ -362,7 +362,7 @@ fn normalize_anthropic_content(val: Option<&Value>) -> AnthropicContent {    let
     out
 }
 
-/// tools из Anthropic-запроса: массив {name, description?, input_schema}.
+/// tools from the Anthropic request: array of {name, description?, input_schema}.
 fn parse_anthropic_tools(val: Option<&Value>) -> Vec<NormalizedTool> {
     let mut out = Vec::new();
     let Some(arr) = val.and_then(|v| v.as_array()) else {
@@ -386,8 +386,8 @@ fn parse_anthropic_tools(val: Option<&Value>) -> Vec<NormalizedTool> {
     out
 }
 
-/// tools из OpenAI-запросов. Chat Completions кладёт описание внутрь
-/// function{}, Responses API — плоско рядом с type:"function".
+/// tools from OpenAI requests. Chat Completions nests the description inside
+/// function{}, Responses API — flat, next to type:"function".
 fn parse_openai_tools(val: Option<&Value>) -> Vec<NormalizedTool> {
     let mut out = Vec::new();
     let Some(arr) = val.and_then(|v| v.as_array()) else {
@@ -489,7 +489,7 @@ fn normalize_openai_content(val: Option<&Value>) -> (String, Vec<ImageAttachment
     (text_parts.join("\n\n").trim().to_string(), images)
 }
 
-/// Канонический (Anthropic-стиль) stop_reason в словарь OpenAI Chat.
+/// Canonical (Anthropic-style) stop_reason in the OpenAI Chat dictionary.
 fn openai_finish_reason(stop_reason: &str) -> &'static str {
     match stop_reason {
         "max_tokens" => "length",
@@ -579,12 +579,12 @@ async fn models_handler(
     }
 }
 
-/// Ищет instructions_template в локальном кэше каталога Codex
-/// (~/.codex/models_cache*.json). Codex сам скачивает этот каталог у OpenAI,
-/// поэтому текст всегда соответствует установленной у пользователя версии —
-/// и его не нужно встраивать в наше приложение. Родные slug'и OpenAI
-/// предпочтительнее прочих: они гарантированно порождены настоящим каталогом,
-/// а не нашим же эндпоинтом (Codex кэширует и его).
+/// Looks for instructions_template in the local Codex catalog cache
+/// (~/.codex/models_cache*.json). Codex itself downloads this catalog from OpenAI,
+/// so the text always matches the version installed on the user's side —
+/// and it doesn't need to be embedded in our app. OpenAI's native slugs
+/// preferred over the rest: they are guaranteed to be generated by this catalog,
+/// and not by our own endpoint (Codex caches that one too).
 fn extract_codex_instructions_template() -> Option<String> {
     let home = dirs::home_dir()?;
     let entries = std::fs::read_dir(home.join(".codex")).ok()?;
@@ -608,8 +608,8 @@ fn extract_codex_instructions_template() -> Option<String> {
             else {
                 continue;
             };
-            // Агентские инструкции Codex — длинный документ; короткие строки
-            // это не они.
+            // Codex agent instructions — a long document; short lines
+            // are not them.
             if tpl.len() < 5_000 {
                 continue;
             }
@@ -935,8 +935,8 @@ async fn anthropic_messages_handler(
             let mut latest_in = 0u64;
             let mut latest_out = 0u64;
             let mut partial = PartialUsage::default();
-            // Настоящая подпись thinking-блока от upstream'а; consume'ится
-            // при закрытии блока, вместо неё — заглушка.
+            // The real signature of the upstream thinking block; consumed
+            // when the block is closed, instead of it — a stub.
             let mut thinking_sig: Option<String> = None;
             let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -994,10 +994,10 @@ async fn anthropic_messages_handler(
                 )));
             };
 
-            // Завершённый вызов инструмента уходит цельным tool_use блоком:
-            // start с id/name, одна input_json_delta с собранными аргументами,
-            // stop. Прогрессивной сборки аргументов нет — upstream-парсер
-            // отдаёт вызов уже целиком.
+            // A completed tool call goes out as a whole tool_use block:
+            // start with id/name, one input_json_delta with the collected args,
+            // stop. No progressive argument assembly — the upstream parser
+            // gives the call already whole.
             let emit_tool_use = |sse_tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
                                  next_idx: &mut usize,
                                  active_type: &mut Option<&'static str>,
@@ -1277,9 +1277,9 @@ async fn openai_chat_handler(
                 sys_parts.push(text);
             }
         } else if role == "tool" {
-            // Результат инструмента — отдельное сообщение в OpenAI-формате;
-            // нормализуется в user-сообщение с tool_results, склейка в одно
-            // происходит на сериализации в Anthropic-формат.
+            // The tool result — a separate message in OpenAI format;
+            // normalized into a user message with tool_results, merging into one
+            // happens during serialization to Anthropic format.
             messages.push(NormalizedMessage {
                 role: "user".to_string(),
                 text: String::new(),
@@ -1322,9 +1322,9 @@ async fn openai_chat_handler(
             } else {
                 Vec::new()
             };
-            // reasoning_content клиента (нестандартное, но распространённое
-            // поле DeepSeek/OpenRouter/vLLM) — проксируем в thinking-блоки,
-            // дальше external-бэкенд вернёт его апстриму как есть.
+            // the client's reasoning_content (non-standard, but widely used
+            // DeepSeek/OpenRouter/vLLM field) — we proxy it into thinking blocks,
+            // then the external backend will return it upstream as-is.
             let mut thinking_blocks = Vec::new();
             if role == "assistant" {
                 let reasoning = m
@@ -1350,8 +1350,8 @@ async fn openai_chat_handler(
                             .cloned()
                     })
                 });
-            // OpenAI-формат не задаёт тип блока для маркера: он ставится на
-            // само сообщение. Пустой target означает «на последний блок».
+            // The OpenAI format doesn't set a block type for the marker: it's set on
+            // the message itself. An empty target means «to the last block».
             messages.push(NormalizedMessage {
                 role: if role == "assistant" { "assistant" } else { "user" }.to_string(),
                 text,
@@ -1753,16 +1753,16 @@ async fn openai_chat_handler(
     }
 }
 
-/// Машина состояния сборки Responses SSE-стрима.
+/// State machine for assembling the Responses SSE stream.
 ///
-/// codex-core роутит reasoning-дельты позиционно: они попадают в UI только
-/// когда открыт reasoning output item (response.output_item.added с
-/// type=reasoning), а сами дельты без summary_index парсер молча дропает.
-/// Мышление поэтому нельзя просто кидать в стрим — его надо оборачивать в
-/// отдельный reasoning item по спеке. Мышление, пришедшее после начала текста
-/// (interleaving в агентских бэкендах), буферизуем: два item'а одновременно
-/// открытыми держать нельзя, поэтому позднее мышление уходит отдельным
-/// reasoning item'ом после закрытия message.
+/// codex-core routes reasoning deltas positionally: they reach the UI only
+/// when a reasoning output item is open (response.output_item.added with
+/// type=reasoning), and the parser silently drops the deltas themselves lacking summary_index.
+/// Thinking therefore can't just be dumped into the stream — it must be wrapped into
+/// a separate reasoning item per the spec. Thinking that arrives after text has started
+/// (interleaving in agent backends) we buffer: two items can't be held open at once,
+/// so later thinking goes out as a separate
+/// reasoning item after the message is closed.
 struct ResponsesStreamAssembler {
     next_index: u32,
     rs_base: String,
@@ -1831,10 +1831,10 @@ impl ResponsesStreamAssembler {
         }));
     }
 
-    /// Закрывает текущую summary-part и открывает следующую внутри того же
-    /// reasoning item'а. Бэкенды делят мышление на секции (статусы, шаги,
-    /// инструменты) — у настоящих OpenAI-моделей каждая такая секция идёт
-    /// отдельной part, и клиент рендерит их раздельными блоками.
+    /// Closes the current summary part and opens the next one inside the same
+    /// reasoning item. Backends split thinking into sections (statuses, steps,
+    /// tools) — in real OpenAI models each such section goes
+    /// separate part, and the client renders them as separate blocks.
     fn advance_reasoning_part(&mut self, emit: &dyn Fn(&str, Value)) {
         self.close_current_part(emit);
         self.rs_summary_index += 1;
@@ -1960,11 +1960,11 @@ impl ResponsesStreamAssembler {
         self.push_reasoning_text(chunk, emit);
     }
 
-    /// Кладёт текст в открытый reasoning item, деля его на summary-part'ы
-    /// по абзацным границам (\n\n): производители мышления (комментарии
-    /// codex, статусные мысли Devin, строки инструментов) выставляют пустую
-    /// строку ровно на семантических seam'ах, поэтому каждая секция едет
-    /// отдельной part — как у настоящих OpenAI reasoning summary.
+    /// Puts the text into an open reasoning item, splitting it into summary-parts
+    /// at paragraph boundaries (\n\n): thinking producers (comments
+    /// from codex, Devin status thoughts, tool lines) emit an empty
+    /// line exactly at semantic seams, so each section travels
+    /// in a separate part — like real OpenAI reasoning summaries.
     fn push_reasoning_text(&mut self, text: &str, emit: &dyn Fn(&str, Value)) {
         let mut rest = text;
         loop {
@@ -1972,15 +1972,15 @@ impl ResponsesStreamAssembler {
                 Some(pos) => {
                     let (segment, tail) = rest.split_at(pos);
                     self.emit_reasoning_segment(segment, emit);
-                    // схлопываем серию пустых строк в одну границу part'а
+                    // collapse a run of empty lines into one part boundary
                     let mut t = &tail[2..];
                     while let Some(stripped) = t.strip_prefix('\n') {
                         t = stripped;
                     }
                     if t.is_empty() {
-                        // Граница в самом конце чанка: применить её сейчас
-                        // нек к чему, но терять нельзя — следующий текст
-                        // обязан начать новую part, иначе секции склеятся.
+                        // Boundary at the very end of the chunk: apply it now
+                        // to nothing, but it can't be lost — the next text
+                        // must start a new part, otherwise sections will glue together.
                         if !self.rs_part_text.trim().is_empty() {
                             self.rs_pending_break = true;
                         }
@@ -2041,10 +2041,10 @@ impl ResponsesStreamAssembler {
         }));
     }
 
-    /// function_call — самостоятельный output item по спеке Responses API.
-    /// Upstream-парсер отдаёт вызов целиком, поэтому аргументы едут одной
-    /// дельтой. Открытые reasoning/message закрываются перед ним: два item'а
-    /// одновременно открытыми держать нельзя.
+    /// function_call — a standalone output item per the Responses API spec.
+    /// Upstream parser returns the call whole, so arguments travel as a single
+    /// delta. Open reasoning/message items are closed before it: two items
+    /// can't be open at the same time.
     fn on_tool_use(&mut self, id: &str, name: &str, input_json: &str, emit: &dyn Fn(&str, Value)) {
         self.saw_tool_call = true;
         if self.rs_open {
@@ -2098,10 +2098,10 @@ impl ResponsesStreamAssembler {
         self.done_items.push((idx, item));
     }
 
-    /// Закрывает всё открытое в конце хода. Message item гарантированно
-    /// существует — иначе клиенту не из чего собирать ответ. Исключение —
-    /// чисто инструментальный ответ: там message пуст бы, а function_call
-    /// item'ы уже есть.
+    /// Closes everything open at the end of the turn. Message item is guaranteedly
+    /// exists — otherwise the client has nothing to build the answer from. Exception —
+    /// purely tool answer: there message would be empty, while function_call
+    /// item(s) are already present.
     fn finish(&mut self, assistant_text: &str, emit: &dyn Fn(&str, Value)) {
         if self.rs_open {
             self.close_reasoning(emit);
@@ -2114,9 +2114,9 @@ impl ResponsesStreamAssembler {
         }
     }
 
-    /// Позднее мышление уходит отдельным reasoning item'ом после message:
-    /// события идут подряд, но это валидный по спеке поток — клиент покажет
-    /// trailing-секцию reasoning, а контент не теряется.
+    /// Extended thinking goes as a separate reasoning item after the message:
+    /// events follow one after another, but it's a valid stream per the spec — the client will show
+    /// the trailing reasoning section, and content won't be lost.
     fn flush_late_reasoning(&mut self, emit: &dyn Fn(&str, Value)) {
         if self.late_rs_text.is_empty() {
             return;
@@ -2193,9 +2193,9 @@ async fn openai_responses_handler(
                         messages.push(m);
                     }
                 } else if item_type == "function_call" {
-                    // Вызов инструмента — отдельный item в Responses API. Склейка
-                    // подряд идущих вызовов в одно assistant-сообщение происходит
-                    // при сериализации в Anthropic-формат.
+                    // Tool call — a separate item in the Responses API. Merging consecutive
+                    // calls into one assistant message happens
+                    // during serialization into the Anthropic format.
                     let mut m = empty_msg("assistant");
                     m.tool_calls.push(NormalizedToolCall {
                         id: item
@@ -2230,9 +2230,9 @@ async fn openai_responses_handler(
         }
     }
     if messages.is_empty() {
-        // Пустой `input` (клиент нажал Enter) не подменяем на «Continue.»:
-        // это тот же пустой ход, что и `.` в Messages API, и он стоил бы
-        // полного контекста впустую.
+        // An empty `input` (the client pressed Enter) is not replaced with «Continue.»:
+        // it's the same empty turn as `.` in the Messages API, and it would waste
+        // the full context.
         return openai_error(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
@@ -2254,9 +2254,9 @@ async fn openai_responses_handler(
             .and_then(|r| r.get("effort"))
             .and_then(|v| v.as_str()),
     );
-    // Скоростной тир приходит top-level полем service_tier — так codex-core
-    // сериализует выбор скорости в Responses API. Облачные тиры OpenAI
-    // (auto/default/flex/priority) скоростью не являются и игнорируются.
+    // Speed tier comes as a top-level field service_tier — that's how codex-core
+    // serializes the speed choice in the Responses API. OpenAI cloud tiers
+    // (auto/default/flex/priority) aren't speeds and are ignored.
     let requested_speed = parsed
         .get("service_tier")
         .or_else(|| parsed.get("serviceTier"))
@@ -2417,8 +2417,8 @@ async fn openai_responses_handler(
                 "type": "response.created",
                 "response": { "id": resp_id_bg, "object": "response", "created_at": created_at, "status": "in_progress", "model": model_label_bg, "output": [] }
             }));
-            // Message item не открываем заранее: если первым придёт мышление,
-            // reasoning item должен встать на output_index 0 до него.
+            // Don't open the Message item in advance: if reasoning comes first,
+            // the reasoning item must take output_index 0 before it.
 
             let mut asm = ResponsesStreamAssembler::new(msg_id_bg.clone(), &resp_id_bg);
             let cancel_token = crate::cancel::CancelToken::new();
@@ -2508,10 +2508,10 @@ async fn openai_responses_handler(
                     let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else if latest_out > 0 { latest_out } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
                     let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
-                    // Терминальные per-item события спеки Responses API. Без них
-                    // Codex не собирает ответ из стрима: он ждёт done-событий,
-                    // а не только итогового снимка в response.completed. Раньше
-                    // их синтезировал внешний python-шим между Codex и нами.
+                    // Terminal per-item events are a Responses API spec. Without them
+                    // Codex doesn't assemble the answer from the stream: it waits for done events,
+                    // not just the final snapshot in response.completed. Previously
+                    // they were synthesized by an external python shim between Codex and us.
                     asm.finish(&res.assistant_text, &emit);
                     asm.flush_late_reasoning(&emit);
                     let output_items = asm.into_output_items();
@@ -2624,24 +2624,24 @@ mod tests {
 
     #[test]
     fn empty_turn_is_detected_but_real_short_replies_pass() {
-        // Claude Code шлёт `.` когда жмут Enter по пустому полю: такой ход
-        // тащит полный контекст (~94k токенов у Devin) и должен отсекаться.
+        // Claude Code sends `.` when Enter is pressed on an empty field: such a turn
+        // drags the full context (~94k tokens for Devin) and should be cut off.
         for empty in ["", "   ", ".", "..", "…", " . "] {
             let msgs = json!([{ "role": "user", "content": empty }]);
             assert!(
                 last_user_message_is_empty(msgs.as_array().unwrap()),
-                "должен считаться пустым: {empty:?}"
+                "should count as empty: {empty:?}"
             );
         }
-        // Осмысленные короткие ответы не трогаем.
-        for real in ["да", "ок", "1", "hi", ".нет"] {
+        // We leave meaningful short answers alone.
+        for real in ["yes", "ok", "1", "hi", ".no"] {
             let msgs = json!([{ "role": "user", "content": real }]);
             assert!(
                 !last_user_message_is_empty(msgs.as_array().unwrap()),
-                "не должен считаться пустым: {real:?}"
+                "should not count as empty: {real:?}"
             );
         }
-        // Вложения и tool-блоки делают ход непустым.
+        // Attachments and tool blocks make a turn non-empty.
         let with_image = json!([{ "role": "user", "content": [
             { "type": "text", "text": "." },
             { "type": "image", "source": { "type": "base64", "data": "AAA" } }
@@ -2651,10 +2651,10 @@ mod tests {
             { "type": "tool_result", "tool_use_id": "t1", "content": "ok" }
         ]}]);
         assert!(!last_user_message_is_empty(with_tool.as_array().unwrap()));
-        // Проверяется именно последнее user-сообщение, а не первое.
+        // It's the last user message that's checked, not the first.
         let history = json!([
-            { "role": "user", "content": "нормальный запрос" },
-            { "role": "assistant", "content": "ответ" },
+            { "role": "user", "content": "normal request" },
+            { "role": "assistant", "content": "response" },
             { "role": "user", "content": "." }
         ]);
         assert!(last_user_message_is_empty(history.as_array().unwrap()));
@@ -2664,34 +2664,34 @@ mod tests {
     #[test]
     fn anthropic_content_captures_cache_control() {
         let content = json!([
-            { "type": "text", "text": "блок без маркера" },
-            { "type": "text", "text": "помеченный", "cache_control": { "type": "ephemeral" } }
+            { "type": "text", "text": "block without marker" },
+            { "type": "text", "text": "marked", "cache_control": { "type": "ephemeral" } }
         ]);
         let c = normalize_anthropic_content(Some(&content));
         assert_eq!(c.cache_control, Some(json!({"type": "ephemeral"})));
-        assert_eq!(c.text, "блок без маркера\n\nпомеченный");
+        assert_eq!(c.text, "block without marker\n\nmarked");
 
-        // Строковый content и контент без маркеров — None.
-        let plain = json!([{ "type": "text", "text": "просто" }]);
+        // String content and content without markers — None.
+        let plain = json!([{ "type": "text", "text": "just text" }]);
         assert_eq!(normalize_anthropic_content(Some(&plain)).cache_control, None);
-        let s = json!("просто строка");
+        let s = json!("just a string");
         assert_eq!(normalize_anthropic_content(Some(&s)).cache_control, None);
     }
 
     #[test]
     fn anthropic_system_cache_control_extracted() {
         let sys = json!([
-            { "type": "text", "text": "часть 1" },
-            { "type": "text", "text": "часть 2", "cache_control": { "type": "ephemeral" } }
+            { "type": "text", "text": "part 1" },
+            { "type": "text", "text": "part 2", "cache_control": { "type": "ephemeral" } }
         ]);
         assert_eq!(
             extract_anthropic_system_cache_control(Some(&sys)),
             Some(json!({"type": "ephemeral"}))
         );
-        // Строковый system и system без маркера — None.
-        let plain_str = json!("просто строка");
+        // String system and system without a marker — None.
+        let plain_str = json!("just a string");
         assert_eq!(extract_anthropic_system_cache_control(Some(&plain_str)), None);
-        let plain_arr = json!([{ "type": "text", "text": "без маркера" }]);
+        let plain_arr = json!([{ "type": "text", "text": "no marker" }]);
         assert_eq!(extract_anthropic_system_cache_control(Some(&plain_arr)), None);
     }
 
@@ -2710,12 +2710,12 @@ mod tests {
     #[test]
     fn anthropic_content_parses_structured_tool_blocks() {
         let content = json!([
-            { "type": "thinking", "thinking": "мысль", "signature": "sig1" },
-            { "type": "text", "text": "посмотрю" },
+            { "type": "thinking", "thinking": "thought", "signature": "sig1" },
+            { "type": "text", "text": "I'll take a look" },
             { "type": "tool_use", "id": "toolu_1", "name": "Read", "input": { "path": "a.rs" } }
         ]);
         let c = normalize_anthropic_content(Some(&content));
-        assert_eq!(c.text, "посмотрю");
+        assert_eq!(c.text, "I'll take a look");
         assert_eq!(c.tool_calls.len(), 1);
         assert_eq!(c.tool_calls[0].id, "toolu_1");
         assert_eq!(c.tool_calls[0].input_json, "{\"path\":\"a.rs\"}");
@@ -2735,7 +2735,7 @@ mod tests {
     fn flattened_text_reconstructs_tool_markers_for_executors() {
         let mut m = NormalizedMessage {
             role: "assistant".into(),
-            text: "смотрю".into(),
+            text: "watching".into(),
             ..Default::default()
         };
         m.tool_calls.push(NormalizedToolCall {
@@ -2744,7 +2744,7 @@ mod tests {
             input_json: "{\"cmd\":\"ls\"}".into(),
         });
         let flat = m.flattened_text();
-        assert!(flat.contains("смотрю"));
+        assert!(flat.contains("watching"));
         assert!(flat.contains("[Tool Call: Bash]"));
         assert!(flat.contains("{\"cmd\":\"ls\"}"));
 
@@ -2810,38 +2810,38 @@ mod tests {
     #[test]
     fn assembler_thinking_first_emits_spec_reasoning_item() {
         let (events, items) = collect_stream(|asm, emit| {
-            asm.on_thinking("думаю ", emit);
-            asm.on_thinking("глубже", emit);
-            asm.on_text("ответ", emit);
+            asm.on_thinking("thinking ", emit);
+            asm.on_thinking("deeper", emit);
+            asm.on_text("answer", emit);
         });
         let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
         let rs_added = names.iter().position(|n| *n == "response.output_item.added").unwrap();
         assert_eq!(events[rs_added].1["item"]["type"], "reasoning");
         assert_eq!(events[rs_added].1["output_index"], 0);
-        // у reasoning-айтема обязателен summary-массив — иначе serde в codex-core его не разберёт
+        // the reasoning item requires a summary array — otherwise serde in codex-core won't parse it
         assert!(events[rs_added].1["item"]["summary"].is_array());
-        // дельта мышления несёт summary_index/item_id/output_index — без summary_index
-        // codex-core молча дропает событие, мышление никогда не дойдёт до UI
+        // the thinking delta carries summary_index/item_id/output_index — without summary_index
+        // codex-core silently drops the event, and thinking never reaches the UI
         let delta = events.iter().find(|(n, _)| n == "response.reasoning_summary_text.delta").unwrap();
         assert_eq!(delta.1["summary_index"], 0);
         assert!(delta.1["item_id"].is_string());
         assert!(delta.1["output_index"].is_number());
-        // message идёт после reasoning и на следующем индексе
+        // the message follows reasoning and gets the next index
         let msg_added = events.iter().enumerate()
             .filter(|(_, (n, _))| *n == "response.output_item.added")
             .nth(1).unwrap();
         assert_eq!(msg_added.1.1["item"]["type"], "message");
         assert_eq!(msg_added.1.1["output_index"], 1);
-        // в итоговом output reasoning предшествует message, summary не пустой
+        // in the final output, reasoning precedes the message, and the summary is non-empty
         assert_eq!(items[0]["type"], "reasoning");
-        assert_eq!(items[0]["summary"][0]["text"], "думаю глубже");
+        assert_eq!(items[0]["summary"][0]["text"], "thinking deeper");
         assert_eq!(items[1]["type"], "message");
     }
 
     #[test]
     fn assembler_text_only_keeps_message_at_zero() {
         let (events, items) = collect_stream(|asm, emit| {
-            asm.on_text("просто ответ", emit);
+            asm.on_text("just the answer", emit);
         });
         assert!(events.iter().all(|(n, _)| !n.contains("reasoning")));
         assert_eq!(items.len(), 1);
@@ -2853,15 +2853,15 @@ mod tests {
     #[test]
     fn assembler_late_thinking_becomes_trailing_reasoning_item() {
         let (events, items) = collect_stream(|asm, emit| {
-            asm.on_text("сначала текст", emit);
-            asm.on_thinking("поздняя мысль", emit);
+            asm.on_text("text first", emit);
+            asm.on_thinking("late thought", emit);
         });
-        // позднее мышление не лезет в открытый message, а уходит отдельным reasoning-айтемом после него
+        // late thinking doesn't enter the open message, but becomes a separate reasoning item after it
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["type"], "message");
         assert_eq!(items[1]["type"], "reasoning");
-        assert_eq!(items[1]["summary"][0]["text"], "поздняя мысль");
-        // оба output_item.done присутствуют, порядок индексов монотонный
+        assert_eq!(items[1]["summary"][0]["text"], "late thought");
+        // both output_item.done present, index order is monotonic
         let done_indices: Vec<u64> = events.iter()
             .filter(|(n, _)| *n == "response.output_item.done")
             .map(|(_, v)| v["output_index"].as_u64().unwrap())
@@ -2879,48 +2879,48 @@ mod tests {
     #[test]
     fn assembler_paragraph_boundaries_split_summary_parts() {
         let (events, items) = collect_stream(|asm, emit| {
-            asm.on_thinking("первый шаг", emit);
-            asm.on_thinking("\n\nвторой шаг", emit);
-            asm.on_text("ответ", emit);
+            asm.on_thinking("first step", emit);
+            asm.on_thinking("\n\nsecond step", emit);
+            asm.on_text("answer", emit);
         });
-        // каждая секция мышления — отдельная summary-part с растущим индексом,
-        // как у настоящих OpenAI reasoning summary: клиент рендерит их раздельно
+        // each thinking section is a separate summary-part with a growing index,
+        // like real OpenAI reasoning summary: the client renders them separately
         let indices: Vec<u64> = events.iter()
             .filter(|(n, _)| n == "response.reasoning_summary_text.delta")
             .map(|(_, v)| v["summary_index"].as_u64().unwrap())
             .collect();
-        assert_eq!(indices, vec![0, 1], "дельты секций должны идти в разные part'ы: {indices:?}");
+        assert_eq!(indices, vec![0, 1], "section deltas must go into different parts: {indices:?}");
         assert_eq!(items[0]["type"], "reasoning");
         let parts: Vec<&str> = items[0]["summary"].as_array().unwrap()
             .iter().map(|p| p["text"].as_str().unwrap()).collect();
-        assert_eq!(parts, vec!["первый шаг", "второй шаг"]);
+        assert_eq!(parts, vec!["first step", "second step"]);
     }
 
     #[test]
     fn assembler_trailing_boundary_applies_to_next_chunk() {
         let (_events, items) = collect_stream(|asm, emit| {
-            // строка инструмента заканчивается пустой строкой — граница в конце
-            // чанка не должна теряться, следующий статус идёт в новую part
+            // the tool line ends with an empty line — the boundary at the end
+            // of a chunk must not be lost, the next status goes into a new part
             asm.on_thinking("\n\n[Codex tool] Run ls...\n\n", emit);
-            asm.on_thinking("Смотрю на экран", emit);
-            asm.on_text("ответ", emit);
+            asm.on_thinking("Looking at the screen", emit);
+            asm.on_text("answer", emit);
         });
         let parts: Vec<&str> = items[0]["summary"].as_array().unwrap()
             .iter().map(|p| p["text"].as_str().unwrap()).collect();
-        assert_eq!(parts, vec!["[Codex tool] Run ls...", "Смотрю на экран"], "parts: {parts:?}");
-        // ведущая граница в начале потока не порождает пустую первую секцию
+        assert_eq!(parts, vec!["[Codex tool] Run ls...", "Looking at the screen"], "parts: {parts:?}");
+        // leading boundary at the start of the stream does not spawn an empty first section
         assert!(!parts[0].is_empty());
     }
 
     #[test]
     fn assembler_collapsed_blank_runs_make_one_boundary() {
         let (_events, items) = collect_stream(|asm, emit| {
-            asm.on_thinking("один\n\n\n\n\nдва", emit);
-            asm.on_text("ответ", emit);
+            asm.on_thinking("one\n\n\n\n\ntwo", emit);
+            asm.on_text("response", emit);
         });
         let parts: Vec<&str> = items[0]["summary"].as_array().unwrap()
             .iter().map(|p| p["text"].as_str().unwrap()).collect();
-        assert_eq!(parts, vec!["один", "два"]);
+        assert_eq!(parts, vec!["one", "two"]);
     }
 
     fn make_test_state(api_key: Option<String>) -> HttpSharedState {
@@ -3138,9 +3138,9 @@ mod tests {
         }
     }
 
-    /// Внешний мок-апстрим, который завершает ответ: контент, finish и usage.
-    /// Нужен для проверки терминальных событий успешного стрима — hanging-
-    /// апстрим никогда не доходит до response.completed.
+    /// External mock upstream that completes the response: content, finish and usage.
+    /// Needed to check terminal events of a successful stream — a hanging-
+    /// upstream never reaches response.completed.
     async fn start_completing_upstream() -> std::net::SocketAddr {
         use axum::{routing::{get, post}, Json as AxumJson, Router as AxumRouter};
 
@@ -3154,8 +3154,8 @@ mod tests {
 
         async fn completions() -> impl axum::response::IntoResponse {
             let events = [
-                json!({"choices":[{"delta":{"content":"При"}}]}),
-                json!({"choices":[{"delta":{"content":"вет"},"finish_reason":"stop"}]}),
+                json!({"choices":[{"delta":{"content":"He"}}]}),
+                json!({"choices":[{"delta":{"content":"llo"},"finish_reason":"stop"}]}),
                 json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}}),
             ];
             let mut body = String::new();
@@ -3262,8 +3262,8 @@ mod tests {
             .expect("stream did not finish")
             .unwrap();
 
-        // Codex собирает ответ из done-событий, поэтому они обязаны идти в
-        // потоке строго перед response.completed и в порядке спеки.
+        // Codex assembles the response from done-events, so they must be sent in
+        // the stream strictly before response.completed and in spec order.
         let pos_text_done = body.find("response.output_text.done").expect("no output_text.done");
         let pos_part_done = body.find("response.content_part.done").expect("no content_part.done");
         let pos_item_done = body.find("response.output_item.done").expect("no output_item.done");
@@ -3272,11 +3272,11 @@ mod tests {
             pos_text_done < pos_part_done && pos_part_done < pos_item_done && pos_item_done < pos_completed,
             "terminal events out of order: text={pos_text_done} part={pos_part_done} item={pos_item_done} completed={pos_completed}"
         );
-        // done-события несут финальное состояние, а не пустышки: иначе клиент
-        // соберёт пустой ответ.
+        // done-events carry the final state, not empty placeholders: otherwise the client
+        // would assemble an empty response.
         let part_pos = body[pos_part_done..].find("\"part\"").map(|p| pos_part_done + p).expect("no part payload");
         let part_tail: String = body[part_pos..].chars().take(200).collect();
-        assert!(part_tail.contains("Привет"), "content_part.done missing final text: {part_tail}");
+        assert!(part_tail.contains("Hello"), "content_part.done missing final text: {part_tail}");
 
         server.abort();
     }

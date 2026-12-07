@@ -46,7 +46,7 @@ const status = {
   backends: [
     { key: "devin", kind: "devin", label: "Devin CLI", ready: true, modelsCount: 6, activeSessions: 1, error: null, executable: "devin.exe" },
     { key: "codex", kind: "codex", label: "Codex CLI", ready: true, modelsCount: 4, activeSessions: 1, error: null, executable: "codex.exe" },
-    { key: "grok", kind: "grok", label: "Grok CLI", ready: false, modelsCount: 2, activeSessions: 0, error: "Требуется вход", executable: "grok.exe" },
+    { key: "grok", kind: "grok", label: "Grok CLI", ready: false, modelsCount: 2, activeSessions: 0, error: "Sign-in required", executable: "grok.exe" },
   ],
 } as unknown as ProxyRuntimeStatus;
 
@@ -65,7 +65,7 @@ const settings = {
   },
   providerAccounts: {
     codex: [
-      { id: "cdx-1", label: "личный", profileDir: "C:/profiles/cdx-1", enabled: true, managed: true },
+      { id: "cdx-1", label: "personal", profileDir: "C:/profiles/cdx-1", enabled: true, managed: true },
     ],
   },
   cwd: "C:\\Users\\Admin\\projects",
@@ -160,24 +160,24 @@ const usage = {
 } as unknown as UsageSummary;
 
 const models = [
-  { id: "flex", name: "flex", displayName: "Flex", gatewayId: "claude-fable-acp-flex", description: "Умная маршрутизация по цене и задаче", backendKey: "flex", backendKind: "flex", backendLabel: "AI Proxy", nativeId: "flex", qualifiedId: "flex", brand: "flex", maxInputTokens: 1000000, maxTokens: 8192, supportedEfforts: ["low", "medium", "high"], supportedSpeeds: [], isFree: false, supportsImages: true },
-  { id: "adaptive", name: "adaptive", displayName: "Devin Adaptive", gatewayId: "devin-adaptive", description: "Автоматический выбор", backendKey: "devin", backendKind: "devin", backendLabel: "Devin CLI", nativeId: "adaptive", qualifiedId: "devin/adaptive", brand: "devin", maxInputTokens: 200000, maxTokens: 8192, supportedEfforts: ["low", "medium", "high"], supportedSpeeds: [], isFree: false, supportsImages: true },
+  { id: "flex", name: "flex", displayName: "Flex", gatewayId: "claude-fable-acp-flex", description: "Smart routing by price and task", backendKey: "flex", backendKind: "flex", backendLabel: "AI Proxy", nativeId: "flex", qualifiedId: "flex", brand: "flex", maxInputTokens: 1000000, maxTokens: 8192, supportedEfforts: ["low", "medium", "high"], supportedSpeeds: [], isFree: false, supportsImages: true },
+  { id: "adaptive", name: "adaptive", displayName: "Devin Adaptive", gatewayId: "devin-adaptive", description: "Automatic selection", backendKey: "devin", backendKind: "devin", backendLabel: "Devin CLI", nativeId: "adaptive", qualifiedId: "devin/adaptive", brand: "devin", maxInputTokens: 200000, maxTokens: 8192, supportedEfforts: ["low", "medium", "high"], supportedSpeeds: [], isFree: false, supportsImages: true },
   { id: "gpt-5", name: "gpt-5", displayName: "GPT-5", gatewayId: "codex-gpt-5", description: "Codex flagship", backendKey: "codex", backendKind: "codex", backendLabel: "Codex CLI", nativeId: "gpt-5", qualifiedId: "codex/gpt-5", brand: "openai", maxInputTokens: 400000, maxTokens: 16384, supportedEfforts: ["low", "medium", "high"], supportedSpeeds: [], isFree: false, supportsImages: true },
   { id: "grok-4", name: "grok-4", displayName: "Grok 4", gatewayId: "grok-grok-4", description: "xAI", backendKey: "grok", backendKind: "grok", backendLabel: "Grok CLI", nativeId: "grok-4", qualifiedId: "grok/grok-4", brand: "xai", maxInputTokens: 131072, maxTokens: 8192, supportedEfforts: [], supportedSpeeds: [], isFree: false, supportsImages: false },
 ] as unknown as BackendModelEntry[];
 
 const now = Date.now();
 const requestLogs = [
-  { id: 1, requestId: "req_8f21", protocol: "anthropic", accountLabel: "dev@example.com", backendKey: "devin", model: "claude-sonnet-5-5", resolvedModel: "devin-adaptive", effort: "high", status: 200, inputTokens: 18420, outputTokens: 3120, cacheReadTokens: 12000, latencyMs: 23309, costUsd: 0, apiEquivalentUsd: 0.0412, usageSource: "measured", promptPreview: "Отрефактори модуль роутинга", responsePreview: "Готово. Разделил resolve_target на два шага…", error: null, createdAt: new Date(now - 60_000).toISOString() },
-  { id: 2, requestId: "req_8f20", protocol: "openai", accountLabel: "work@example.com", backendKey: "codex", model: "gpt-5", resolvedModel: "gpt-5", effort: "medium", status: 200, inputTokens: 9200, outputTokens: 1880, cacheReadTokens: 0, latencyMs: 8400, costUsd: 0, apiEquivalentUsd: 0.0204, usageSource: "measured", promptPreview: "Напиши тест на таймаут", responsePreview: "Тест добавлен", error: null, createdAt: new Date(now - 240_000).toISOString() },
-  { id: 3, requestId: "req_8f1e", protocol: "anthropic", accountLabel: "dev@example.com", backendKey: "devin", model: "hydrogen", resolvedModel: "devin-adaptive", effort: "max", status: 502, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, latencyMs: 61000, costUsd: 0, apiEquivalentUsd: 0, usageSource: "none", promptPreview: "Проверь сборку", responsePreview: null, error: "Модель hydrogen недоступна у выбранного аккаунта", createdAt: new Date(now - 900_000).toISOString() },
+  { id: 1, requestId: "req_8f21", protocol: "anthropic", accountLabel: "dev@example.com", backendKey: "devin", model: "claude-sonnet-5-5", resolvedModel: "devin-adaptive", effort: "high", status: 200, inputTokens: 18420, outputTokens: 3120, cacheReadTokens: 12000, latencyMs: 23309, costUsd: 0, apiEquivalentUsd: 0.0412, usageSource: "measured", promptPreview: "Refactor the routing module", responsePreview: "Done. Split resolve_target into two steps…", error: null, createdAt: new Date(now - 60_000).toISOString() },
+  { id: 2, requestId: "req_8f20", protocol: "openai", accountLabel: "work@example.com", backendKey: "codex", model: "gpt-5", resolvedModel: "gpt-5", effort: "medium", status: 200, inputTokens: 9200, outputTokens: 1880, cacheReadTokens: 0, latencyMs: 8400, costUsd: 0, apiEquivalentUsd: 0.0204, usageSource: "measured", promptPreview: "Write a test for the timeout", responsePreview: "Test added", error: null, createdAt: new Date(now - 240_000).toISOString() },
+  { id: 3, requestId: "req_8f1e", protocol: "anthropic", accountLabel: "dev@example.com", backendKey: "devin", model: "hydrogen", resolvedModel: "devin-adaptive", effort: "max", status: 502, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, latencyMs: 61000, costUsd: 0, apiEquivalentUsd: 0, usageSource: "none", promptPreview: "Check the build", responsePreview: null, error: "Model hydrogen unavailable for the selected account", createdAt: new Date(now - 900_000).toISOString() },
 ] as unknown as import("./types").RequestLogEntry[];
 
 const appLogs = [
-  { id: 1, level: "info", source: "proxy", message: "Шлюз запущен на 127.0.0.1:8787", createdAt: new Date(now - 3600_000).toISOString() },
-  { id: 2, level: "warn", source: "acp", message: "grok: ожидание входа в аккаунт", createdAt: new Date(now - 1800_000).toISOString() },
+  { id: 1, level: "info", source: "proxy", message: "Gateway started on 127.0.0.1:8787", createdAt: new Date(now - 3600_000).toISOString() },
+  { id: 2, level: "warn", source: "acp", message: "grok: waiting for account sign-in", createdAt: new Date(now - 1800_000).toISOString() },
   { id: 3, level: "info", source: "router", message: "devin/adaptive → adaptive", createdAt: new Date(now - 600_000).toISOString() },
-  { id: 4, level: "error", source: "router", message: "Модель hydrogen недоступна у выбранного аккаунта", createdAt: new Date(now - 900_000).toISOString() },
+  { id: 4, level: "error", source: "router", message: "Model hydrogen unavailable for the selected account", createdAt: new Date(now - 900_000).toISOString() },
 ] as unknown as import("./types").AppLogEntry[];
 
 const quotaReports = [
@@ -203,8 +203,8 @@ const quotaReports = [
     error: null,
     verificationUrl: null,
     windows: [
-      { label: "5 часов", usedPercent: 41, remainingPercent: 59, resetsAt: new Date(now + 3_600_000).toISOString() },
-      { label: "Неделя", usedPercent: 18, remainingPercent: 82, resetsAt: new Date(now + 86_400_000).toISOString() },
+      { label: "5 hours", usedPercent: 41, remainingPercent: 59, resetsAt: new Date(now + 3_600_000).toISOString() },
+      { label: "Week", usedPercent: 18, remainingPercent: 82, resetsAt: new Date(now + 86_400_000).toISOString() },
     ],
   },
 ] as unknown as import("./types").AccountQuotaReport[];
@@ -241,13 +241,13 @@ const tauriInvoke = async (cmd: string) => {
 };
 
 const NAV = [
-  { id: "overview", label: "Шлюзы", icon: LayoutDashboard },
-  { id: "chat", label: "Тест-чат", icon: MessageSquare },
-  { id: "models", label: "Модели", icon: Boxes },
-  { id: "accounts", label: "Аккаунты и CLI", icon: KeyRound },
-  { id: "usage", label: "Траты", icon: BarChart3 },
-  { id: "logs", label: "Логи", icon: ScrollText },
-  { id: "settings", label: "Настройки", icon: SettingsIcon },
+  { id: "overview", label: "Gateways", icon: LayoutDashboard },
+  { id: "chat", label: "Test chat", icon: MessageSquare },
+  { id: "models", label: "Models", icon: Boxes },
+  { id: "accounts", label: "Accounts & CLI", icon: KeyRound },
+  { id: "usage", label: "Spend", icon: BarChart3 },
+  { id: "logs", label: "Logs", icon: ScrollText },
+  { id: "settings", label: "Settings", icon: SettingsIcon },
 ];
 
 const view = params.get("view") ?? "overview";
