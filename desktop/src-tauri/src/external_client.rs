@@ -222,7 +222,7 @@ fn looks_like_uuid(k: &str) -> bool {
 /// sit before the old), discard them. The tail after the last known one —
 /// new, append it. If there's no known one at all (compaction rewrote everything,
 /// other branch) — window as is, chain will be rebuilt from scratch after the turn.
-fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
+fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> (Vec<Value>, bool) {
     let known: std::collections::HashSet<String> = chain.iter().map(canonical_msg).collect();
     // The anchor can only be the echo of one of the latest messages in the chain:
     // a continuing dialogue always carries the tail of recent turns. An old echo
@@ -257,10 +257,10 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
         }
     }
     let Some(anchor) = last_known else {
-        return incoming;
+        return (incoming, false);
     };
     if !substantive && matches.len() < 2 {
-        return incoming;
+        return (incoming, false);
     }
     // History rewritten (edit/rerun) if the same call id occurs
     // with other arguments or output: an exact echo of the tail is then a lie about
@@ -301,7 +301,7 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
                     .unwrap_or("");
                 if let Some(orig) = chain_calls.get(id) {
                     if *orig != canonical_json_str(args) {
-                        return incoming;
+                        return (incoming, false);
                     }
                 }
             }
@@ -310,7 +310,7 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
             if let Some(id) = m.get("tool_call_id").and_then(|x| x.as_str()) {
                 if let Some(orig) = chain_outputs.get(id) {
                     if *orig != m.get("content").and_then(|x| x.as_str()).unwrap_or("") {
-                        return incoming;
+                        return (incoming, false);
                     }
                 }
             }
@@ -327,7 +327,7 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
     for m in &incoming {
         if let Some(pos) = chain_pos.get(&canonical_msg(m)) {
             if *pos < last_pos {
-                return incoming;
+                return (incoming, false);
             }
             last_pos = *pos;
         }
@@ -355,7 +355,7 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
         }
         out.push(m);
     }
-    out
+    (out, true)
 }
 
 /// Backend for a third-party OpenAI-compatible API: model list from /models,
@@ -731,9 +731,37 @@ impl ExternalBackend {
                     .as_deref()
                     .filter(|k| self.cfg.conversation_memory && !k.is_empty() && looks_like_uuid(k))
                 {
+                    let short_key: String = key.chars().take(8).collect();
                     if let Ok(chains) = self.conv_chains.lock() {
                         if let Some(chain) = chains.get(key) {
-                            messages = reconstruct_window(chain, messages);
+                            let chain_len = chain.len();
+                            let window_len = messages.len();
+                            let (rebuilt, reconstructed) = reconstruct_window(chain, messages);
+                            messages = rebuilt;
+                            if reconstructed {
+                                (self.log)(
+                                    "info",
+                                    &self.key,
+                                    &format!(
+                                        "Chain {short_key}: window of {window_len} reconstructed into {} messages (chain had {chain_len}) — upstream stays append-only",
+                                        messages.len()
+                                    ),
+                                );
+                            } else {
+                                (self.log)(
+                                    "info",
+                                    &self.key,
+                                    &format!(
+                                        "Chain {short_key}: no anchor in window of {window_len} (rewrite/rerun or foreign dialogue) — falling back to the client window, cache broken for this turn"
+                                    ),
+                                );
+                            }
+                        } else {
+                            (self.log)(
+                                "info",
+                                &self.key,
+                                &format!("Chain {short_key}: new dialogue, starting append-only chain"),
+                            );
                         }
                     }
                     chain_base = Some((key.to_string(), messages.clone()));
@@ -897,6 +925,28 @@ impl ExternalBackend {
                 if let Ok(mut chains) = self.conv_chains.lock() {
                     chains.store(&key, msgs);
                 }
+            }
+        }
+        if let Ok(turn) = &result {
+            let u = &turn.usage;
+            if u.cache_read_tokens > 0 {
+                let total = u.input_tokens + u.cache_read_tokens;
+                (self.log)(
+                    "info",
+                    &self.key,
+                    &format!(
+                        "Upstream cache hit: {} of {total} prompt tokens read from cache ({}% — only {} read cold)",
+                        u.cache_read_tokens,
+                        u.cache_read_tokens * 100 / total.max(1),
+                        u.input_tokens
+                    ),
+                );
+            } else if u.measured {
+                (self.log)(
+                    "info",
+                    &self.key,
+                    &format!("Upstream cache miss: all {} prompt tokens read cold", u.input_tokens),
+                );
             }
         }
         result
@@ -2467,7 +2517,7 @@ mod tests {
             json!({"role":"assistant","content":"answer1","reasoning_content":"long reasoning about question number one, more than forty characters"}),
             json!({"role":"user","content":"question2"}),
         ];
-        let out = reconstruct_window(&chain, incoming);
+        let (out, _) = reconstruct_window(&chain, incoming);
         let roles_text: Vec<String> = out
             .iter()
             .map(|m| format!("{}:{}", m["role"].as_str().unwrap(), m["content"].as_str().unwrap_or("")))
@@ -2488,7 +2538,7 @@ mod tests {
         let incoming = vec![
             json!({"role":"user","content":"all rewritten compactly"}),
         ];
-        let out = reconstruct_window(&chain, incoming.clone());
+        let (out, _) = reconstruct_window(&chain, incoming.clone());
         assert_eq!(out, incoming, "no anchor — window as is, chain will be reassembled");
     }
 
@@ -2506,7 +2556,7 @@ mod tests {
             json!({"role":"tool","tool_call_id":"c1","content":"output"}),
             json!({"role":"user","content":"new"}),
         ];
-        let out = reconstruct_window(&chain, incoming);
+        let (out, _) = reconstruct_window(&chain, incoming);
         let kinds: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(kinds, vec!["user", "assistant", "tool", "user"], "no duplication: {kinds:?}");
     }
@@ -2528,7 +2578,7 @@ mod tests {
             json!({"role":"assistant","content":"ok"}),
             json!({"role":"user","content":"a completely different question"}),
         ];
-        let out = reconstruct_window(&chain, incoming.clone());
+        let (out, _) = reconstruct_window(&chain, incoming.clone());
         assert_eq!(out, incoming, "a foreign dialogue is not mixed with the chain");
     }
 
@@ -2558,7 +2608,7 @@ mod tests {
             json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{}"}}]}),
             json!({"role":"user","content":"continue"}),
         ];
-        let out = reconstruct_window(&chain, incoming.clone());
+        let (out, _) = reconstruct_window(&chain, incoming.clone());
         assert_eq!(out, incoming, "rewritten tool-output — fallback");
     }
 
@@ -2575,7 +2625,7 @@ mod tests {
             json!({"role":"assistant","content":"a1"}),
             json!({"role":"user","content":"new"}),
         ];
-        let out = reconstruct_window(&chain, incoming.clone());
+        let (out, _) = reconstruct_window(&chain, incoming.clone());
         assert_eq!(out, incoming, "rearranged echo — fallback");
     }
 
