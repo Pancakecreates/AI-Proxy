@@ -128,6 +128,7 @@ export interface ExternalProviderConfig {
   proxyUrl: string | null;
   extraHeaders: Record<string, string>;
   maxOutputTokens: number | null;
+  conversationMemory?: boolean;
 }
 
 export interface AppSettings {

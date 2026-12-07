@@ -45,6 +45,7 @@ interface DraftState {
   proxyMode: ProxyMode;
   proxyUrl: string;
   maxOutputTokens: number | null;
+  conversationMemory: boolean;
   extraHeadersText: string;
 }
 
@@ -58,6 +59,7 @@ const emptyDraft = (): DraftState => ({
   proxyMode: "inherit",
   proxyUrl: "",
   maxOutputTokens: null,
+  conversationMemory: false,
   extraHeadersText: "",
 });
 
@@ -90,6 +92,7 @@ function draftFromConfig(cfg: ExternalProviderConfig): DraftState {
     proxyMode: cfg.proxyMode,
     proxyUrl: cfg.proxyUrl ?? "",
     maxOutputTokens: cfg.maxOutputTokens,
+    conversationMemory: cfg.conversationMemory ?? false,
     extraHeadersText: headersToText(cfg.extraHeaders ?? {}),
   };
 }
@@ -130,6 +133,7 @@ function configFromDraft(draft: DraftState, enabled: boolean): ExternalProviderC
     proxyUrl: draft.proxyUrl.trim() || null,
     extraHeaders: parseHeaders(draft.extraHeadersText),
     maxOutputTokens: draft.maxOutputTokens && draft.maxOutputTokens > 0 ? draft.maxOutputTokens : null,
+    conversationMemory: draft.conversationMemory,
   };
 }
 
@@ -351,6 +355,20 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
                 max={200000}
                 step={1024}
               />
+            </label>
+            <label className="flex items-start gap-2 pt-5">
+              <input
+                type="checkbox"
+                checked={draft.conversationMemory}
+                onChange={(e) => setDraft({ ...draft, conversationMemory: e.target.checked })}
+                className="mt-0.5"
+              />
+              <span className="text-xs text-[var(--fg-muted)]">
+                {t("Память диалогов")}{" "}
+                <span className="text-[var(--fg-subtle)]">
+                  {t("(append-only история для префиксного кэша; перестраивает запросы, включайте осознанно)")}
+                </span>
+              </span>
             </label>
             <label className="block">
               <span className="mb-1 block text-xs text-[var(--fg-muted)]">
