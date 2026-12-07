@@ -731,9 +731,26 @@ impl ExternalBackend {
                     .as_deref()
                     .filter(|k| self.cfg.conversation_memory && !k.is_empty() && looks_like_uuid(k))
                 {
+                    let short_key: String = key.chars().take(8).collect();
                     if let Ok(chains) = self.conv_chains.lock() {
                         if let Some(chain) = chains.get(key) {
+                            let chain_len = chain.len();
+                            let window_len = messages.len();
                             messages = reconstruct_window(chain, messages);
+                            (self.log)(
+                                "info",
+                                &self.key,
+                                &format!(
+                                    "Chain {short_key}: window of {window_len} reconstructed into {} messages (chain had {chain_len}) — upstream stays append-only",
+                                    messages.len()
+                                ),
+                            );
+                        } else {
+                            (self.log)(
+                                "info",
+                                &self.key,
+                                &format!("Chain {short_key}: new dialogue, starting append-only chain"),
+                            );
                         }
                     }
                     chain_base = Some((key.to_string(), messages.clone()));
@@ -897,6 +914,28 @@ impl ExternalBackend {
                 if let Ok(mut chains) = self.conv_chains.lock() {
                     chains.store(&key, msgs);
                 }
+            }
+        }
+        if let Ok(turn) = &result {
+            let u = &turn.usage;
+            if u.cache_read_tokens > 0 {
+                let total = u.input_tokens + u.cache_read_tokens;
+                (self.log)(
+                    "info",
+                    &self.key,
+                    &format!(
+                        "Upstream cache hit: {} of {total} prompt tokens read from cache ({}% — only {} read cold)",
+                        u.cache_read_tokens,
+                        u.cache_read_tokens * 100 / total.max(1),
+                        u.input_tokens
+                    ),
+                );
+            } else if u.measured {
+                (self.log)(
+                    "info",
+                    &self.key,
+                    &format!("Upstream cache miss: all {} prompt tokens read cold", u.input_tokens),
+                );
             }
         }
         result
