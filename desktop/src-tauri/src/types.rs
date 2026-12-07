@@ -223,9 +223,9 @@ pub struct AntigravityAccountConfig {
     pub managed: bool,
 }
 
-/// Изолированный профиль входа для CLI-провайдера.
-/// profile_dir — корень состояния аккаунта; для Antigravity это geminiDir,
-/// для остальных провайдеров каталог, на который указывает provider-specific HOME/DB переменная.
+/// Isolated login profile for the CLI provider.
+/// profile_dir — the account state root; for Antigravity this is geminiDir,
+/// for other providers the directory pointed to by the provider-specific HOME/DB variable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderAccountConfig {
@@ -315,22 +315,22 @@ pub struct ExternalProviderConfig {
     pub proxy_url: Option<String>,
     #[serde(default)]
     pub extra_headers: HashMap<String, String>,
-    /// Лимит max_tokens в запросах к провайдеру.
-    /// 0 или пусто — без лимита: значение клиента передаётся как есть; если
-    /// клиент его не задал, поле не отправляется вовсе (OpenAI) или берётся
-    /// большой резерв 64000 (Anthropic требует число всегда).
+    /// max_tokens limit in requests to the provider.
+    /// 0 or empty — no limit: the client value is passed as-is; if
+    /// the client hasn't set it, the field isn't sent at all (OpenAI) or a
+    /// large fallback of 64000 is used (Anthropic always requires a number).
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
-    /// Память диалогов (append-only цепочки по UUID prompt_cache_key).
-    /// Opt-in: перестраивает историю апстрима, поэтому прозрачность прокси
-    /// нарушается осознанно и только для этого провайдера. Имеет смысл для
-    /// апстримов с точным префиксным кэшем при клиентах, перекраивающих окно.
+    /// Conversation memory (append-only chains by UUID prompt_cache_key).
+    /// Opt-in: rebuilds upstream history, so proxy transparency
+    /// is intentionally broken, and only for this provider. Makes sense for
+    /// upstreams with exact prefix caching when clients rewrite the window.
     #[serde(default)]
     pub conversation_memory: bool,
 }
 
-/// Режим подмены идентификаторов машины для провайдера или аккаунта.
-/// Inherit — решение уровнем ниже (аккаунт → провайдер → выключено).
+/// Machine identifier spoofing mode for the provider or account.
+/// Inherit — decided one level below (account → provider → disabled).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum IdentityMode {
@@ -340,9 +340,9 @@ pub enum IdentityMode {
     Disabled,
 }
 
-/// Сетевые переопределения для конкретного CLI-провайдера или аккаунта.
-/// Прокси: Inherit — использовать глобальный, Disabled — всегда напрямую,
-/// Custom — свой адрес. Подмена идентификаторов: Inherit — как уровнем выше.
+/// Network overrides for a specific CLI provider or account.
+/// Proxy: Inherit — use the global one, Disabled — always direct,
+/// Custom — its own address. ID spoofing: Inherit — same as one level above.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderProxyConfig {
@@ -363,19 +363,19 @@ pub struct ModelPricing {
     pub billable: bool,
 }
 
-/// Куда направлять трафик, попавший под правило локального прокси-маршрутизатора.
+/// Where to route traffic caught by a local proxy router rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RouteAction {
-    /// Туннелировать через upstream-прокси (подменяется внешний IP).
+    /// Tunnel through the upstream proxy (external IP is spoofed).
     Proxy,
-    /// Соединять напрямую, минуя upstream.
+    /// Connect directly, bypassing upstream.
     Direct,
 }
 
-/// Одно правило маршрутизации локального forward-прокси.
-/// pattern — точный хост (`api.openai.com`) или wildcard-суффикс (`*.openai.com`,
-/// покрывает и сам домен, и все поддомены).
+/// One local forward-proxy routing rule.
+/// pattern — exact host (`api.openai.com`) or wildcard suffix (`*.openai.com`,
+/// covering both the domain itself and all its subdomains).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteRule {
@@ -390,10 +390,10 @@ fn default_route_action_proxy() -> RouteAction {
     RouteAction::Proxy
 }
 
-/// Стартовый набор правил: API-домены провайдеров из каталога.
-/// Пользователь может редактировать список; пустой сохранённый список
-/// уважается и не перезаполняется (serde default срабатывает только когда
-/// поле вообще отсутствует в JSON).
+/// Initial set of rules: provider API domains from the catalog.
+/// The user can edit the list; an empty saved list
+/// is respected and not re-filled (serde default triggers only when
+/// the field is entirely absent from the JSON).
 pub fn default_router_rules() -> Vec<RouteRule> {
     const PATTERNS: &[&str] = &[
         "*.googleapis.com",
@@ -451,8 +451,8 @@ pub struct AppSettings {
     pub enable_antigravity: bool,
     pub antigravity_path: Option<String>,
     pub antigravity_accounts: Vec<AntigravityAccountConfig>,
-    /// Изолированные профили входа по ключу провайдера (devin, codex, grok, ...).
-    /// Antigravity пока дополнительно читает legacy-поле antigravity_accounts.
+    /// Isolated login profiles by provider key (devin, codex, grok, ...).
+    /// Antigravity additionally still reads the legacy antigravity_accounts field.
     #[serde(default)]
     pub provider_accounts: HashMap<String, Vec<ProviderAccountConfig>>,
     pub enable_opencode: bool,
@@ -496,27 +496,27 @@ pub struct AppSettings {
     pub external_providers: Vec<ExternalProviderConfig>,
     #[serde(default)]
     pub proxy_url: Option<String>,
-    /// Прокси-переопределения по ключу провайдера (devin, antigravity, codex, ...).
-    /// Приоритет: переопределение провайдера → глобальный proxy_url → напрямую.
+    /// Proxy overrides by provider key (devin, antigravity, codex, ...).
+    /// Priority: provider override → global proxy_url → direct.
     #[serde(default)]
     pub provider_proxies: HashMap<String, ProviderProxyConfig>,
-    /// Локальный forward-прокси для сторонних приложений (Antigravity IDE и др.).
-    /// Слушает 127.0.0.1:router_proxy_port, туннелирует совпавшие по правилам
-    /// домены через глобальный proxy_url, остальное пускает напрямую.
+    /// Local forward-proxy for third-party apps (Antigravity IDE and others).
+    /// Listens on 127.0.0.1:router_proxy_port, tunnels matched-by-rules
+    /// domains through the global proxy_url, lets the rest pass directly.
     #[serde(default)]
     pub router_proxy_enabled: bool,
     #[serde(default = "default_router_proxy_port")]
     pub router_proxy_port: u16,
-    /// true — через upstream идёт весь трафик, правила работают как исключения;
-    /// false — через upstream только домены из правил, остальное напрямую.
+    /// true — all traffic goes through upstream, rules act as exceptions;
+    /// false — only the domains from the rules go through upstream, the rest directly.
     #[serde(default)]
     pub router_proxy_all_traffic: bool,
     #[serde(default = "default_router_rules")]
     pub router_rules: Vec<RouteRule>,
-    /// Квалифицированные или gateway-id моделей, скрытых из API прокси.
+    /// Qualified or gateway-id models, hidden from the API proxy.
     #[serde(default)]
     pub disabled_models: Vec<String>,
-    /// Показывать виртуальную cost-aware модель Flex в каталоге прокси.
+    /// Show the virtual cost-aware Flex model in the proxy catalog.
     #[serde(default = "default_true")]
     pub flex_enabled: bool,
 
@@ -663,10 +663,10 @@ pub struct BackendHealthStatus {
     pub active_sessions: usize,
     pub error: Option<String>,
     pub executable: Option<String>,
-    /// Бэкенд доступен: бинарник на месте и вход выполнен. Считается локально,
-    /// без тестового запроса к провайдеру. Отличается от `ready` (процесс уже
-    /// запущен): CLI стартует лениво по первому ходу, и до этого `ready=false`
-    /// — это нормальное состояние, а не сбой.
+    /// Backend is available: binary is in place and login is done. Counts as local,
+    /// without a test request to the provider. Differs from `ready` (process is already
+    /// running): the CLI starts lazily on the first turn, and until then `ready=false`
+    /// — this is a normal state, not a failure.
     #[serde(default)]
     pub available: bool,
 }
@@ -748,13 +748,13 @@ pub struct TurnResult {
     pub usage: TurnUsage,
     pub assistant_text: String,
     pub thinking_text: String,
-    /// Структурированные вызовы инструментов, если upstream ответил tool_calls
-    /// (только stateless API-бэкенды; executor'ы выполняют инструменты сами).
+    /// Structured tool calls, if upstream returned tool_calls
+    /// (only stateless API backends; executors run the tools themselves).
     #[serde(default)]
     pub tool_calls: Vec<NormalizedToolCall>,
-    /// Настоящая подпись thinking-блока от Anthropic-совместимого upstream'а —
-    /// отдаётся клиенту вместо заглушки, чтобы история оставалась валидной
-    /// при проксировании обратно.
+    /// Real thinking-block signature from an Anthropic-compatible upstream —
+    /// passed to the client instead of a placeholder, so the history stays valid
+    /// when proxying back.
     #[serde(default)]
     pub thinking_signature: Option<String>,
 }
@@ -907,34 +907,34 @@ pub struct NormalizedMessage {
     pub role: String,
     pub text: String,
     pub images: Vec<ImageAttachment>,
-    /// Мышление ассистента из истории, если клиент вернул thinking-блоки.
-    /// Проксируется upstream как есть; блоки с нашей подписью-заглушкой
-    /// при отправке в Anthropic-формате выкидываются (они невалидны).
+    /// Assistant thinking from the history, if the client returned thinking-blocks.
+    /// Proxied upstream as-is; blocks with our placeholder signature
+    /// are discarded when sending in Anthropic format (they are invalid).
     #[serde(default)]
     pub thinking_blocks: Vec<NormalizedThinkingBlock>,
-    /// Структурированные вызовы инструментов в сообщении ассистента.
+    /// Structured tool calls in the assistant message.
     #[serde(default)]
     pub tool_calls: Vec<NormalizedToolCall>,
-    /// Результаты инструментов в пользовательском сообщении.
+    /// Tool results in the user message.
     #[serde(default)]
     pub tool_results: Vec<NormalizedToolResult>,
-    /// cache_control из входящего Anthropic-запроса (блоки сообщения).
+    /// cache_control from the incoming Anthropic request (message blocks).
     #[serde(default)]
     pub cache_control: Option<serde_json::Value>,
-    /// Тип блока, на котором стоял `cache_control` (`text`, `image`,
-    /// `tool_use`, `tool_result`, `thinking`). Нормализация склеивает блоки
-    /// сообщения в одно текстовое поле, поэтому без этой подсказки маркер
-    /// пришлось бы ставить на последний блок — то есть кэшировать больше
-    /// префикса, чем просил клиент, и платить за запись лишнего.
+    /// Block type on which `cache_control` was placed (`text`, `image`,
+    /// `tool_use`, `tool_result`, `thinking`). Normalization glues message blocks
+    /// into one text field, so without this hint the marker
+    /// would have to be placed on the last block — i.e. cache more
+    /// of the prefix than the client asked for, and pay for writing extra.
     #[serde(default)]
     pub cache_control_target: Option<String>,
 }
 
 impl NormalizedMessage {
-    /// Текстовое представление сообщения для executor-бэкендов (ACP/Codex):
-    /// сами они инструменты не получают, поэтому вызовы и результаты
-    /// разворачиваются в текстовые маркеры — как исторически делал
-    /// нормализатор на входе.
+    /// Text representation of the message for executor backends (ACP/Codex):
+    /// they don't receive tools themselves, so calls and results
+    /// are expanded into text markers — as was done historically
+    /// normalizer at the input.
     pub fn flattened_text(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if !self.text.is_empty() {
@@ -958,7 +958,7 @@ pub struct ImageAttachment {
     pub mime_type: String,
 }
 
-/// Блок мышления с криптографической подписью upstream'а.
+/// Thinking block with a cryptographic signature from upstream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedThinkingBlock {
@@ -967,9 +967,9 @@ pub struct NormalizedThinkingBlock {
     pub signature: String,
 }
 
-/// Один вызов инструмента. input_json — сырые аргументы JSON строкой:
-/// OpenAI передаёт их строкой, Anthropic объектом — строка не теряет
-/// ни порядок ключей, ни форматирование при сквозном проксировании.
+/// One tool call. input_json — raw arguments as a JSON string:
+/// OpenAI passes them as a string, Anthropic as an object — the string loses
+/// neither key order nor formatting during pass-through proxying.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedToolCall {
@@ -987,8 +987,8 @@ pub struct NormalizedToolResult {
     pub is_error: bool,
 }
 
-/// Описание инструмента в канонической (Anthropic-подобной) форме:
-/// input_schema — JSON Schema параметров как есть.
+/// Tool description in canonical (Anthropic-like) form:
+/// input_schema — JSON Schema of parameters as-is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedTool {
@@ -997,13 +997,13 @@ pub struct NormalizedTool {
     pub description: String,
     #[serde(default)]
     pub input_schema: serde_json::Value,
-    /// cache_control блока инструмента из входящего Anthropic-запроса.
+    /// cache_control of the tool block from the incoming Anthropic request.
     #[serde(default)]
     pub cache_control: Option<serde_json::Value>,
 }
 
-/// Выбор инструмента в канонической форме. Any = «обязан вызвать какой-то
-/// инструмент» (Anthropic `any` ↔ OpenAI `required`).
+/// Tool selection in canonical form. Any = «must call some
+/// tool» (Anthropic `any` ↔ OpenAI `required`).
 #[derive(Debug, Clone)]
 pub enum NormalizedToolChoice {
     Auto,
@@ -1012,10 +1012,10 @@ pub enum NormalizedToolChoice {
     Tool(String),
 }
 
-/// Подпись-заглушка для thinking-блоков, порождённых не Anthropic-совместимым
-/// upstream'ом (или вообще без подписи). Такие блоки нельзя отдавать обратно
-/// в Anthropic API — подпись не пройдёт проверку, поэтому при сериализации
-/// в Anthropic-формат они отбрасываются.
+/// Placeholder signature for thinking blocks generated by a non-Anthropic-compatible
+/// upstream (or without a signature at all). Such blocks cannot be returned
+/// back to the Anthropic API — the signature won't pass validation, so during serialization
+/// to Anthropic format they are discarded.
 pub const THINKING_SIGNATURE_PLACEHOLDER: &str =
     "ErcBCkYIAxgCIkA3cHJveHktdGVybWluYXRlZC10aGlua2luZy1ibG9jay1zaWduYXR1cmUtcGxhY2Vob2xkZXISAA==";
 
@@ -1029,16 +1029,16 @@ pub struct UnifiedTurnRequest {
     pub thinking_budget: Option<u64>,
     pub requested_speed: Option<SpeedMode>,
     pub cwd: Option<String>,
-    /// Схемы инструментов клиента. Доходят только до stateless API-бэкендов
-    /// (external): ACP/Codex — сами исполнители со своими инструментами.
+    /// Client tool schemas. Only reach the stateless API backends
+    /// (external): ACP/Codex — the executors themselves with their own tools.
     pub tools: Vec<NormalizedTool>,
     pub tool_choice: Option<NormalizedToolChoice>,
-    /// max_tokens из запроса клиента; для внешних провайдеров ограничивается
-    /// сверху настройкой провайдера max_output_tokens.
+    /// max_tokens from the client request; for external providers it is capped
+    /// from above by the provider's max_output_tokens setting.
     pub max_tokens: Option<u32>,
-    /// cache_control system-блока из входящего Anthropic-запроса.
+    /// cache_control system-block from the incoming Anthropic request.
     pub system_cache_control: Option<serde_json::Value>,
-    /// prompt_cache_key из входящего OpenAI-запроса: пробрасывается
-    /// в OpenAI-апстрим как есть, свое не синтезируется.
+    /// prompt_cache_key from the incoming OpenAI request: passed through
+    /// to the OpenAI upstream as-is, no own one is synthesized.
     pub prompt_cache_key: Option<String>,
 }

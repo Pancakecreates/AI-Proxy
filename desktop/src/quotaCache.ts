@@ -23,7 +23,7 @@ export function writeQuotaCache(reports: AccountQuotaReport[]) {
   try {
     localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), reports }));
   } catch {
-    // localStorage может быть недоступен — кеш просто не сохранится
+    // localStorage may be unavailable — the cache simply won't persist
   }
 }
 

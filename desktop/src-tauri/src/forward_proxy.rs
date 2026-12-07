@@ -1,18 +1,18 @@
-//! Локальный forward-прокси для сторонних приложений (Antigravity IDE и др.).
+//! Local forward proxy for third-party applications (Antigravity IDE and others).
 //!
-//! Что он делает и чего не делает — честно:
-//! - TLS не расшифровывается никогда: ни сертификатов, ни MITM. Внутри CONNECT-
-//!   туннеля байты нечитаемы и немодифицируемы, поэтому заголовки/тела HTTPS-
-//!   запросов здесь подменить нельзя в принципе — и не нужно: гео-блок
-//!   провайдеров проверяет внешний IP, а не содержимое трафика.
-//! - Подменяется только маршрут: домены из правил туннелируются через upstream-
-//!   прокси (их внешний IP становится вашим), остальные идут напрямую.
-//! - Если правило говорит «через прокси», а upstream не задан или недоступен,
-//!   соединение РАЗРЫВАЕТСЯ, а не уходит напрямую: молчаливый direct-фолбэк
-//!   «засветил» бы реальный IP пользователя перед гео-блокированным сервисом.
+//! What it does and what it doesn't do — honestly:
+//! - TLS is never decrypted: no certificates, no MITM. Inside the CONNECT-
+//!   tunnel the bytes are unreadable and unmodifiable, so HTTPS request
+//!   headers/bodies cannot be altered here in principle — and don't need to: geo-block
+//!   providers check the external IP, not the traffic content.
+//! - Only the route is substituted: domains from the rules are tunneled through the upstream
+//!   proxy (its external IP becomes yours), the rest go directly.
+//! - If the rule says «via proxy» but the upstream is unset or unavailable,
+//!   the connection is SEVERED rather than going direct: a silent direct-fallback
+//!   it would «expose» the user's real IP to a geo-blocked service.
 //!
-//! Слушает только 127.0.0.1: аутентификации на входе нет, поэтому выносить
-//! сокет в LAN нельзя — это был бы открытый релей для всей сети.
+//! Listens only on 127.0.0.1: there's no authentication at the entrance, so the socket
+//!   can't be exposed to the LAN — that would be an open relay for the whole network.
 
 use crate::types::{RouteAction, RouteRule};
 use std::time::Duration;
@@ -25,11 +25,11 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 // ---------------------------------------------------------------------------
-// Правила маршрутизации
+// Routing rules
 // ---------------------------------------------------------------------------
 
-/// `*.example.com` покрывает и сам домен, и все поддомены; точный паттерн —
-/// только точный хост. Регистр и хвостовая точка не значимы.
+/// `*.example.com` covers the domain itself and all subdomains; exact pattern —
+/// only exact host. Case and trailing dot are insignificant.
 pub fn pattern_matches(pattern: &str, host: &str) -> bool {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     let pat = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -43,9 +43,9 @@ pub fn pattern_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
-/// Выбирает действие для хоста: самое длинное совпавшее правило побеждает,
-/// при равной длине direct считается сильнее proxy (исключения важнее
-/// покрытий). Ничего не совпало — действие по умолчанию из режима работы.
+/// Selects an action for the host: the longest matching rule wins,
+/// at equal length direct is considered stronger than proxy (exceptions matter more
+/// than coverage rules). Nothing matched — default action from the working mode.
 pub fn decide_route(rules: &[RouteRule], host: &str, default_action: RouteAction) -> RouteAction {
     let mut best: Option<&RouteRule> = None;
     for rule in rules.iter().filter(|r| r.enabled) {
@@ -71,14 +71,14 @@ pub fn decide_route(rules: &[RouteRule], host: &str, default_action: RouteAction
 }
 
 // ---------------------------------------------------------------------------
-// Upstream-прокси
+// Upstream proxy
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Upstream {
-    /// HTTP-прокси с CONNECT. auth — готовое base64(user:pass) для заголовка.
+    /// HTTP proxy with CONNECT. auth — ready base64(user:pass) for the header.
     Http { host: String, port: u16, auth: Option<String> },
-    /// SOCKS5-прокси (типичный локальный вход v2ray/clash на 1080/10808).
+    /// SOCKS5 proxy (typical local v2ray/clash input on 1080/10808).
     Socks5 {
         host: String,
         port: u16,
@@ -104,52 +104,52 @@ fn base64_encode(data: &str) -> String {
     out
 }
 
-/// Разбирает `host[:port]` с поддержкой IPv6-литералов в скобках.
+/// Parses `host[:port]` with support for IPv6 literals in brackets.
 fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), String> {
     let authority = authority.trim();
     if authority.is_empty() {
-        return Err("В адресе прокси нет хоста".to_string());
+        return Err("The proxy address has no host".to_string());
     }
     if let Some(rest) = authority.strip_prefix('[') {
         let end = rest
             .find(']')
-            .ok_or_else(|| format!("Незакрытая скобка IPv6 в «{authority}»"))?;
+            .ok_or_else(|| format!("Unclosed IPv6 bracket in «{authority}»"))?;
         let host = &rest[..end];
         let tail = &rest[end + 1..];
         return match tail.strip_prefix(':') {
             Some(p) => {
-                let port = p.parse::<u16>().map_err(|_| format!("Некорректный порт в «{authority}»"))?;
+                let port = p.parse::<u16>().map_err(|_| format!("Invalid port in «{authority}»"))?;
                 Ok((host.to_string(), port))
             }
             None if tail.is_empty() => Ok((host.to_string(), default_port)),
-            _ => Err(format!("Мусор после IPv6-литерала в «{authority}»")),
+            _ => Err(format!("Junk after the IPv6 literal in «{authority}»")),
         };
     }
     match authority.rsplit_once(':') {
         Some((host, port)) if !host.contains(':') => {
-            let port = port.parse::<u16>().map_err(|_| format!("Некорректный порт в «{authority}»"))?;
+            let port = port.parse::<u16>().map_err(|_| format!("Invalid port in «{authority}»"))?;
             if host.is_empty() {
-                return Err("В адресе прокси нет хоста".to_string());
+                return Err("The proxy address has no host".to_string());
             }
             Ok((host.to_string(), port))
         }
-        // Несколько двоеточий без скобок — голый IPv6 без порта.
+        // Multiple colons without brackets — bare IPv6 without a port.
         _ if authority.matches(':').count() > 1 => Ok((authority.to_string(), default_port)),
         _ => Ok((authority.to_string(), default_port)),
     }
 }
 
-/// Парсит upstream-URL вида `http://[user:pass@]host:port` или
-/// `socks5://[user:pass@]host:port`. TLS-обёртка к самому прокси (https://)
-/// не поддерживается — честная ошибка вместо молчаливой деградации.
+/// Parses upstream URLs of the form `http://[user:pass@]host:port` or
+/// `socks5://[user:pass@]host:port`. TLS wrapping of the proxy itself (https://)
+/// is not supported — a proper error instead of silent degradation.
 pub fn parse_upstream(url: &str) -> Result<Upstream, String> {
     let trimmed = url.trim();
     let (scheme, rest) = trimmed
         .split_once("://")
-        .ok_or_else(|| "Адрес upstream-прокси должен начинаться с http:// или socks5://".to_string())?;
+        .ok_or_else(|| "Upstream proxy address must start with http:// or socks5://".to_string())?;
     let rest = rest.split('/').next().unwrap_or("").trim();
     if rest.is_empty() {
-        return Err("В адресе upstream-прокси нет хоста".to_string());
+        return Err("The upstream proxy address has no host".to_string());
     }
     let (userinfo, hostport) = match rest.rsplit_once('@') {
         Some((u, h)) => (Some(u), h),
@@ -162,7 +162,7 @@ pub fn parse_upstream(url: &str) -> Result<Upstream, String> {
             Ok(Upstream::Http { host, port, auth })
         }
         "https" => Err(
-            "HTTPS-обёртка к самому прокси не поддерживается: используйте http:// или socks5://"
+            "TLS wrapping of the proxy itself is not supported: use http:// or socks5://"
                 .to_string(),
         ),
         "socks5" | "socks5h" | "socks" => {
@@ -179,37 +179,37 @@ pub fn parse_upstream(url: &str) -> Result<Upstream, String> {
             };
             Ok(Upstream::Socks5 { host, port, user, pass })
         }
-        other => Err(format!("Неподдерживаемая схема upstream-прокси: {other}")),
+        other => Err(format!("Unsupported upstream proxy scheme: {other}")),
     }
 }
 
 // ---------------------------------------------------------------------------
-// Установка туннелей
+// Setting up tunnels
 // ---------------------------------------------------------------------------
 
 async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, String> {
     tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
         .await
-        .map_err(|_| format!("Таймаут соединения с {host}:{port}"))?
-        .map_err(|e| format!("Не удалось соединиться с {host}:{port}: {e}"))
+        .map_err(|_| format!("Timeout connecting to {host}:{port}"))?
+        .map_err(|e| format!("Failed to connect to {host}:{port}: {e}"))
 }
 
-/// Читает из сокета до двойного CRLF включительно. Возвращает заголовочный
-/// блок и уже прочитанные байты тела/следующего запроса, которые нельзя
-/// потерять перед началом ретрансляции.
+/// Reads from the socket up to and including the double CRLF. Returns the header
+/// block and already-read body bytes / next request bytes, which cannot be
+/// lost before relaying starts.
 async fn read_head(stream: &mut TcpStream) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     loop {
         if buf.len() >= MAX_HEAD_BYTES {
-            return Err("Заголовок запроса превышает 64 КБ".to_string());
+            return Err("Request header exceeds 64 KB".to_string());
         }
         let n = tokio::time::timeout(HEAD_TIMEOUT, stream.read(&mut chunk))
             .await
-            .map_err(|_| "Таймаут чтения заголовка".to_string())?
-            .map_err(|e| format!("Ошибка чтения: {e}"))?;
+            .map_err(|_| "Timeout reading header".to_string())?
+            .map_err(|e| format!("Read error: {e}"))?;
         if n == 0 {
-            return Err("Соединение закрыто до конца заголовка".to_string());
+            return Err("Connection closed before header was fully read".to_string());
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(pos) = find_double_crlf(&buf) {
@@ -223,18 +223,18 @@ fn find_double_crlf(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-/// Прочитать ровно buf.len() байт с таймаутом.
+/// Read exactly buf.len() bytes with a timeout.
 async fn read_exact_timeout(stream: &mut TcpStream, buf: &mut [u8]) -> Result<(), String> {
     tokio::time::timeout(HEAD_TIMEOUT, stream.read_exact(buf))
         .await
-        .map_err(|_| "Таймаут чтения".to_string())?
-        .map_err(|e| format!("Ошибка чтения: {e}"))?;
+        .map_err(|_| "Read timeout".to_string())?
+        .map_err(|e| format!("Read error: {e}"))?;
     Ok(())
 }
 
-/// CONNECT-туннель через HTTP upstream: шлём upstream'у свой CONNECT и ждём
-/// 2xx. DNS резолвится на стороне upstream'а — это важно для заблокированных
-/// или отравленных в локальной сети доменов.
+/// CONNECT tunnel via HTTP upstream: send our CONNECT to the upstream and wait for
+/// 2xx. DNS resolves on the upstream side — this is important for domains that are
+/// blocked or poisoned on the local network.
 async fn tunnel_via_http_upstream(
     upstream_host: &str,
     upstream_port: u16,
@@ -251,7 +251,7 @@ async fn tunnel_via_http_upstream(
     stream
         .write_all(req.as_bytes())
         .await
-        .map_err(|e| format!("Не удалось отправить CONNECT upstream'у: {e}"))?;
+        .map_err(|e| format!("Failed to send CONNECT to upstream: {e}"))?;
     let (head, _leftover) = read_head(&mut stream).await?;
     let first_line = String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_string();
     let status = first_line
@@ -262,13 +262,13 @@ async fn tunnel_via_http_upstream(
     if (200..300).contains(&status) {
         Ok(stream)
     } else {
-        Err(format!("Upstream отказал в туннеле: {first_line}"))
+        Err(format!("Upstream refused the tunnel: {first_line}"))
     }
 }
 
-/// CONNECT-туннель через SOCKS5 upstream (RFC 1928 + опциональная
-/// аутентификация по RFC 1929). Домен передаётся как ATYP=0x03 — резолв
-/// тоже происходит на стороне upstream'а.
+/// CONNECT tunnel via SOCKS5 upstream (RFC 1928 + optional
+/// authentication per RFC 1929). The domain is passed as ATYP=0x03 — resolution
+/// also happens on the upstream side.
 async fn tunnel_via_socks5_upstream(
     upstream_host: &str,
     upstream_port: u16,
@@ -279,7 +279,7 @@ async fn tunnel_via_socks5_upstream(
 ) -> Result<TcpStream, String> {
     let mut stream = tcp_connect(upstream_host, upstream_port).await?;
 
-    // Greeting: предлагаем no-auth всегда и user/pass, когда есть логин.
+    // Greeting: offer no-auth always, and user/pass when a login exists.
     let with_auth = user.is_some();
     let methods: &[u8] = if with_auth { &[0x00, 0x02] } else { &[0x00] };
     let mut greeting = vec![0x05u8, methods.len() as u8];
@@ -288,15 +288,15 @@ async fn tunnel_via_socks5_upstream(
     let mut choice = [0u8; 2];
     read_exact_timeout(&mut stream, &mut choice).await?;
     if choice[0] != 0x05 {
-        return Err("SOCKS5 upstream ответил не своей версией протокола".to_string());
+        return Err("SOCKS5 upstream replied with a protocol version other than its own".to_string());
     }
     match choice[1] {
         0x00 => {}
         0x02 => {
-            let user = user.ok_or("SOCKS5 upstream требует логин, а он не задан в адресе")?;
+            let user = user.ok_or("SOCKS5 upstream requires a username, but none was set in the address")?;
             let pass = pass.unwrap_or("");
             if user.len() > 255 || pass.len() > 255 {
-                return Err("SOCKS5: логин или пароль длиннее 255 байт".to_string());
+                return Err("SOCKS5: username or password longer than 255 bytes".to_string());
             }
             let mut auth_req = vec![0x01u8, user.len() as u8];
             auth_req.extend_from_slice(user.as_bytes());
@@ -306,16 +306,16 @@ async fn tunnel_via_socks5_upstream(
             let mut auth_reply = [0u8; 2];
             read_exact_timeout(&mut stream, &mut auth_reply).await?;
             if auth_reply[1] != 0x00 {
-                return Err("SOCKS5 upstream отклонил логин/пароль".to_string());
+                return Err("SOCKS5 upstream rejected username/password".to_string());
             }
         }
-        other => return Err(format!("SOCKS5 upstream не принял методы аутентификации (0x{other:02x})")),
+        other => return Err(format!("SOCKS5 upstream did not accept authentication methods (0x{other:02x})")),
     }
 
-    // CONNECT request. Домены не резолвим локально — отдаём как есть.
+    // CONNECT request. Domains are not resolved locally — pass them through as-is.
     let host_bytes = target_host.as_bytes();
     if host_bytes.len() > 255 {
-        return Err("SOCKS5: имя хоста длиннее 255 байт".to_string());
+        return Err("SOCKS5: hostname longer than 255 bytes".to_string());
     }
     let mut req = vec![0x05u8, 0x01, 0x00, 0x03, host_bytes.len() as u8];
     req.extend_from_slice(host_bytes);
@@ -325,12 +325,12 @@ async fn tunnel_via_socks5_upstream(
     let mut reply_head = [0u8; 4];
     read_exact_timeout(&mut stream, &mut reply_head).await?;
     if reply_head[0] != 0x05 {
-        return Err("SOCKS5 upstream: некорректный ответ".to_string());
+        return Err("SOCKS5 upstream: invalid response".to_string());
     }
     if reply_head[1] != 0x00 {
-        return Err(format!("SOCKS5 upstream отказал в соединении (код 0x{:02x})", reply_head[1]));
+        return Err(format!("SOCKS5 upstream refused the connection (code 0x{:02x})", reply_head[1]));
     }
-    // Пропускаем BND.ADDR/BND.PORT по типу адреса.
+    // Skip BND.ADDR/BND.PORT based on the address type.
     let skip = match reply_head[3] {
         0x01 => 4 + 2,
         0x04 => 16 + 2,
@@ -339,7 +339,7 @@ async fn tunnel_via_socks5_upstream(
             read_exact_timeout(&mut stream, &mut len).await?;
             len[0] as usize + 2
         }
-        other => return Err(format!("SOCKS5 upstream: неизвестный ATYP 0x{other:02x}")),
+        other => return Err(format!("SOCKS5 upstream: unknown ATYP 0x{other:02x}")),
     };
     let mut skip_buf = vec![0u8; skip];
     read_exact_timeout(&mut stream, &mut skip_buf).await?;
@@ -351,9 +351,9 @@ pub enum RouteTarget {
     ViaProxy,
 }
 
-/// Открывает исходящий туннель к target согласно решению маршрутизатора.
-/// Критично: при ViaProxy без рабочего upstream'а — ошибка, а не молчаливый
-/// прямой выход, который «засветил» бы реальный IP пользователя.
+/// Opens the outbound tunnel to target according to the router's decision.
+/// Critical: with ViaProxy and no working upstream — an error, rather than a
+/// direct exit that would «expose» the user's real IP.
 pub async fn open_tunnel(
     route: RouteTarget,
     upstream: Option<&Upstream>,
@@ -364,7 +364,7 @@ pub async fn open_tunnel(
         RouteTarget::Direct => tcp_connect(target_host, target_port).await,
         RouteTarget::ViaProxy => {
             let upstream = upstream.ok_or_else(|| {
-                "Домен направлен через прокси, но глобальный прокси не задан — соединение разорвано, чтобы не раскрыть реальный IP".to_string()
+                "Domain routed through a proxy, but no global proxy is set — connection severed so the real IP isn't revealed".to_string()
             })?;
             match upstream {
                 Upstream::Http { host, port, auth } => {
@@ -379,7 +379,7 @@ pub async fn open_tunnel(
 }
 
 // ---------------------------------------------------------------------------
-// Конфигурация и сервер
+// Configuration and server
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -411,9 +411,9 @@ fn route_decision(config: &ForwardProxyConfig, host: &str) -> RouteTarget {
     }
 }
 
-/// Запускает или перезапускает forward-прокси согласно текущим настройкам.
-/// Единственная точка правды о жизненном цикле — вызывается и при старте
-/// приложения, и при каждом сохранении настроек.
+/// Starts or restarts the forward proxy according to current settings.
+/// The single source of truth about the lifecycle — called both at startup
+/// of the app and at every settings save.
 pub async fn sync_with_settings(state: &crate::commands::AppState) {
     let settings = state.settings.read().await.clone();
     let mut fp = state.forward_proxy.lock().await;
@@ -425,13 +425,13 @@ pub async fn sync_with_settings(state: &crate::commands::AppState) {
         return;
     }
 
-    // Только loopback: входной аутентификации нет, открытый на LAN сокет был
-    // бы анонимным релеем для всей локальной сети.
+    // Loopback only: no inbound authentication, the open LAN socket would be
+    // an anonymous relay for the entire local network.
     let bind_addr = format!("127.0.0.1:{}", settings.router_proxy_port);
     let listener = match TcpListener::bind(&bind_addr).await {
         Ok(l) => l,
         Err(e) => {
-            let msg = format!("Локальный прокси: не удалось слушать {bind_addr}: {e}");
+            let msg = format!("Local proxy: failed to listen on {bind_addr}: {e}");
             (state.log)("error", "router-proxy", &msg);
             fp.last_error = Some(msg);
             return;
@@ -447,7 +447,7 @@ pub async fn sync_with_settings(state: &crate::commands::AppState) {
         match parse_upstream(url) {
             Ok(_) => {}
             Err(e) => {
-                (state.log)("error", "router-proxy", &format!("Upstream-прокси не разбирается, домены с правилом «через прокси» будут разрываться: {e}"));
+                (state.log)("error", "router-proxy", &format!("Upstream-proxy fails to parse, domains with the «via proxy» rule will be broken: {e}"));
             }
         }
     }
@@ -459,7 +459,7 @@ pub async fn sync_with_settings(state: &crate::commands::AppState) {
         serve(listener, config, rx, log).await;
     });
     fp.shutdown_tx = Some(tx);
-    (state.log)("info", "router-proxy", &format!("Локальный прокси слушает 127.0.0.1:{port}"));
+    (state.log)("info", "router-proxy", &format!("Local proxy is listening on 127.0.0.1:{port}"));
 }
 
 async fn serve(
@@ -485,7 +485,7 @@ async fn serve(
                         let log = log.clone();
                         tokio::spawn(async move {
                             if let Err(e) = handle_connection(stream, config, upstream).await {
-                                log("debug", "router-proxy", &format!("Соединение завершилось: {e}"));
+                                log("debug", "router-proxy", &format!("Connection terminated: {e}"));
                             }
                         });
                     }
@@ -505,15 +505,15 @@ async fn handle_connection(
 ) -> Result<(), String> {
     let _ = client.set_nodelay(true);
 
-    // SOCKS5 начинается с байта версии 0x05; HTTP-методы — с ASCII-буквы.
-    // Peek не забирает байт из потока, рукопожатие читает его штатно.
+    // SOCKS5 starts with the version byte 0x05; HTTP methods — with ASCII letters.
+    // Peek doesn't consume a byte from the stream, the handshake reads it normally.
     let mut first = [0u8; 1];
     let n = client
         .peek(&mut first)
         .await
-        .map_err(|e| format!("Не удалось заглянуть в поток: {e}"))?;
+        .map_err(|e| format!("Failed to peek at the stream: {e}"))?;
     if n == 0 {
-        return Err("Клиент закрыл пустое соединение".to_string());
+        return Err("Client closed an empty connection".to_string());
     }
     if first[0] == 0x05 {
         handle_socks5_client(client, config, upstream).await
@@ -523,7 +523,7 @@ async fn handle_connection(
 }
 
 // ---------------------------------------------------------------------------
-// HTTP-вход (CONNECT и plain-HTTP forwarding)
+// HTTP inbound (CONNECT and plain-HTTP forwarding)
 // ---------------------------------------------------------------------------
 
 fn parse_host_port(authority: &str, default_port: u16) -> Result<(String, u16), String> {
@@ -552,20 +552,20 @@ async fn handle_http_client(
     let (head, leftover) = read_head(&mut client).await?;
     let head_text = String::from_utf8_lossy(&head).to_string();
     let mut lines = head_text.lines();
-    let request_line = lines.next().ok_or("Пустой запрос")?;
+    let request_line = lines.next().ok_or("Empty request")?;
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
     if method.is_empty() || target.is_empty() {
         reply_simple(&mut client, 400, "Bad Request").await;
-        return Err("Некорректная строка запроса".to_string());
+        return Err("Invalid request line".to_string());
     }
 
     if method.eq_ignore_ascii_case("CONNECT") {
         return handle_connect_method(client, &config, &upstream, target).await;
     }
 
-    // Plain HTTP: absolute-form (http://host/path) либо origin-form + Host.
+    // Plain HTTP: absolute-form (http://host/path) or origin-form + Host.
     let (authority, origin_form) = if let Some(rest) = target.strip_prefix("http://") {
         let slash = rest.find('/').unwrap_or(rest.len());
         (rest[..slash].to_string(), rest[slash..].to_string())
@@ -573,24 +573,24 @@ async fn handle_http_client(
         let host_header = lines
             .clone()
             .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_string()))
-            .ok_or("Origin-form запрос без заголовка Host")?;
+            .ok_or("Origin-form request without a Host header")?;
         (host_header, target.to_string())
     } else {
         reply_simple(&mut client, 400, "Bad Request").await;
-        return Err(format!("Неподдерживаемая форма target: {target}"));
+        return Err(format!("Unsupported target form: {target}"));
     };
     if authority.is_empty() {
         reply_simple(&mut client, 400, "Bad Request").await;
-        return Err("Пустой хост в запросе".to_string());
+        return Err("Empty host in request".to_string());
     }
 
     let (host, port) = parse_host_port(&authority, 80)?;
     let route = route_decision(&config, &host);
 
-    // Переписываем заголовок: убираем входную Proxy-авторизацию (она наша,
-    // не upstream'а) и hop-by-hop Proxy-Connection. В upstream по HTTP
-    // target остаётся absolute-form, при прямом выходе и через socks5 —
-    // origin-form, как ждут обычные серверы.
+    // Rewriting the header: removing incoming Proxy-authorization (it's ours,
+    // not the upstream's) and hop-by-hop Proxy-Connection. In upstream over HTTP
+    // target stays absolute-form, on direct output and via socks5 —
+    // origin-form, as regular servers expect.
     let use_absolute_form = matches!(route, RouteTarget::ViaProxy)
         && matches!(upstream.as_ref(), Some(Upstream::Http { .. }))
         && target.starts_with("http://");
@@ -635,12 +635,12 @@ async fn handle_http_client(
         outbound
             .write_all(out_head.as_bytes())
             .await
-            .map_err(|e| format!("Не удалось передать запрос: {e}"))?;
+            .map_err(|e| format!("Failed to forward the request: {e}"))?;
         if !leftover.is_empty() {
             outbound
                 .write_all(&leftover)
                 .await
-                .map_err(|e| format!("Не удалось передать тело: {e}"))?;
+                .map_err(|e| format!("Failed to forward the body: {e}"))?;
         }
         Ok::<(), String>(())
     }
@@ -666,7 +666,7 @@ async fn handle_connect_method(
             client
                 .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .await
-                .map_err(|e| format!("Клиент отключился до установки туннеля: {e}"))?;
+                .map_err(|e| format!("Client disconnected before tunnel setup: {e}"))?;
             pipe_bidirectional(client, outbound).await;
             Ok(())
         }
@@ -678,11 +678,11 @@ async fn handle_connect_method(
 }
 
 // ---------------------------------------------------------------------------
-// SOCKS5-вход
+// SOCKS5 input
 // ---------------------------------------------------------------------------
 
 async fn socks5_reply(client: &mut TcpStream, code: u8) {
-    // BND.ADDR=0.0.0.0:0 — клиенты не проверяют его для CONNECT.
+    // BND.ADDR=0.0.0.0:0 — clients don't check it for CONNECT.
     let reply = [0x05u8, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
     let _ = client.write_all(&reply).await;
 }
@@ -696,13 +696,13 @@ async fn handle_socks5_client(
     let mut head = [0u8; 2];
     read_exact_timeout(&mut client, &mut head).await?;
     if head[0] != 0x05 {
-        return Err("SOCKS: не пятая версия".to_string());
+        return Err("SOCKS: not version 5".to_string());
     }
     let mut methods = vec![0u8; head[1] as usize];
     read_exact_timeout(&mut client, &mut methods).await?;
     if !methods.contains(&0x00) {
         client.write_all(&[0x05, 0xFF]).await.ok();
-        return Err("SOCKS5-клиент не предложил no-auth".to_string());
+        return Err("SOCKS5 client did not offer no-auth".to_string());
     }
     client.write_all(&[0x05, 0x00]).await.map_err(|e| format!("SOCKS5: {e}"))?;
 
@@ -710,11 +710,11 @@ async fn handle_socks5_client(
     let mut req_head = [0u8; 4];
     read_exact_timeout(&mut client, &mut req_head).await?;
     if req_head[0] != 0x05 {
-        return Err("SOCKS5: некорректный запрос".to_string());
+        return Err("SOCKS5: invalid request".to_string());
     }
     if req_head[1] != 0x01 {
         socks5_reply(&mut client, 0x07).await;
-        return Err("SOCKS5: поддерживается только CONNECT".to_string());
+        return Err("SOCKS5: only CONNECT is supported".to_string());
     }
     let (host, addr_len_extra) = match req_head[3] {
         0x01 => {
@@ -736,7 +736,7 @@ async fn handle_socks5_client(
         }
         other => {
             socks5_reply(&mut client, 0x08).await;
-            return Err(format!("SOCKS5: неизвестный ATYP 0x{other:02x}"));
+            return Err(format!("SOCKS5: unknown ATYP 0x{other:02x}"));
         }
     };
     let _ = addr_len_extra;
@@ -759,7 +759,7 @@ async fn handle_socks5_client(
 }
 
 // ---------------------------------------------------------------------------
-// Тесты
+// Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -780,8 +780,8 @@ mod tests {
         (port, tx)
     }
 
-    /// TCP-эхо: всё присланное возвращает обратно. Возвращает порт и счётчик
-    /// принятых соединений, чтобы тест мог доказать и контакт, и его отсутствие.
+    /// TCP echo: everything sent is returned back. Returns the port and a counter
+    /// of accepted connections, so the test can prove both the contact and its absence.
     async fn spawn_echo() -> (u16, StdArc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -828,8 +828,8 @@ mod tests {
         String::from_utf8_lossy(&line).to_string()
     }
 
-    /// Ответ на CONNECT - не одна строка, а весь заголовочный блок до
-    /// двойного CRLF: недочитанный CRLF иначе останется в потоке.
+    /// The CONNECT response is not a single line, but the whole header block up to
+    /// the double CRLF: an unread CRLF would otherwise remain in the stream.
     async fn read_connect_reply(stream: &mut TcpStream) -> String {
         let mut out = Vec::new();
         let mut byte = [0u8; 1];
@@ -966,15 +966,15 @@ mod tests {
             .await
             .unwrap();
         let reply = read_connect_reply(&mut client).await;
-        assert!(reply.contains("200"), "CONNECT должен быть принят, получено: {reply}");
+        assert!(reply.contains("200"), "CONNECT must be accepted, received: {reply}");
 
         client.write_all(b"ping").await.unwrap();
         let echoed = read_exact_len(&mut client, 4).await;
-        assert_eq!(echoed, b"ping", "байты должны пройти через туннель до эхо-сервера");
+        assert_eq!(echoed, b"ping", "bytes must pass through the tunnel to the echo server");
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(echo_accepts.load(Ordering::SeqCst), 1, "эхо-сервер должен получить прямое соединение");
-        assert_eq!(upstream_hits.load(Ordering::SeqCst), 0, "upstream не должен видеть direct-трафик");
+        assert_eq!(echo_accepts.load(Ordering::SeqCst), 1, "the echo server must receive a direct connection");
+        assert_eq!(upstream_hits.load(Ordering::SeqCst), 0, "upstream must not see direct traffic");
     }
 
     #[tokio::test]
@@ -1023,7 +1023,7 @@ mod tests {
             .await
             .unwrap();
         let reply = read_connect_reply(&mut client).await;
-        assert!(reply.contains("200"), "туннель через upstream должен установиться: {reply}");
+        assert!(reply.contains("200"), "the tunnel through upstream must be established: {reply}");
 
         client.write_all(b"through-upstream").await.unwrap();
         let echoed = read_exact_len(&mut client, 16).await;
@@ -1032,11 +1032,11 @@ mod tests {
         let lines = connect_lines.lock().await;
         assert!(
             lines.iter().any(|l| l == "CONNECT api.example.com:443 HTTP/1.1"),
-            "upstream должен получить CONNECT с целевым хостом, получено: {lines:?}"
+            "upstream must receive a CONNECT with the target host, received: {lines:?}"
         );
         assert!(
             lines.iter().any(|l| l == "auth=true"),
-            "upstream должен получить Proxy-Authorization из URL, получено: {lines:?}"
+            "upstream must receive Proxy-Authorization from the URL, got: {lines:?}"
         );
     }
 
@@ -1104,7 +1104,7 @@ mod tests {
             .await
             .unwrap();
         let reply = read_connect_reply(&mut client).await;
-        assert!(reply.contains("200"), "туннель через socks5 upstream: {reply}");
+        assert!(reply.contains("200"), "tunnel through socks5 upstream: {reply}");
 
         client.write_all(b"socks-ping").await.unwrap();
         let echoed = read_exact_len(&mut client, 10).await;
@@ -1113,7 +1113,7 @@ mod tests {
         let hosts = seen_hosts.lock().await;
         assert!(
             hosts.iter().any(|h| h == "api.example.com"),
-            "socks5 upstream должен получить домен для резолва на своей стороне, получено: {hosts:?}"
+            "socks5 upstream must get the domain to resolve on its side, got: {hosts:?}"
         );
     }
 
@@ -1134,13 +1134,13 @@ mod tests {
             .await
             .unwrap();
         let reply = read_connect_reply(&mut client).await;
-        assert!(reply.contains("502"), "без upstream должен быть отказ, получено: {reply}");
+        assert!(reply.contains("502"), "without upstream there must be a refusal, got: {reply}");
 
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(
             echo_accepts.load(Ordering::SeqCst),
             0,
-            "эхо-сервер не должен получить соединение: никакого молчаливого direct"
+            "echo server must not get a connection: no silent direct"
         );
     }
 
@@ -1188,7 +1188,7 @@ mod tests {
             .await
             .unwrap();
         let first = read_line_timeout(&mut client).await;
-        assert!(first.contains("200"), "клиент должен получить ответ цели: {first}");
+        assert!(first.contains("200"), "client must get the target's response: {first}");
 
         tokio::time::sleep(Duration::from_millis(100)).await;
         let reqs = requests.lock().await;
@@ -1196,12 +1196,12 @@ mod tests {
         let recorded = &reqs[0];
         assert!(
             recorded.starts_with("GET /path?q=1 HTTP/1.1"),
-            "прямой форвардинг обязан переписать target в origin-form, получено: {}",
+            "direct forwarding must rewrite the target in origin-form, got: {}",
             recorded.lines().next().unwrap_or("")
         );
         assert!(
             !recorded.to_ascii_lowercase().contains("proxy-connection:"),
-            "hop-by-hop заголовки не должны уходить к цели"
+            "hop-by-hop headers must not be sent to the target"
         );
     }
 
@@ -1218,13 +1218,13 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
         let choice = read_exact_len(&mut client, 2).await;
-        assert_eq!(choice, vec![0x05, 0x00], "прокси должен выбрать no-auth");
+        assert_eq!(choice, vec![0x05, 0x00], "proxy must pick no-auth");
 
         let mut req = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
         req.extend_from_slice(&echo_port.to_be_bytes());
         client.write_all(&req).await.unwrap();
         let reply = read_exact_len(&mut client, 10).await;
-        assert_eq!(reply[1], 0x00, "CONNECT должен быть успешным: {reply:?}");
+        assert_eq!(reply[1], 0x00, "CONNECT must succeed: {reply:?}");
 
         client.write_all(b"ping").await.unwrap();
         let echoed = read_exact_len(&mut client, 4).await;
@@ -1247,7 +1247,7 @@ mod tests {
             .await
             .unwrap();
         let reply = read_connect_reply(&mut client).await;
-        assert!(reply.contains("200"), "direct-исключение должно соединить напрямую: {reply}");
+        assert!(reply.contains("200"), "direct-exception must connect directly: {reply}");
         drop(client);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(echo_accepts.load(Ordering::SeqCst), 1);
@@ -1258,6 +1258,6 @@ mod tests {
             .await
             .unwrap();
         let reply2 = read_connect_reply(&mut client2).await;
-        assert!(reply2.contains("502"), "весь трафик без upstream — fail-closed: {reply2}");
+        assert!(reply2.contains("502"), "all traffic without upstream — fail-closed: {reply2}");
     }
 }

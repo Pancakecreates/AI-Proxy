@@ -105,8 +105,8 @@ pub fn is_model_disabled(settings: &AppSettings, m: &BackendModelEntry) -> bool 
     })
 }
 
-/// Подмена входящего id по пользовательским правилам: точное совпадение,
-/// затем lowercase, затем без суффикса [1m], затем без даты ревизии.
+/// Replacing incoming id per user rules: exact match,
+/// then lowercase, then without the [1m] suffix, then without the revision date.
 fn lookup_model_map<'a>(
     map: &'a HashMap<String, String>,
     raw: &str,
@@ -158,9 +158,9 @@ fn flex_catalog_entry(max_input_tokens: u64) -> BackendModelEntry {
         max_input_tokens,
         max_tokens: 16_384,
         supported_efforts: ThoughtLevel::SCALE.to_vec(),
-        // Flex — мета-модель над всем пулом: быстрые режимы она умеет
-        // всегда, потому что маршрутизирует на бэкенды, которые их
-        // поддерживают (или на заведомо скоростные flash/lightning-классы).
+        // Flex — a meta-model over the whole pool: fast modes it can always do,
+        // because it routes to backends that support them
+        // (or to deliberately fast flash/lightning classes).
         supported_speeds: vec![SpeedMode::Standard, SpeedMode::Fast, SpeedMode::Ultrafast],
         is_free: true,
     }
@@ -181,21 +181,21 @@ pub fn looks_like_quota_exhaustion(message: &str) -> bool {
         || m.contains("quota")
         || m.contains("insufficient")
         || m.contains("limit_reached")
-        // «Free usage limit reached» у OpenCode и подобные — с пробелами,
-        // а не snake_case: без них весь free-пул бэкенда оставался в пуле
-        // после фатальной ошибки лимита.
+        // «Free usage limit reached» in OpenCode and similar — with spaces,
+        // and not snake_case: without them the backend's entire free pool stayed in the pool
+        // after the fatal limit error.
         || m.contains("limit reached")
         || m.contains("usage limit")
         || m.contains("credits")
 }
 
-/// Слабый бесплатный эндпоинт openrouter-пула: kilo раздаёт их под своим
-/// префиксом (`kilo/...:free`, `kilo/kilo-auto/free`, `kilo/openrouter/free`),
-/// а суффикс `:free` — общий маркер openrouter в любом бэкенде. Модели слабые,
-/// а сам транспорт по наблюдениям то работает, то нет — для настоящих задач
-/// они не нужны, максимум для приветствий в low-тире, да и там после всех
-/// остальных бесплатных. Платные/сильные kilo-модели (фильтр All) сюда не
-/// попадают: помечены не-бесплатными.
+/// Weak free endpoint of the openrouter pool: kilo hands them out under its own
+/// prefix (`kilo/...:free`, `kilo/kilo-auto/free`, `kilo/openrouter/free`),
+/// and the `:free` suffix is a common openrouter marker in any backend. The models are weak,
+/// and the transport itself, from observation, works or doesn't — not needed for real tasks,
+/// at most for greetings in the low tier, and even there after all
+/// the other free ones. Paid/strong kilo models (All filter) don't end up here:
+/// they are marked non-free.
 pub fn is_weak_free_endpoint(m: &BackendModelEntry) -> bool {
     if !m.is_free {
         return false;
@@ -204,20 +204,20 @@ pub fn is_weak_free_endpoint(m: &BackendModelEntry) -> bool {
     id.starts_with("kilo/") || id.ends_with(":free")
 }
 
-/// Отражение собственного каталога: бэкенд, чей провайдер направлен обратно
-/// на этот прокси (типичный случай — Codex CLI с `base_url = 127.0.0.1:8788`),
-/// сообщает в model/list наши же gateway-алиасы как свои модели. Такая запись —
-/// не новая модель, а петля прокси→агент→прокси: она дублирует прямую запись
-/// с лишним хопом, контекстом агента-посредника и дважды замаскированным айди.
-/// Настоящий upstream с таким префиксом прийти не может — он наше изобретение.
+/// Reflection of the own catalog: a backend whose provider points back
+/// at this proxy (typical case — Codex CLI with `base_url = 127.0.0.1:8788`),
+/// reports in model/list our own gateway aliases as its models. Such an entry —
+/// not a new model, but a proxy→agent→proxy loop: it duplicates the direct entry
+/// with an extra hop, the intermediary agent context, and the ID masked twice.
+/// A real upstream cannot appear with such a prefix — it is our own invention.
 fn is_reflected_catalog_echo(native_id: &str) -> bool {
     decode_gateway_model_id(native_id).is_some()
 }
 
-/// Скоростной класс модели по имени: flash/lightning/nano/mini/haiku — это
-/// заведомо быстрые варианты независимо от того, умеет ли бэкенд явные
-/// fast/ultrafast-режимы. Сравнение по токенам, не по подстроке: «minimax»
-/// — вендор, а не mini-модель.
+/// Model speed class by name: flash/lightning/nano/mini/haiku — these are
+/// intentionally fast variants regardless of whether the backend has explicit
+/// fast/ultrafast modes. Comparison by tokens, not by substring: «minimax»
+/// — a vendor, not a mini-model.
 pub fn is_fast_class_model(m: &BackendModelEntry) -> bool {
     const FAST_TOKENS: &[&str] = &["flash", "lightning", "nano", "mini", "haiku"];
     m.native_id
@@ -226,8 +226,8 @@ pub fn is_fast_class_model(m: &BackendModelEntry) -> bool {
         .any(|tok| FAST_TOKENS.contains(&tok))
 }
 
-/// Модель пригодна для быстрого режима: либо сама скоростная по классу,
-/// либо бэкенд умеет для неё fast/ultrafast.
+/// The model is suitable for fast mode: either it is speed-classed by name,
+/// or the backend supports fast/ultrafast for it.
 fn speed_capable(m: &BackendModelEntry) -> bool {
     is_fast_class_model(m)
         || m.supported_speeds
@@ -235,9 +235,9 @@ fn speed_capable(m: &BackendModelEntry) -> bool {
             .any(|s| matches!(s, SpeedMode::Fast | SpeedMode::Ultrafast))
 }
 
-/// Токен размера в миллиардах параметров: `30b`, `1.7b`, `a3b` (active).
-/// Класс веса, а не поколение: без вырезания «7b» проигрывало бы «14b»,
-/// как будто это более старая версия.
+/// Size token in billions of parameters: `30b`, `1.7b`, `a3b` (active).
+/// A weight class, not a generation: without trimming «7b» it would lose to «14b»,
+/// as if it were an older version.
 fn is_param_size_token(tok: &str) -> bool {
     let t = tok.strip_prefix('a').unwrap_or(tok);
     let Some(num) = t.strip_suffix('b') else {
@@ -248,8 +248,8 @@ fn is_param_size_token(tok: &str) -> bool {
         && num.bytes().any(|b| b.is_ascii_digit())
 }
 
-/// Убирает размерные токены из id, сохраняя разделители-точки внутри версий
-/// (`gemini-3.8` не разваливается), но склеивая токены обратно через дефис.
+/// Removes size tokens from id, preserving dot separators inside versions
+/// (`gemini-3.8` doesn't fall apart), but re-glues tokens back with a hyphen.
 fn strip_param_size_tokens(lower: &str) -> String {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
@@ -264,11 +264,11 @@ fn digit_group_re() -> &'static regex::Regex {
     RE.get_or_init(|| regex::Regex::new(r"\d+").expect("valid digit regex"))
 }
 
-/// Семейство и версия модели для сравнения поколений в flex. Эффорт/спид-пины
-/// и контекстный суффикс `-1m` срезаются — они не про поколение. Ключ — только
-/// буквы: `gemini-3-8-flash` (devin) и `gemini-3.8-flash` (antigravity) —
-/// одна семья, хотя разделители у вендоров разные. Модели без цифр вовсе
-/// (adaptive, copilot.auto) версии не имеют и никогда не выбывают.
+/// Model family and version for comparing generations in flex. Effort/speed-pins
+/// and the `-1m` context suffix are stripped — they aren't about generation. Key is only
+/// letters: `gemini-3-8-flash` (devin) and `gemini-3.8-flash` (antigravity) —
+/// one family, though vendors use different separators. Models without digits at all
+/// (adaptive, copilot.auto) have no version and never drop out.
 fn generation_key_version(native_id: &str) -> (String, Vec<u32>) {
     let (base, _, _) = peel_effort_and_speed_suffixes(native_id);
     let lower = base.to_lowercase();
@@ -294,12 +294,12 @@ fn version_lt(a: &[u32], b: &[u32]) -> bool {
     false
 }
 
-/// Старые поколения не участвуют в автовыборе: внутри каждого семейства
-/// остаются только записи с максимальной версией (`swe-1.x` проигрывают
+/// Old generations don't take part in auto-selection: within each family
+/// only records with the maximum version remain (`swe-1.x` lose)
 /// `swe-2.1`, `gemini-3.5/3.6/3.7` — `3.8`, `gpt-5.x` — `gpt-6.x`).
-/// Ручной выбор старых моделей это не трогает — фильтр живёт только в flex.
-/// Пул никогда не пустеет: максимум семейства всегда выживает, а безверсионные
-/// записи вообще не фильтруются.
+/// Manual selection of old models is untouched — the filter lives only in flex.
+/// The pool never empties: each family's max always survives, and versionless
+/// records are never filtered at all.
 fn filter_current_generations(pool: Vec<BackendModelEntry>) -> Vec<BackendModelEntry> {
     let mut max_per_family: HashMap<String, Vec<u32>> = HashMap::new();
     let keyed: Vec<(String, Vec<u32>)> = pool
@@ -339,26 +339,26 @@ fn filter_current_generations(pool: Vec<BackendModelEntry>) -> Vec<BackendModelE
 fn annotate_geo_block(message: String, backend_label: &str) -> String {
     if crate::net::is_geo_block_error(&message) {
         format!(
-            "{message} — похоже, провайдер недоступен из вашего региона. Настройте прокси для «{backend_label}» в Настройки → Сеть и прокси."
+            "{message} — looks like the provider is unavailable from your region. Set up a proxy for «{backend_label}» in Settings → Network and proxies."
         )
     } else {
         message
     }
 }
 
-/// Обёртка над стрим-sink'ом для ротации flex: события пробрасываются клиенту
-/// вживую без задержек, а счётчик помечает момент коммита — первый видимый
-/// контент (текст или мысли). Пока счётчик нулевой, ошибка бэкенда невидима
-/// снаружи и безопасна для повторной попытки на другом кандидате. Usage не
-/// считается контентом: счётчики токенов финальной попытки просто перезапишут
-/// промежуточные. Без sink'а (нестриминговый клиент) счётчик остаётся нулём —
-/// любая ошибка ротируема.
+/// Wrapper over stream-sink for flex rotation: events are forwarded to the client
+/// live with no delays, and the counter marks the commit moment — the first visible
+/// content (text or thoughts). While the counter is zero, a backend error is invisible
+/// from the outside and safe to retry on another candidate. Usage is not
+/// considered content: the final attempt's token counters simply overwrite
+/// the intermediate ones. Without a sink (non-streaming client) the counter stays at zero —
+/// any error is rotatable.
 ///
-/// Третий элемент — handle форвардера. Читать счётчик можно только после его
-/// дренажа: бэкенд к моменту возврата из run_turn уже отдал всё, что собирался
-/// (его collector join'ится до возврата во всех трёх клиентах), но форвардер
-/// разгребает очередь асинхронно — без ожидания гонка могла бы показать ноль
-/// при уже отправленном контенте, и ротация напечатала бы второй ответ.
+/// The third element is the forwarder's handle. The counter can be read only after it
+/// is drained: by the time run_turn returns, the backend has already emitted everything it meant to
+/// (its collector is joined before returning in all three clients), but the forwarder
+/// drains the queue asynchronously — without waiting, a race could show zero
+/// while content has already been sent, and rotation would print a second answer.
 fn counting_sink(
     sink: &Option<StreamSink>,
 ) -> (Option<StreamSink>, Arc<AtomicUsize>, Option<tokio::task::JoinHandle<()>>) {
@@ -393,15 +393,15 @@ fn effort_scale_rank(level: ThoughtLevel) -> usize {
     ThoughtLevel::SCALE.iter().position(|&v| v == level).unwrap_or(0)
 }
 
-/// На truly-free модели экономить reasoning-токены бессмысленно — маржинальная
-/// цена нулевая, а сложная задача на низком усилии заметно тупеет. Поэтому
-/// сложная задача (классификатор → High) поднимает размышление до максимума
-/// той модели, но только поднимает: явно высокое усилие не понижается, а при
-/// отключённом мышлении клиента эскалации нет вообще. Для платных и квотных
-/// моделей запрошенный уровень сохраняется — там reasoning стоит реальных
-/// ресурсов. Модель без поддержки регулировки усилия (пустой supported_efforts:
-/// copilot.auto, free-пул OpenCode) эскалировать бессмысленно — передать ей
-/// уровень всё равно некуда, а лог бы врал про «размышление max».
+/// On a truly-free model, saving reasoning tokens is pointless — the marginal
+/// price is zero, and a hard task at low effort noticeably gets dumber. Hence
+/// a hard task (classifier → High) raises reasoning to that model's maximum, but only raises: explicitly high effort is not lowered, and when the client's thinking is disabled there is no escalation at all. For paid and quota-based
+/// that model, but only raises: explicit high effort is not lowered, and with
+/// client thinking disabled there is no escalation at all. For paid and quota-
+/// models the requested level is preserved — reasoning there costs real
+/// resources. A model without effort-adjustment support (empty supported_efforts:
+/// copilot.auto, OpenCode free pool) has nowhere to escalate — hand it
+/// the level anyway goes nowhere, and the log would lie about «thinking max».
 fn escalate_effort_for_free_complex_task(
     effort: Option<ThoughtLevel>,
     classified: ThoughtLevel,
@@ -413,14 +413,14 @@ fn escalate_effort_for_free_complex_task(
         return effort;
     }
     let current = effort.unwrap_or(ThoughtLevel::Medium);
-    // Явно выключенное размышление — более сильный сигнал, чем «даже на Low»:
-    // кто выбрал None, просил не думать вовсе, а не думать слабо.
+    // Explicitly disabled reasoning — a stronger signal than «even on Low»:
+    // whoever chose None asked not to think at all, not to think weakly.
     if current == ThoughtLevel::None || effort_scale_rank(current) >= effort_scale_rank(ThoughtLevel::High) {
         return effort;
     }
-    // Цель — максимум того, что модель реально умеет: для большинства это Max,
-    // но если потолок ниже, эскалация всё равно идёт в потолок, а не в пустоту.
-    // Модель без регулируемых уровней эскалировать некуда — оставляем как есть.
+    // Goal — the maximum the model really can do: for most it is Max,
+    // but if the ceiling is lower, escalation still goes to the ceiling, not into the void.
+    // A model without adjustable levels has nowhere to escalate — leave it as is.
     let Some(target) = supported_efforts
         .iter()
         .copied()
@@ -435,14 +435,14 @@ fn escalate_effort_for_free_complex_task(
     Some(target)
 }
 
-/// Мультипликатор стоимости подписки по остатку квоты. Окна без списка
-/// моделей относятся ко всем моделям аккаунта; иначе — только если имя из
-/// списка пересекается с id модели. Берётся худшее (минимальное) оставшееся
-/// окно: забитое хотя бы одно окно ограничивает аккаунт целиком.
+/// Subscription cost multiplier by remaining quota. Windows without a model
+/// list apply to all models of the account; otherwise — only if the name from
+/// the list matches the model id. Takes the worst (minimum) remaining
+/// window: if at least one window is used up, it limits the whole account.
 ///
-/// Градация: при большом запасе квота почти бесплатна (уже оплачена), к
-/// исчерпанию цена растёт, а почти пустое окно делает аккаунт последним
-/// выбором — запрос в него скоро просто упадёт.
+/// Grading: with a large reserve the quota is nearly free (already paid), toward
+/// exhaustion the price grows, and a nearly empty window makes the account the last
+/// selection — requests into it will soon just fail.
 pub fn quota_cost_factor(report: &AccountQuotaReport, native_id: &str) -> Option<(f64, f64)> {
     if !report.signed_in || report.windows.is_empty() {
         return None;
@@ -517,15 +517,15 @@ fn flex_tier_rank(level: ThoughtLevel) -> u8 {
 /// specific effort. This is a deterministic classifier, not a hidden model call:
 /// it keeps latency and cost predictable while still sending small mechanical
 /// edits to cheap models and long, multi-step work to stronger ones.
-/// Приветствие или короткий smalltalk без задачи. Проверяем по словам, а не
-/// по подстроке: тогда «привет» — low, но «привет, добавь кнопку» остаётся
-/// рабочим запросом и не проваливается в дешёвый тир только из-за вежливого
-/// префикса.
+/// A greeting or short smalltalk without a task. We check by words, not
+/// by substring: then «hello» is low, but «hello, add a button» stays
+/// a working request and doesn't drop into the cheap tier just because of a polite
+/// prefix.
 fn is_trivial_smalltalk(prompt: &str) -> bool {
     const WORDS: &[&str] = &[
-        "привет", "приветствую", "здравствуй", "здравствуйте", "добрый", "доброе", "день", "утро", "вечер",
-        "как", "дела", "ты", "вы", "какая", "какой", "модель", "кто", "что", "умеешь", "можешь",
-        "спасибо", "благодарю", "пока",
+        "hello", "greetings", "hi", "hello there", "good", "good", "day", "morning", "evening",
+        "how", "doing", "you", "you", "which", "which", "model", "who", "what", "can", "can",
+        "thanks", "thank you", "bye",
         "hi", "hello", "hey", "there", "how", "are", "you", "what", "model", "who", "thanks", "thank", "bye",
     ];
     let words: Vec<&str> = prompt
@@ -547,11 +547,11 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
         .map(|m| m.text.as_str())
         .unwrap_or("");
     let prompt = last_user.to_lowercase();
-    // Системный промпт в размер задачи не входит: у агентских клиентов
-    // (Copilot CLI, OpenBot, сам Devin) он неизменно занимает десятки
-    // килобайт, и с ним вообще каждый запрос — включая «привет» — перешагивает
-    // порог сложности. Сигнал несут только сообщения: там и текст пользователя,
-    // и вставленные в разговор материалы.
+    // The system prompt isn't counted toward task size: for agentic clients
+    // (Copilot CLI, OpenBot, Devin itself) it invariably takes up tens of
+    // kilobytes, and with it every request in total — including «hello» — crosses
+    // the complexity threshold. Only messages carry the signal: both the user's text there,
+    // and the materials inserted into the conversation.
     let total_chars = req
         .messages
         .iter()
@@ -561,19 +561,19 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
     let multi_turn = req.messages.len() > 8;
 
     const COMPLEX: &[&str] = &[
-        "архитектур",
-        "рефактор",
-        "отрефактор",
-        "спроектир",
+        "architecture",
+        "refactor",
+        "refactor",
+        "design",
         "debug",
-        "отлад",
-        "почему не работает",
-        "исправь баг",
-        "найди причину",
-        "оптимиз",
-        "безопасн",
-        "миграц",
-        "тест",
+        "debug",
+        "why it doesn't work",
+        "fix the bug",
+        "find the cause",
+        "optimize",
+        "secure",
+        "migration",
+        "test",
         "implement",
         "architecture",
         "refactor",
@@ -586,14 +586,14 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
         "race condition",
     ];
     const SIMPLE: &[&str] = &[
-        "переведи",
-        "переименуй",
-        "переформат",
-        "формат",
-        "одной строкой",
-        "кратко",
-        "что такое",
-        "сколько будет",
+        "translate",
+        "rename",
+        "reformat",
+        "format",
+        "in one line",
+        "briefly",
+        "what is",
+        "how much will it be",
         "typo",
         "rename",
         "translate",
@@ -606,10 +606,10 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
     if has_images {
         return ThoughtLevel::High;
     }
-    // Чистый smalltalk последнего сообщения — тривиальная задача, сколько бы
-    // реплик ни было в разговоре: ответить на «привет» в контексте диалога
-    // не сложнее, чем без контекста. Картинки выше уже отсеклись: «привет»
-    // с изображением — это задача на зрение, а не smalltalk.
+    // Pure smalltalk of the last message — a trivial task, no matter how many
+    // no replies had been in the conversation: answer «hello» in a dialog context
+    // is no harder than without context. Images above were already cut off: «hello»
+    // with an image — that's a vision task, not smalltalk.
     if is_trivial_smalltalk(&prompt) {
         return ThoughtLevel::Low;
     }
@@ -648,12 +648,12 @@ fn flex_score(
         // and to a healthy-quota cheap subscription, but still beat burning
         // real quota — they are the greeting-grade last resort, not a target.
         0 => {
-            // Скоростной класс — заметный плюс в low-тире: задачи там простые,
-            // и ответ flash/nano-модели за секунду ценнее мифического выигрыша
-            // в качестве, которого на «привете» всё равно не видно. Бонус меньше
-            // штрафа слабых эндпоинтов и не перевешивает реальную стоимость
-            // платных — он раскладывает только бесплатные между собой: быстрый
-            // надёжный free, затем быстрый kilo-free, затем медленный free.
+            // Speed class — a clear plus in low tier: tasks there are simple,
+            // and a flash/nano model's one-second answer is worth more than a mythical
+            // in quality, which isn't visible on «hello» anyway. Bonus is smaller
+            // than the penalty of weak endpoints and doesn't outweigh the real cost
+            // of paid ones — it only sorts the free ones among themselves: fast
+            // reliable free, then fast kilo-free, then slow free.
             let fast_bonus = if is_fast_class_model(m) { 0.02 } else { 0.0 };
             effective_cost * 3.0 + if is_weak_free_endpoint(m) { 0.015 } else { 0.0 } - fast_bonus
         }
@@ -732,10 +732,10 @@ fn flex_candidates(
         })
         .cloned()
         .collect();
-    // Слабые openrouter-эндпоинты kilo — не для настоящих задач: из medium и
-    // high они исключаются совсем, в low остаются запасным вариантом для
-    // приветствий. Если фильтр опустошил бы пул целиком (у пользователя только
-    // kilo), он не применяется — пустой выбор хуже слабого.
+    // Weak openrouter kilo endpoints — not for real tasks: from medium and
+    // high they are excluded entirely; in low they remain a fallback option for
+    // greetings. If the filter would have emptied the pool entirely (the user only
+    // kilo), it isn't applied — an empty choice is worse than a weak one.
     if flex_tier_rank(tier) > 0 {
         let filtered: Vec<BackendModelEntry> = pool
             .iter()
@@ -746,13 +746,13 @@ fn flex_candidates(
             pool = filtered;
         }
     }
-    // Старые поколения каждого семейства выбывают из автовыбора — ручной
-    // выбор в каталоге они не трогают.
+    // Older generations of each family drop out of auto-selection — manual
+    // selection in the catalog, they don't touch it.
     pool = filter_current_generations(pool);
-    // Явно запрошенный быстрый режим сужает пул до скоростных моделей —
-    // иначе «fast» в адресе flex выбирал бы случайную медленную модель,
-    // которая этот режим даже не умеет. Фоллбэк на полный пул, если быстрых
-    // нет вовсе: медленный ответ лучше отсутствия ответа.
+    // An explicitly requested fast mode narrows the pool to speed-focused models —
+    // otherwise «fast» in the flex address would pick a random slow model,
+    // which this mode doesn't even support. Fallback to the full pool if there are no fast
+    // ones at all: a slow answer beats no answer.
     if matches!(speed, Some(SpeedMode::Fast) | Some(SpeedMode::Ultrafast)) {
         let filtered: Vec<BackendModelEntry> = pool
             .iter()
@@ -782,9 +782,9 @@ pub struct RunTurnOutput {
     pub effective_effort: Option<String>,
 }
 
-/// Результат разрешения целевой модели. Direct — конкретный бэкенд и модель,
-/// выбранные явно; Flex — параметры автовыбора, а сама модель пересчитывается
-/// на каждой попытке ротации (квоты деградируют по ходу ошибок).
+/// Result of resolving the target model. Direct — a concrete backend and model,
+/// selected explicitly; Flex — auto-selection parameters, and the model itself is recomputed
+/// on every rotation attempt (quotas degrade as errors occur).
 pub enum ResolvedTarget {
     Direct {
         backend: BackendInstance,
@@ -832,18 +832,18 @@ pub struct BackendRouter {
     /// without this cache the whole catalog and the API blink out for that
     /// window. Persisted on disk so cold app starts serve models immediately.
     model_cache: RwLock<HashMap<String, Vec<BackendModelEntry>>>,
-    /// Последние сняпшоты квот по ключу аккаунта (`provider` или
-    /// `provider:account-id` — та же схема, что и ключи бэкендов). Обновляется
-    /// UI-запросами и фоновой задачей; Flex читает их при выборе модели.
+    /// Latest quota snapshots by account key (`provider` or
+    /// `provider:account-id` — same scheme as backend keys). Updated by
+    /// UI requests and a background task; Flex reads them when choosing a model.
     quota_snapshots: Arc<RwLock<HashMap<String, AccountQuotaReport>>>,
-    /// Липкий выбор flex по разговору: ключ — отпечаток первого
-    /// пользовательского сообщения (+ cwd), значение — (backend_key,
-    /// native_id, tier_rank, момент выбора). Без него каждый ход диалога — новый
-    /// автовыбор, и собеседник меняет модель прямо посреди разговора:
-    /// на «ты какая модель» один бэкенд отвечает SWE, а через реплику
-    /// другой уверенно называет себя Claude. Липкость консистентна, но не
-    /// вечна: если тир задачи вырос, квота просела (<5%), кандидат провалился
-    /// или прошёл час — выбор пересчитывается.
+    /// Sticky flex choice per conversation: key — fingerprint of the first
+    /// of the user message (+ cwd), the value — (backend_key,
+    /// native_id, tier_rank, moment of choice). Without it, every dialog turn is a new
+    /// auto-pick, and the interlocutor changes the model right in the middle of the conversation:
+    /// on «which model are you» one backend answers SWE, and a reply later
+    /// another confidently calls itself Claude. Stickiness is consistent, but not
+    /// permanent: if the task tier grew, the quota dropped (<5%), the candidate failed
+    /// or an hour passed — the choice is recomputed.
     flex_sticky: Mutex<HashMap<String, (String, String, u8, std::time::Instant)>>,
     settings: Arc<RwLock<AppSettings>>,
     log: LogFn,
@@ -861,13 +861,13 @@ fn flex_sticky_still_valid(
     if saved_at.elapsed() >= std::time::Duration::from_secs(3600) {
         return false;
     }
-    // Если диалог начался с «привет» (Low), а затем перешёл к реальной задаче
-    // (Medium/High), не держим весь разговор на слабой/приветственной модели.
+    // If the dialog started with «hello» (Low) and then moved to a real task
+    // (Medium/High), we don't keep the whole conversation on a weak/greeting model.
     if current_rank > saved_rank {
         return false;
     }
-    // Если квота липкого аккаунта упала ниже 5%, пересчитываем выбор заранее,
-    // не дожидаясь реального 429 на очередном ходе.
+    // If the sticky account's quota fell below 5%, we recompute the choice in advance,
+    // without waiting for a real 429 on the next turn.
     if quotas
         .get(backend_key)
         .and_then(|r| quota_cost_factor(r, native_id))
@@ -878,11 +878,11 @@ fn flex_sticky_still_valid(
     true
 }
 
-/// Ключ липкости разговора. Первое пользовательское сообщение стабильно на
-/// протяжении всего диалога — агентские клиенты шлют историю целиком, — а cwd
-/// отделяет параллельные проекты друг от друга. Коллизия одинаковых опенеров
-/// («привет» в двух разных чатах) безвредна: такие диалоги всё равно получили
-/// бы одинаковый автовыбор.
+/// Conversation stickiness key. The first user message stays stable
+/// throughout the whole dialog — agentic clients send the history in full, — and cwd
+/// separates parallel projects from one another. Collisions of identical openers
+/// («hello» in two different chats) are harmless: such dialogs still got
+/// would be identical auto-selection.
 fn flex_conversation_key(req: &UnifiedTurnRequest) -> Option<String> {
     let first_user = req
         .messages
@@ -911,21 +911,21 @@ fn load_model_cache() -> HashMap<String, Vec<BackendModelEntry>> {
         return HashMap::new();
     };
     let mut cache: HashMap<String, Vec<BackendModelEntry>> = serde_json::from_str(&raw).unwrap_or_else(|e| {
-        eprintln!("model-cache.json повреждён, игнорирую: {e}");
+        eprintln!("model-cache.json is corrupted, ignoring: {e}");
         HashMap::new()
     });
-    // is_free в кэше — слепок правил той версии приложения, которая его
-    // записала. Правила меняются (подписочные CLI перестали быть «бесплатными»),
-    // а fingerprint кэша это поле не покрывает — поэтому при загрузке поле
-    // пересчитывается по актуальным правилам из (kind, id, name). Иначе
-    // протухшее is_free=true (например, copilot.auto из кэша старой версии)
-    // вечно выигрывало бы flex-раздачу у честных бесплатных моделей.
+    // is_free in the cache is a snapshot of the rules of the app version that
+    // recorded. Rules change (subscription CLI stopped being «free»),
+    // and the cache fingerprint doesn't cover this field — so on load the field
+    // is recomputed from the current rules of (kind, id, name). Otherwise
+    // stale is_free=true (e.g. copilot.auto from an old version's cache)
+    // would win the flex giveaway forever over honest free models.
     for entries in cache.values_mut() {
         for m in entries.iter_mut() {
             m.is_free = crate::models::infer_is_free(m.backend_kind, &m.native_id, &m.name);
-            // gateway_id — тоже слепок старых правил: пересчёт идемпотентен
-            // и воспроизводит тот же айди, что и продьюсер (для внешних
-            // бэкендов — через общий хелпер `external_gateway_model_id`).
+            // gateway_id — also a snapshot of old rules: recomputing is idempotent
+            // and reproduces the same id as the producer (for external
+            // backends — via the shared helper `external_gateway_model_id`).
             m.gateway_id = if m.backend_kind == crate::types::BackendKind::External {
                 let cfgid = m.backend_key.strip_prefix("ext:").unwrap_or(&m.backend_key);
                 crate::models::external_gateway_model_id(cfgid, &m.native_id)
@@ -1133,10 +1133,10 @@ impl BackendRouter {
             if accounts.is_empty() && base.provider == "antigravity" {
                 return;
             }
-            // Дефолтный профиль (вход пользователя в CLI вне приложения) — тоже
-            // полноценный аккаунт: остаётся активным рядом с managed-аккаунтами,
-            // иначе добавление второго аккаунта молча отключало бы основной.
-            // У Antigravity дефолтного профиля нет — там только managed-аккаунты.
+            // Default profile (user entering the CLI outside the app) — also
+            // a full account: it stays active alongside managed accounts,
+            // otherwise adding a second account would silently disable the main one.
+            // Antigravity has no default profile — there are only managed accounts.
             let variants: Vec<Option<crate::types::ProviderAccountConfig>> = if base.provider == "antigravity" {
                 accounts.into_iter().map(Some).collect()
             } else {
@@ -1147,8 +1147,8 @@ impl BackendRouter {
             let multi = variants.len() > 1;
             let default_first = base.provider != "antigravity";
             for (i, acc) in variants.into_iter().enumerate() {
-                // Индекс среди аккаунтов (не среди variants): при активном дефолтном
-                // профиле первый managed-аккаунт всё равно должен быть «1», а не «2».
+                // Index among accounts (not among variants): with an active default
+                // profile the first managed account must still be «1», not «2».
                 let acc_i = if default_first { i.saturating_sub(1) } else { i };
                 let mut env = base.env.clone();
                 let mut args = base.args.clone();
@@ -1322,8 +1322,8 @@ impl BackendRouter {
                         .into_iter()
                         .filter(|a| a.enabled)
                         .collect();
-                // Как и в push_acp: дефолтный профиль Codex остаётся активным
-                // рядом с managed-аккаунтами.
+                // Just like in push_acp: the default Codex profile stays active
+                // alongside managed accounts.
                 let variants: Vec<Option<crate::types::ProviderAccountConfig>> = {
                     let mut v: Vec<Option<crate::types::ProviderAccountConfig>> = vec![None];
                     v.extend(accounts.into_iter().map(Some));
@@ -1535,7 +1535,7 @@ impl BackendRouter {
         let snapshot = self.backends.read().await.clone();
         let tasks = snapshot.iter().map(|b| async move {
             if let Err(e) = b.warm_up(force).await {
-                (self.log)("warn", b.key(), &format!("Ошибка прогрева: {e}"));
+                (self.log)("warn", b.key(), &format!("Warm-up error: {e}"));
             }
         });
         join_all(tasks).await;
@@ -1551,9 +1551,9 @@ impl BackendRouter {
             .iter()
             .find(|b| b.key() == backend_key)
             .cloned()
-            .ok_or_else(|| format!("Бэкенд «{backend_key}» не найден"))?;
+            .ok_or_else(|| format!("Backend «{backend_key}» not found"))?;
         if let Err(e) = target.warm_up(force).await {
-            (self.log)("warn", target.key(), &format!("Ошибка прогрева: {e}"));
+            (self.log)("warn", target.key(), &format!("Warm-up error: {e}"));
         }
         Ok(self.list_models().await)
     }
@@ -1591,10 +1591,10 @@ impl BackendRouter {
                 persist_model_cache(&cache);
             }
         }
-        // Отражения собственного каталога выбрасываются целиком: бэкенд,
-        // чей провайдер смотрит обратно на этот прокси, сообщает наши же
-        // алиасы как свои модели — сотня записей-петель, дублирующих прямые
-        // модели с лишним хопом через агента-посредника.
+        // Reflecting entries from our own catalog are dropped entirely: a backend
+        // whose provider looks back at this proxy reports our own
+        // aliases as its models — a hundred looped records duplicating direct
+        // models with an extra hop through the intermediary agent.
         let before = all.len();
         all.retain(|m| !is_reflected_catalog_echo(&m.native_id));
         let echoed = before - all.len();
@@ -1602,7 +1602,7 @@ impl BackendRouter {
             (self.log)(
                 "info",
                 "catalog",
-                &format!("Отброшено отражённых записей каталога: {echoed} (собственные алиасы, вернувшиеся через бэкенд-петлю)"),
+                &format!("Dropped {echoed} reflected catalog entries (our own aliases returned through the backend loop)"),
             );
         }
         let settings = self.settings.read().await.clone();
@@ -1614,9 +1614,9 @@ impl BackendRouter {
                 .unwrap_or(262_144);
             all.push(flex_catalog_entry(max_input));
         }
-        // Дубли из кэша (ACP-клиенты отдают одну модель в нескольких группах
-        // выбора) схлопываются до нумерации имён, иначе /v1/models отдаёт два
-        // одинаковых id с суффиксами «#2».
+        // Duplicates from the cache (ACP clients hand one model out across several
+        // selection groups) are collapsed into name numbering, otherwise /v1/models gives
+        // two identical ids with «#2» suffixes.
         crate::models::dedupe_model_entries(&mut all);
         assign_unique_display_names(&mut all);
         all
@@ -1628,10 +1628,10 @@ impl BackendRouter {
         let mut out = Vec::new();
         for b in snapshot {
             let mut status = b.get_status().await;
-            // Бэкенд без запущенного процесса отдаёт пустой список, хотя модели
-            // в кэше есть. Показываем их число, иначе UI врёт «0 моделей» до
-            // первого прогрева. Счётчик берётся только для чтения — процесс не
-            // поднимается и запросов провайдеру не делается.
+            // Backend with no running process returns an empty list, although the models
+            // are in the cache. We show their count, otherwise the UI lies «0 models» until
+            // the first warm-up. The counter is taken read-only — the process is not
+            // launched and no request is made to the provider.
             if status.models_count == 0 {
                 if let Some(entries) = cached.get(b.key()) {
                     status.models_count = entries.len();
@@ -1661,8 +1661,8 @@ impl BackendRouter {
                 Ok((backend, native_id, hint_effort, hint_speed, qid))
             }
             ResolvedTarget::Flex { tier, speed, .. } => {
-                // Тестовый вход без запроса: выбираем лучшего кандидата один раз,
-                // без ротации — сама ротация живёт в run_turn.
+                // Test input without a request: pick the best candidate once,
+                // without rotation — the rotation itself lives in run_turn.
                 let s = self.settings.read().await.clone();
                 let all_models: Vec<_> = self
                     .list_models()
@@ -1673,7 +1673,7 @@ impl BackendRouter {
                 let pool = flex_candidates(&all_models, &s, None, tier, speed);
                 let quotas = self.quota_snapshots.read().await.clone();
                 let choice = choose_flex_model(&s, &pool, tier, &quotas)
-                    .ok_or_else(|| "Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string())?;
+                    .ok_or_else(|| "Flex found no available models: enable at least one model in the catalog.".to_string())?;
                 let backend = self
                     .backends
                     .read()
@@ -1681,7 +1681,7 @@ impl BackendRouter {
                     .iter()
                     .find(|b| b.key() == choice.backend_key)
                     .cloned()
-                    .ok_or_else(|| format!("Flex выбрал «{}», но его бэкенд недоступен", choice.display_name))?;
+                    .ok_or_else(|| format!("Flex chose «{}» but its backend is unavailable", choice.display_name))?;
                 Ok((backend, choice.native_id.clone(), Some(tier), speed, choice.qualified_id.clone()))
             }
         }
@@ -1706,7 +1706,7 @@ impl BackendRouter {
                     && is_model_disabled(&s, m)
             }) {
                 return Err(format!(
-                    "Модель «{}» отключена в настройках прокси. Включите её в каталоге моделей или выберите другую.",
+                    "Model «{}» is disabled in the proxy settings. Enable it in the model catalog or choose another.",
                     m.display_name
                 ));
             }
@@ -1718,9 +1718,9 @@ impl BackendRouter {
             .cloned()
             .collect();
 
-        // Пользовательская подмена id. Клиенты вроде Claude Code присылают
-        // датированные ревизии (`claude-sonnet-4-5-20250929`), а в правилах
-        // удобнее держать базовый id — поэтому пробуем и срезанный вариант.
+        // User override of the id. Clients like Claude Code send
+        // dated revisions (`claude-sonnet-4-5-20250929`), and in the rules
+        // it's more convenient to keep the base id — so we also try the stripped variant.
         let mapped = lookup_model_map(&s.model_map, raw, stripped_1m).unwrap_or(raw);
 
         if mapped.is_empty() {
@@ -1729,7 +1729,7 @@ impl BackendRouter {
                 .find(|b| b.kind() == BackendKind::Devin)
                 .or_else(|| backends.first())
                 .cloned()
-                .ok_or("Нет активных бэкендов")?;
+                .ok_or("No active backends")?;
             return Ok(ResolvedTarget::Direct {
                 backend: b,
                 native_id: s.default_model.clone(),
@@ -1752,7 +1752,7 @@ impl BackendRouter {
             let classified = classify_flex_task(request);
             let tier = explicit_tier.unwrap_or(classified);
             if all_models.is_empty() {
-                return Err("Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string());
+                return Err("Flex found no available models: enable at least one model in the catalog.".to_string());
             }
             return Ok(ResolvedTarget::Flex {
                 tier,
@@ -1816,7 +1816,7 @@ impl BackendRouter {
         }
 
         Err(format!(
-            "Модель «{raw}» недоступна: точное совпадение не найдено в каталоге активных бэкендов. Обновите каталог или включите выбранный бэкенд. Запрос не перенаправлен на другую модель."
+            "Model «{raw}» is unavailable: no exact match was found in the catalog of active backends. Update the catalog or enable the selected backend. The request is not redirected to another model."
         ))
     }
 
@@ -1842,8 +1842,8 @@ impl BackendRouter {
         }
     }
 
-    /// Явно выбранная модель: одна попытка, никакой ротации — клиент просил
-    /// конкретное, и молча подменить его выбор другим бэкендом нельзя.
+    /// Explicitly chosen model: one attempt, no rotation — the client asked for
+    /// something specific, and you can't silently swap their choice for another backend.
     async fn run_direct_turn(
         &self,
         backend: BackendInstance,
@@ -1886,7 +1886,7 @@ impl BackendRouter {
                     (self.log)(
                         "info",
                         "flex",
-                        &format!("Квота «{blabel}» помечена исчерпанной по ошибке запроса — flex будет обходить её до следующего обновления снапшотов"),
+                        &format!("Quota «{blabel}» marked as exhausted due to a request error — flex will bypass it until the next snapshots update"),
                     );
                 }
                 Err(RunTurnError {
@@ -1902,13 +1902,13 @@ impl BackendRouter {
         }
     }
 
-    /// Flex-режим: выбирает лучшего кандидата и при ошибке ротируется на
-    /// следующего. Ротация безопасна только до первого контента — как только
-    /// клиент увидел текст или мысли, ответ коммитится на текущий бэкенд, а
-    /// ошибка уходит наружу как есть (повторная попытка напечатала бы второй
-    /// ответ поверх первого). Подавляющее большинство отказов — auth, квота,
-    /// геоблок, мёртвый эндпоинт — случается до первого чанка, поэтому
-    /// pre-content failover покрывает их полностью, не трогая стриминг.
+    /// Flex mode: picks the best candidate and rotates on error to
+    /// the next one. Rotation is safe only before the first content — once
+    /// the client has seen text or reasoning, the response is committed to the current backend, and
+    /// the error goes out as-is (a retry would have printed a second
+    /// response on top of the first). The vast majority of failures — auth, quota,
+    /// geo-block, dead endpoint — happen before the first chunk, so
+    /// pre-content failover fully covers them, without touching streaming.
     async fn run_flex_turn(
         &self,
         tier: ThoughtLevel,
@@ -1919,10 +1919,10 @@ impl BackendRouter {
         sink: Option<StreamSink>,
         cancel: Option<Arc<CancelToken>>,
     ) -> Result<RunTurnOutput, RunTurnError> {
-        // Жёсткий потолок попыток: каждая ошибка до контента стоит рукопожатие
-        // сессии, и при массовом сбое лучше вернуть ошибку за обозримое время,
-        // чем перебирать весь каталог. Реально выживших кандидатов обычно
-        // меньше потолка — цикл кончается исчерпанием пула.
+        // Hard cap on attempts: every error before content costs a session handshake,
+        // and in a mass failure it's better to return the error in reasonable time
+        // than to cycle through the whole catalog. Real surviving candidates are usually
+        // fewer than the cap — the loop ends when the pool is exhausted.
         const MAX_ATTEMPTS: usize = 4;
 
         let s = self.settings.read().await.clone();
@@ -1956,15 +1956,15 @@ impl BackendRouter {
                         .iter()
                         .any(|(k, n)| k == &m.backend_key && n.eq_ignore_ascii_case(&m.native_id))
             });
-            // Квоты читаются заново на каждой попытке: note_quota_failure от
-            // предыдущей ошибки уже деградировал окна сбойного аккаунта, и
-            // пересчёт честно отталкивает от него всю семью моделей.
+            // Quotas are re-read on every attempt: note_quota_failure from
+            // the previous error has already degraded the failing account's windows, and
+            // the recount honestly pushes the whole family of models away from it.
             let quotas = self.quota_snapshots.read().await.clone();
-            // Липкий выбор разговора идёт перед автовыбором: если модель прошлого
-            // хода всё ещё в пуле (не отключена, не выбыла ротацией, тянет контекст),
-            // диалог продолжается на ней — собеседник не меняет модель посреди
-            // разговора. Провал липкого кандидата ротируется как обычно, а
-            // победитель перезаписывает запись ниже.
+            // The sticky conversation choice comes before auto-selection: if the previous
+            // turn's model is still in the pool (not disabled, not rotated out, holding context),
+            // the conversation continues on it — the counterpart doesn't switch models mid-
+            // conversation. A failed sticky candidate is rotated out as usual, and
+            // the winner overwrites the entry below.
             let current_rank = flex_tier_rank(tier);
             let sticky_choice = if let Some(key) = &convo_key {
                 let sticky = self.flex_sticky.lock().await;
@@ -1989,9 +1989,9 @@ impl BackendRouter {
             };
             attempts += 1;
 
-            // Усилие считается на кандидата: тир одинаков для всех, но эскалация
-            // за сложность применяется только к truly-free моделям и только
-            // если модель вообще умеет регулировать размышление.
+            // Effort is computed per candidate: the tier is the same for all, but escalation
+            // for difficulty is applied only to truly-free models and only
+            // if the model can even regulate reasoning.
             let base_effort = client_effort.or(Some(tier));
             let eff = escalate_effort_for_free_complex_task(
                 base_effort,
@@ -2005,11 +2005,11 @@ impl BackendRouter {
             let quota_note = quotas
                 .get(&choice.backend_key)
                 .and_then(|r| quota_cost_factor(r, &choice.native_id))
-                .map(|(_, remaining)| format!(", квота аккаунта: {remaining:.0}% осталось"))
+                .map(|(_, remaining)| format!(", account quota: {remaining:.0}% left"))
                 .unwrap_or_default();
             let escalate_note = if eff != base_effort {
                 format!(
-                    ", задача сложная + модель бесплатная → размышление {}",
+                    ", hard task + free model → reasoning {}",
                     eff.map(|e| e.as_str()).unwrap_or("max")
                 )
             } else {
@@ -2019,14 +2019,14 @@ impl BackendRouter {
                 "info",
                 "flex",
                 &format!(
-                    "Flex: задача → {}, выбрана «{}» ({}){}{}{}{}",
+                    "Flex: task → {}, selected «{}» ({}){}{}{}{}",
                     tier.as_str(),
                     choice.display_name,
                     choice.qualified_id,
-                    if client_pinned_tier { ", усилие задано клиентом" } else { ", эвристика по задаче" },
+                    if client_pinned_tier { ", effort set by the client" } else { ", heuristic by task" },
                     quota_note,
                     escalate_note,
-                    if attempts > 1 { format!(", попытка {attempts} после ротации") } else { String::new() },
+                    if attempts > 1 { format!(", attempt {attempts} after rotation") } else { String::new() },
                 ),
             );
 
@@ -2042,9 +2042,9 @@ impl BackendRouter {
 
             match backend.run_turn(&native_id, &req, attempt_sink, cancel.clone()).await {
                 Ok(turn) => {
-                    // Победитель запоминается для следующих ходов разговора —
-                    // в том числе после ротации, чтобы диалог не прыгал обратно
-                    // на модель, которая уже провалилась в нём.
+                    // The winner is remembered for the next conversation turns —
+                    // including after rotation, so the dialog wouldn't jump back
+                    // to the model that has already failed in it.
                     if let Some(key) = &convo_key {
                         let mut sticky = self.flex_sticky.lock().await;
                         if sticky.len() >= 512 {
@@ -2087,14 +2087,14 @@ impl BackendRouter {
                         (self.log)(
                             "info",
                             "flex",
-                            &format!("Квота «{blabel}» помечена исчерпанной по ошибке запроса — flex будет обходить её до следующего обновления снапшотов"),
+                            &format!("«{blabel}» quota marked as exhausted due to a request error — flex will skip it until the next snapshot refresh"),
                         );
                     }
-                    // Перед чтением счётчика форвардер дожимает очередь: все
-                    // события попытки уже отправлены бэкендом, но могли ещё не
-                    // пройти счётчик. Таймаут — страховка от бэкенда, задержавшего
-                    // клон sink'а; тогда консервативно считаем ответ коммиченным
-                    // (лучше не ротировать, чем продублировать контент).
+                    // Before reading the counter, the forwarder finalizes the queue: all
+                    // attempt events have already been sent by the backend, but may not yet
+                    // have passed the counter. Timeout is insurance against a backend that delayed
+                    // the sink clone; then we conservatively consider the response delivered
+                    // (better not to rotate than to duplicate content).
                     let committed = if let Some(handle) = forwarder {
                         match tokio::time::timeout(std::time::Duration::from_millis(500), handle).await {
                             Ok(_) => content_events.load(std::sync::atomic::Ordering::SeqCst) > 0,
@@ -2104,8 +2104,8 @@ impl BackendRouter {
                         false
                     };
                     if committed {
-                        // Ответ уже коммичен клиенту — ротация напечатала бы
-                        // второй ответ поверх первого. Ошибка уходит наружу.
+                        // The response has already been delivered to the client — rotation would print
+                        // a second response on top of the first. The error goes out.
                         return Err(RunTurnError {
                             message: annotate_geo_block(message, &blabel),
                             backend_key: Some(bkey),
@@ -2120,15 +2120,15 @@ impl BackendRouter {
                     (self.log)(
                         "info",
                         "flex",
-                        &format!("Flex: «{}» ({blabel}) упал до начала ответа — исключаю его из этого запроса. Ошибка: {short}", choice.display_name),
+                        &format!("Flex: «{}» ({blabel}) fell before the response started — excluding it from this request. Error: {short}", choice.display_name),
                     );
                     let failures = key_failures.entry(bkey.clone()).or_insert(0);
                     *failures += 1;
                     if *failures >= 2 && !excluded_keys.contains(&bkey) {
-                        // Две разные модели одного бэкенда упали подряд — это
-                        // уже не про модель, а про бэкенд: дальше он только
-                        // сжигает попытки. Систематический сбой (auth, процесс,
-                        // сеть) ловится именно здесь.
+                        // Two different models of one backend failed one after another — this
+                        // is no longer about the model, but about the backend: from here on it only
+                        // burns attempts. A systemic failure (auth, process,
+                        // network) is caught right here.
                         excluded_keys.push(bkey.clone());
                     }
                     excluded_pairs.push((bkey.clone(), native_id.clone()));
@@ -2147,12 +2147,12 @@ impl BackendRouter {
 
         let mut err = last_err.unwrap_or_else(|| {
             RunTurnError::from(
-                "Flex не нашёл доступных моделей: включите хотя бы одну модель в каталоге.".to_string(),
+                "Flex found no available models: enable at least one model in the catalog.".to_string(),
             )
         });
         if attempts >= MAX_ATTEMPTS {
             err.message = format!(
-                "{} (flex перебрал {MAX_ATTEMPTS} кандидатов — все упали; подробности выше в логах ротации)",
+                "{} (flex shuffled {MAX_ATTEMPTS} candidates — all failed; details in the rotation logs above)",
                 err.message
             );
         }
@@ -2206,20 +2206,20 @@ mod tests {
         map.insert("claude-sonnet-4-5".to_string(), "swe-2-1-medium-max".to_string());
         map.insert("exact-case".to_string(), "flex".to_string());
 
-        // датированная ревизия клиента матчится на базовое правило
+        // dated customer revision matches the base rule
         assert_eq!(
             lookup_model_map(&map, "claude-sonnet-4-5-20250929", "claude-sonnet-4-5-20250929"),
             Some("swe-2-1-medium-max")
         );
-        // точное совпадение и приведение регистра входа к lowercase-ключу правила
+        // exact match and lowercasing of the input to the rule's lowercase key
         assert_eq!(lookup_model_map(&map, "claude-sonnet-4-5", "claude-sonnet-4-5"), Some("swe-2-1-medium-max"));
         assert_eq!(lookup_model_map(&map, "Exact-Case", "Exact-Case"), Some("flex"));
-        // [1m] срезается до lookup — датиревизия пробуется уже без него
+        // [1m] is trimmed before lookup — the dated revision is tried without it
         assert_eq!(
             lookup_model_map(&map, "claude-sonnet-4-5-20250929[1m]", "claude-sonnet-4-5-20250929"),
             Some("swe-2-1-medium-max")
         );
-        // неизвестный id не подменяется
+        // an unknown id is not substituted
         assert_eq!(lookup_model_map(&map, "claude-opus-4-6", "claude-opus-4-6"), None);
     }
 
@@ -2391,9 +2391,9 @@ mod tests {
 
     #[test]
     fn flex_low_prefers_truly_free_over_quota_burning_flash() {
-        // Реальный сценарий из эксплуатации: «привет» в low-режиме уходил в
-        // gemini-flash на Antigravity, потому что фиктивная цена flash ниже,
-        // хотя бесплатная SWE не сжигает вообще ничего, а flash ест окно квоты.
+        // A real operational scenario: «hello» in low mode went to
+        // gemini-flash on Antigravity, because the fake flash price is lower,
+        // even though free SWE burns nothing at all, while flash eats the quota window.
         let settings = AppSettings::default();
         let candidates = vec![
             flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
@@ -2412,8 +2412,8 @@ mod tests {
 
     #[test]
     fn flex_low_free_models_never_lose_to_each_other_on_fiction_price() {
-        // Две бесплатные модели с разной фиктивной ценой: выбор между ними
-        // не должен зависеть от того, сколько они «стоили бы» в платном API.
+        // Two free models with different fake prices: the choice between them
+        // must not depend on how much they «would have cost» in a paid API.
         let settings = AppSettings::default();
         let candidates = vec![
             flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
@@ -2466,7 +2466,7 @@ mod tests {
             assert_eq!(factor, expected, "remaining {remaining}");
             assert_eq!(rem, remaining);
         }
-        // без входа или без окон данных нет — маршрутизация на базовом факторе
+        // without input or without data windows there is nothing — routing on the base factor
         let mut unsigned = quota_report("devin", 90.0, Vec::new());
         unsigned.signed_in = false;
         assert!(quota_cost_factor(&unsigned, "x").is_none());
@@ -2480,7 +2480,7 @@ mod tests {
         let r = quota_report("antigravity:a1", 80.0, vec!["gemini-3-pro".into()]);
         assert!(quota_cost_factor(&r, "gemini-3-pro-high").is_some(), "window model is a substring of the native id");
         assert!(quota_cost_factor(&r, "claude-sonnet-5-5").is_none(), "other families are not limited by this window");
-        // худшее из применимых окон побеждает
+        // the worst of the applicable windows wins
         let mut r2 = quota_report("antigravity:a1", 90.0, Vec::new());
         r2.windows.push(crate::types::QuotaWindowInfo {
             label: "w2".into(),
@@ -2503,8 +2503,8 @@ mod tests {
         let mut exhausted = flex_test_model("claude-opus-5", BackendKind::Antigravity, false, 1_000_000);
         exhausted.backend_key = "antigravity:tired".into();
         exhausted.qualified_id = "agy-tired.claude-opus-5".into();
-        // одинаковые модели на двух аккаунтах: без квот выбор почти произволен,
-        // со сняпшотами обязан уйти на аккаунт с запасом
+        // identical models on two accounts: without quota the choice is almost arbitrary,
+        // with snapshots it must go to an account with spare capacity
         let mut quotas = HashMap::new();
         quotas.insert("antigravity:fresh".to_string(), quota_report("antigravity:fresh", 95.0, Vec::new()));
         quotas.insert("antigravity:tired".to_string(), quota_report("antigravity:tired", 2.0, Vec::new()));
@@ -2558,7 +2558,7 @@ mod tests {
     #[test]
     fn flex_task_classifier_uses_complexity_signals() {
         assert_eq!(
-            classify_flex_task(Some(&flex_request("привет"))),
+            classify_flex_task(Some(&flex_request("hello"))),
             ThoughtLevel::Low
         );
         assert_eq!(
@@ -2566,23 +2566,23 @@ mod tests {
             ThoughtLevel::Low
         );
         assert_eq!(
-            classify_flex_task(Some(&flex_request("переведи это на английский"))),
+            classify_flex_task(Some(&flex_request("translate this to English"))),
             ThoughtLevel::Low
         );
         assert_eq!(
-            classify_flex_task(Some(&flex_request("переименуй переменную"))),
+            classify_flex_task(Some(&flex_request("rename the variable"))),
             ThoughtLevel::Low
         );
         assert_eq!(
-            classify_flex_task(Some(&flex_request("спроектируй архитектуру сервиса"))),
+            classify_flex_task(Some(&flex_request("design the service architecture"))),
             ThoughtLevel::High
         );
         assert_eq!(
-            classify_flex_task(Some(&flex_request("исправь баг с гонкой при записи"))),
+            classify_flex_task(Some(&flex_request("fix the race condition bug on write"))),
             ThoughtLevel::High
         );
         assert_eq!(
-            classify_flex_task(Some(&flex_request("добавь кнопку в настройки"))),
+            classify_flex_task(Some(&flex_request("add a button in settings"))),
             ThoughtLevel::Medium
         );
     }
@@ -2637,7 +2637,7 @@ mod tests {
         assert_eq!(gemini.remaining_percent, 90.0, "other family window is untouched");
         drop(cache);
 
-        // аккаунт без снапшота получает синтетическую запись — flex увидит его как последний выбор
+        // an account without a snapshot gets a synthetic entry — flex will see it as the last selection
         router.note_quota_failure("devin:main", "swe-2").await;
         let cache = router.quota_snapshots.read().await;
         let synth = cache.get("devin:main").expect("synthetic report");
@@ -2653,13 +2653,13 @@ mod tests {
             ("kilo/nvidia/nemotron-3.5-lightning:free", true, true),
             ("kilo/reflection/beam-free", true, true),
             ("baidu/ernie-5.5-flash-preview:free", true, true),
-            // сильные платные kilo-модели при фильтре All — не слабые эндпоинты
+            // strong paid kilo models under the All filter — not weak endpoints
             ("kilo/anthropic/claude-opus-4.5", false, false),
-            // бесплатные, но не openrouter-пул: свои рабочие бесплатные модели
+            // free ones, but not the openrouter pool: own working free models
             ("swe-2-1-medium", true, false),
             ("opencode-go/glm-5.3", true, false),
             ("opencode/big-pickle", true, false),
-            // платная случайно совпавшая по форме не страдает
+            // a paid one that happened to match by shape doesn't suffer
             ("kilo/openrouter/free", false, false),
         ] {
             let m = flex_test_model(id, BackendKind::Custom, free, 128_000);
@@ -2684,7 +2684,7 @@ mod tests {
             assert_eq!(got.len(), 1, "tier {} drops weak openrouter endpoints", tier.as_str());
             assert_eq!(got[0].native_id, "swe-2-1-medium");
         }
-        // если kilo — единственное, что есть, фильтр не применяется: слабый выбор лучше пустого
+        // if kilo is the only thing available, the filter isn't applied: a weak choice is better than empty
         let only_kilo = vec![flex_test_model("kilo/openrouter/free", BackendKind::Custom, true, 128_000)];
         let got = flex_candidates(&only_kilo, &settings, None, ThoughtLevel::High, None);
         assert_eq!(got.len(), 1, "weak endpoint survives when it is the only capacity");
@@ -2705,37 +2705,37 @@ mod tests {
     #[test]
     fn free_complex_task_escalates_effort_to_max_only_when_truly_free() {
         let full = &ThoughtLevel::SCALE;
-        // бесплатная модель + сложная задача + низкий запрошенный уровень → Max
+        // free model + complex task + low requested level → Max
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::Max)
         );
-        // то же без явно запрошенного уровня
+        // same without an explicitly requested level
         assert_eq!(
             escalate_effort_for_free_complex_task(None, ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::Max)
         );
-        // платная/квотная модель — уровень не трогаем, reasoning жжёт ресурсы
+        // paid/quota model — we leave the level alone, reasoning burns resources
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, false, false, full),
             Some(ThoughtLevel::Low)
         );
-        // простая задача — эскалации нет
+        // simple task — no escalation
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::Low, true, false, full),
             Some(ThoughtLevel::Low)
         );
-        // уже высокое усилие не понижается и не переписывается
+        // already high effort isn't lowered and isn't rewritten
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::Xhigh), ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::Xhigh)
         );
-        // мышление выключено клиентом — эскалации нет вообще
+        // thinking disabled by client — no escalation at all
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, true, full),
             Some(ThoughtLevel::Low)
         );
-        // явный None — просьба не думать вовсе, а не думать слабо: не трогаем
+        // explicit None — ask to not think at all, not to think weakly: don't touch it
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::None), ThoughtLevel::High, true, false, full),
             Some(ThoughtLevel::None)
@@ -2744,13 +2744,13 @@ mod tests {
 
     #[test]
     fn free_complex_task_escalation_uses_real_model_effort_ceiling() {
-        // copilot.auto и free-пул OpenCode не принимают уровень размышления:
-        // пустой supported_efforts означает, что эскалировать некуда.
+        // copilot.auto and OpenCode's free pool don't accept a thinking level:
+        // empty supported_efforts means there's nowhere to escalate to.
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false, &[]),
             Some(ThoughtLevel::Low)
         );
-        // если потолок модели High, эскалация идёт в High, а не в несуществующий Max
+        // if the model's ceiling is High, escalation goes to High, not to a nonexistent Max
         let capped = [ThoughtLevel::Medium, ThoughtLevel::High];
         assert_eq!(
             escalate_effort_for_free_complex_task(Some(ThoughtLevel::Low), ThoughtLevel::High, true, false, &capped),
@@ -2768,7 +2768,7 @@ mod tests {
         drop(sink);
         handle.expect("forwarder").await.expect("drained");
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 1, "usage is not a commit, text is");
-        // события прошли вживую и в порядке отправки
+        // events happened live and in send order
         assert!(matches!(real_rx.recv().await, Some(crate::acp_client::StreamEvent::Usage { .. })));
         assert!(matches!(real_rx.recv().await, Some(crate::acp_client::StreamEvent::Text(_))));
     }
@@ -2805,10 +2805,10 @@ mod tests {
         let log: LogFn = Arc::new(move |_, _, msg| logs2.lock().unwrap().push(msg.to_string()));
         let router = BackendRouter::new(settings.clone(), log);
 
-        // Два бэкенда с несуществующими бинарями падают до первого контента —
-        // идеальные ротируемые отказы. Каталог подсовываем через кэш-механизм,
-        // потому что живой прогрев у мёртвых бинарей пуст. Дисковый кэш
-        // разработчика чистим — иначе его фантомные модели тоже попадут в пул.
+        // Two backends with nonexistent binaries fail before the first content —
+        // perfect rotating failures. We feed the catalog via the cache mechanism,
+        // because live warm-up for dead binaries is empty. The developer's disk cache
+        // we clean up — otherwise its phantom models will also land in the pool.
         router.model_cache.write().await.clear();
         for key in ["bk-a", "bk-b"] {
             router.backends.write().await.push(fake_backend(&settings, &router.log, key));
@@ -2818,14 +2818,14 @@ mod tests {
             router.model_cache.write().await.insert(key.to_string(), vec![entry]);
         }
 
-        let result = router.run_turn(flex_request("привет"), None, None).await;
+        let result = router.run_turn(flex_request("hello"), None, None).await;
         assert!(result.is_err(), "all candidates are dead, the turn must fail");
         let collected = logs.lock().unwrap();
-        let picks = collected.iter().filter(|m| m.contains("выбрана «")).count();
+        let picks = collected.iter().filter(|m| m.contains("selected «")).count();
         assert_eq!(picks, 2, "both candidates get a real attempt: {collected:?}");
-        let rotations = collected.iter().filter(|m| m.contains("попытка 2 после ротации")).count();
+        let rotations = collected.iter().filter(|m| m.contains("attempt 2 after rotation")).count();
         assert_eq!(rotations, 1, "the second candidate is reached through rotation: {collected:?}");
-        let precontent = collected.iter().filter(|m| m.contains("упал до начала ответа")).count();
+        let precontent = collected.iter().filter(|m| m.contains("fell before the response started")).count();
         assert_eq!(precontent, 2, "every dead candidate fails before any content: {collected:?}");
     }
 
@@ -2838,9 +2838,9 @@ mod tests {
         let router = BackendRouter::new(settings.clone(), log);
         router.model_cache.write().await.clear();
 
-        // Буквенные суффиксы вместо цифровых: цифры в id читались бы как
-        // поколения одного семейства, и фильтр свежих поколений оставил бы
-        // из шести кандидатов одного — тесту нужен полный пул.
+        // Letter suffixes instead of digits: digits in id would be read as
+        // generations of one family, and a fresh-generation filter would leave
+        // only one of six candidates — the test needs the full pool.
         for i in 0..6u8 {
             let key = format!("bk-{i}");
             let suffix = (b'a' + i) as char;
@@ -2851,11 +2851,11 @@ mod tests {
             router.model_cache.write().await.insert(key, vec![entry]);
         }
 
-        let result = router.run_turn(flex_request("привет"), None, None).await;
+        let result = router.run_turn(flex_request("hello"), None, None).await;
         let err = result.err().expect("everything dead");
-        let picks = logs.lock().unwrap().iter().filter(|m| m.contains("выбрана «")).count();
+        let picks = logs.lock().unwrap().iter().filter(|m| m.contains("selected «")).count();
         assert_eq!(picks, 4, "rotation stops at the attempt ceiling, not at the pool size");
-        assert!(err.message.contains("перебрал 4 кандидатов"), "the ceiling note reaches the client: {}", err.message);
+        assert!(err.message.contains("shuffled 4 candidates"), "the ceiling note reaches the client: {}", err.message);
     }
 
     #[test]
@@ -2898,8 +2898,8 @@ mod tests {
 
     #[test]
     fn generation_filter_ignores_param_sizes() {
-        // `30b`/`a3b` — класс веса, а не поколение: без вырезания nano проигрывал
-        // бы более «новой» 550b хотя это просто большая модель той же линейки.
+        // `30b`/`a3b` is a weight class, not a generation: without trimming, nano would have
+        // it would be more «new» as 550b, though it's just a bigger model from the same line.
         let (key, ver) = generation_key_version("kilo/nvidia/nemotron-3-ultra-550b-a55b:free");
         assert_eq!(ver, vec![3], "only the real generation digit remains, got {ver:?} for key {key}");
         let (_, ver_lfm) = generation_key_version("kilo/liquid/lfm-3-1.7b:free");
@@ -2908,8 +2908,8 @@ mod tests {
 
     #[test]
     fn generation_filter_keeps_speed_variants_as_separate_families() {
-        // flash — отдельный класс: хотя swe-2-flash старше swe-2-1 по версии,
-        // это другой семейный ключ, и единственный быстрый SWE не выбывает.
+        // flash is a separate class: although swe-2-flash is older than swe-2-1 by version,
+        // it's a different family key, and the only fast SWE isn't eliminated.
         let settings = AppSettings::default();
         let pool = vec![
             flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144),
@@ -2949,10 +2949,10 @@ mod tests {
         let got = flex_candidates(&pool, &settings, None, ThoughtLevel::Low, Some(SpeedMode::Fast));
         assert_eq!(got.len(), 1, "only the fast-capable model survives");
         assert_eq!(got[0].native_id, "swe-2-1-medium");
-        // без запроса скорости фильтра нет
+        // with no speed request, there is no filter
         let got = flex_candidates(&pool, &settings, None, ThoughtLevel::Low, None);
         assert_eq!(got.len(), 2);
-        // flash-модель скоростная по классу, даже без явных fast-режимов бэкенда
+        // the flash model is fast by class, even without explicit fast backend modes
         let flashy = vec![
             flex_test_model("gemini-3-8-flash-medium", BackendKind::Devin, true, 262_144),
             flex_test_model("big-slow-model", BackendKind::Devin, true, 262_144),
@@ -2960,7 +2960,7 @@ mod tests {
         let got = flex_candidates(&flashy, &settings, None, ThoughtLevel::Low, Some(SpeedMode::Fast));
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].native_id, "gemini-3-8-flash-medium");
-        // пустой результат фильтра не применяется: медленный ответ лучше пустого
+        // an empty filter result isn't applied: a slow answer beats an empty one
         let slow_only = vec![flex_test_model("big-slow-model", BackendKind::Devin, true, 262_144)];
         let got = flex_candidates(&slow_only, &settings, None, ThoughtLevel::Low, Some(SpeedMode::Fast));
         assert_eq!(got.len(), 1);
@@ -3006,12 +3006,12 @@ mod tests {
                 ..Default::default()
             }
         }
-        let turn1 = flex_conversation_key(&req_with(&["привет"]));
-        let turn2 = flex_conversation_key(&req_with(&["привет", "а теперь задача"]));
-        let turn3 = flex_conversation_key(&req_with(&["привет", "а теперь задача", "и ещё одна"]));
+        let turn1 = flex_conversation_key(&req_with(&["hello"]));
+        let turn2 = flex_conversation_key(&req_with(&["hello", "and now the task"]));
+        let turn3 = flex_conversation_key(&req_with(&["hello", "and now the task", "and one more"]));
         assert_eq!(turn1, turn2, "same first user message means same conversation");
         assert_eq!(turn2, turn3, "key stays stable as the conversation grows");
-        let other = flex_conversation_key(&req_with(&["сделай рефакторинг"]));
+        let other = flex_conversation_key(&req_with(&["do the refactoring"]));
         assert_ne!(turn1, other, "different opener is a different conversation");
     }
 

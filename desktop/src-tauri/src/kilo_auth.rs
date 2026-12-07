@@ -79,25 +79,25 @@ pub async fn initiate_device_auth(client: &reqwest::Client) -> Result<DeviceAuth
         .body("{}")
         .send()
         .await
-        .map_err(|e| format!("Не удалось связаться с Kilo: {e}"))?;
+        .map_err(|e| format!("Could not reach Kilo: {e}"))?;
     let status = resp.status();
     if status.as_u16() == 429 {
-        return Err("Слишком много ожидающих запросов авторизации — попробуйте позже".to_string());
+        return Err("Too many pending authorization requests — try again later".to_string());
     }
     if !status.is_success() {
-        return Err(format!("Kilo отклонил запрос авторизации (HTTP {status})"));
+        return Err(format!("Kilo rejected the authorization request (HTTP {status})"));
     }
     let data: Value = resp.json().await.map_err(|e| e.to_string())?;
     let code = data
         .get("code")
         .and_then(|v| v.as_str())
-        .ok_or("Kilo вернул ответ без кода авторизации")?
+        .ok_or("Kilo returned a response without an authorization code")?
         .to_string();
     let verification_url = data
         .get("verificationUrl")
         .or_else(|| data.get("verification_url"))
         .and_then(|v| v.as_str())
-        .ok_or("Kilo вернул ответ без ссылки подтверждения")?
+        .ok_or("Kilo returned a response without a confirmation link")?
         .to_string();
     let expires_in = data
         .get("expiresIn")
@@ -123,13 +123,13 @@ pub async fn poll_device_auth(client: &reqwest::Client, code: &str) -> Result<De
         .get(format!("{KILO_API_BASE}/api/device-auth/codes/{code}"))
         .send()
         .await
-        .map_err(|e| format!("Ошибка сети при проверке авторизации: {e}"))?;
+        .map_err(|e| format!("Network error while checking authorization: {e}"))?;
     match resp.status().as_u16() {
         202 => return Ok(DevicePollOutcome::Pending),
         403 => return Ok(DevicePollOutcome::Denied),
         410 => return Ok(DevicePollOutcome::Expired),
         s if !(200..300).contains(&s) => {
-            return Err(format!("Kilo вернул HTTP {s} при проверке авторизации"));
+            return Err(format!("Kilo returned HTTP {s} during the authorization check"));
         }
         _ => {}
     }
@@ -138,7 +138,7 @@ pub async fn poll_device_auth(client: &reqwest::Client, code: &str) -> Result<De
         let token = data
             .get("token")
             .and_then(|v| v.as_str())
-            .ok_or("Kilo подтвердил вход, но не вернул токен")?
+            .ok_or("Kilo confirmed the login but returned no token")?
             .to_string();
         let email = data
             .get("userEmail")
@@ -278,13 +278,13 @@ pub async fn fetch_profile(client: &reqwest::Client, token: &str) -> Result<Kilo
         .header("Content-Type", "application/json")
         .send()
         .await
-        .map_err(|e| format!("Ошибка сети при чтении профиля Kilo: {e}"))?;
+        .map_err(|e| format!("Network error while reading the Kilo profile: {e}"))?;
     let status = resp.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err("Токен Kilo недействителен или отозван".to_string());
+        return Err("Kilo token is invalid or revoked".to_string());
     }
     if !status.is_success() {
-        return Err(format!("Kilo вернул HTTP {status} при чтении профиля"));
+        return Err(format!("Kilo returned HTTP {status} while reading the profile"));
     }
     let data: Value = resp.json().await.map_err(|e| e.to_string())?;
     let email = data

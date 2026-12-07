@@ -25,10 +25,10 @@ pub fn default_api_pricing(model_id: &str) -> ModelPricing {
     }
 }
 
-/// Доля цены входа для кэшированных токенов. Точна для Anthropic
-/// (cache read = 0.1x input); для OpenAI-апстримов реальная скидка меньше
-/// (~0.25-0.5x в зависимости от модели) — это осознанное приближение
-/// в сторону занижения, всё равно точнее, чем считать кэш по полной.
+/// Fraction of the input price for cached tokens. Exact for Anthropic
+/// (cache read = 0.1x input); for OpenAI cache hits the actual discount is smaller
+/// (~0.25-0.5x depending on the model) — this is a deliberate approximation
+/// on the understating side, still more accurate than counting the cache at full price.
 const CACHE_READ_PRICE_RATIO: f64 = 0.1;
 
 pub fn calculate_costs(
@@ -45,9 +45,9 @@ pub fn calculate_costs(
         .cloned()
         .unwrap_or_else(|| default_api_pricing(native_model_id));
 
-    // input_tokens уже без кэшированной части: оба парсера usage
-    // нормализуют его к «некэшированный вход» (у Anthropic это так изначально,
-    // у OpenAI cached_tokens вычитается на разборе).
+    // input_tokens already excludes the cached part: both parsers normalize usage
+    // normalize it to «uncached input» (Anthropic does this by default,
+    // for OpenAI cached_tokens is subtracted during parsing).
     let eq_usd = (input_tokens as f64 / 1_000_000.0) * pricing.input_per_1m_usd
         + (cache_read_tokens as f64 / 1_000_000.0) * pricing.input_per_1m_usd * CACHE_READ_PRICE_RATIO
         + (output_tokens as f64 / 1_000_000.0) * pricing.output_per_1m_usd;

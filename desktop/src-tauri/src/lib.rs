@@ -321,9 +321,9 @@ pub fn run() {
                 apply_initial_main_window_state(&main_win, &state.db, &settings.theme);
             }
 
-            // Локальный forward-прокси для сторонних приложений стартует сразу,
-            // независимо от API-шлюза: системный прокси Windows может указывать
-            // на него, пока пользователь не запустил основной сервер.
+            // Local forward proxy for third-party apps starts immediately,
+            // regardless of the API gateway: the Windows system proxy may point
+            // to it until the user launches the main server.
             {
                 let st = state.clone();
                 tauri::async_runtime::spawn(async move {
@@ -331,10 +331,10 @@ pub fn run() {
                 });
             }
 
-            // Фоновое обновление квот: UI опрашивает их только пока открыт,
-            // а Flex читает снимки при каждой маршрутизации. Окна квот —
-            // часы/дни, поэтому десяти минут достаточно за глаза, а нагрузка —
-            // несколько чтений usage endpoint'ов, которые UI и так поллит чаще.
+            // Background quota refresh: the UI polls them only while open,
+            // and Flex reads snapshots on every routing. Quota windows are
+            // hours/days, so ten minutes is plenty, and the load is
+            // a few usage endpoint reads, which the UI already polls more often.
             {
                 let st = state.clone();
                 tauri::async_runtime::spawn(async move {
@@ -419,13 +419,13 @@ pub fn run() {
             #[cfg(not(target_os = "windows"))]
             {
                 let initial_toggle_label = if settings.auto_start_proxy {
-                    "Остановить прокси"
+                    "Stop proxy"
                 } else {
-                    "Запустить прокси"
+                    "Start proxy"
                 };
-                let show_item = MenuItem::with_id(app, "show", "Открыть AI Proxy", true, None::<&str>)?;
+                let show_item = MenuItem::with_id(app, "show", "Open AI Proxy", true, None::<&str>)?;
                 let toggle_item = MenuItem::with_id(app, "toggle", initial_toggle_label, true, None::<&str>)?;
-                let quit_item = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show_item, &toggle_item, &quit_item])?;
 
                 let state_tray = state.clone();
@@ -449,10 +449,10 @@ pub fn run() {
                                 let is_running = !st.server_handles.lock().await.is_empty();
                                 if is_running {
                                     st.stop_proxy_internal().await;
-                                    let _ = toggle_ref.set_text("Запустить прокси");
+                                    let _ = toggle_ref.set_text("Start proxy");
                                 } else {
                                     let _ = st.start_proxy_internal(Some(h.clone())).await;
-                                    let _ = toggle_ref.set_text("Остановить прокси");
+                                    let _ = toggle_ref.set_text("Stop proxy");
                                 }
                                 let _ = h.emit("proxy-status-updated", &st.runtime_status().await);
                             });

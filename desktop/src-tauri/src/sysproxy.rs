@@ -50,7 +50,7 @@ fn read_settings() -> Result<(u32, Option<String>, Option<String>), String> {
     use windows_registry::CURRENT_USER;
     let key = CURRENT_USER
         .open(INTERNET_SETTINGS_KEY)
-        .map_err(|e| format!("Не удалось открыть настройки прокси Windows: {e}"))?;
+        .map_err(|e| format!("Failed to open Windows proxy settings: {e}"))?;
     let enabled = key.get_u32("ProxyEnable").unwrap_or(0);
     let server = key.get_string("ProxyServer").ok();
     let override_list = key.get_string("ProxyOverride").ok();
@@ -62,13 +62,13 @@ fn write_settings(enabled: u32, server: Option<&str>, override_list: Option<&str
     use windows_registry::CURRENT_USER;
     let key = CURRENT_USER
         .create(INTERNET_SETTINGS_KEY)
-        .map_err(|e| format!("Не удалось изменить настройки прокси Windows: {e}"))?;
+        .map_err(|e| format!("Failed to modify Windows proxy settings: {e}"))?;
     key.set_u32("ProxyEnable", enabled)
-        .map_err(|e| format!("Не удалось записать ProxyEnable: {e}"))?;
+        .map_err(|e| format!("Failed to write ProxyEnable: {e}"))?;
     match server {
         Some(value) => key
             .set_string("ProxyServer", value)
-            .map_err(|e| format!("Не удалось записать ProxyServer: {e}"))?,
+            .map_err(|e| format!("Failed to write ProxyServer: {e}"))?,
         None => {
             let _ = key.remove_value("ProxyServer");
         }
@@ -76,7 +76,7 @@ fn write_settings(enabled: u32, server: Option<&str>, override_list: Option<&str
     match override_list {
         Some(value) => key
             .set_string("ProxyOverride", value)
-            .map_err(|e| format!("Не удалось записать ProxyOverride: {e}"))?,
+            .map_err(|e| format!("Failed to write ProxyOverride: {e}"))?,
         None => {
             let _ = key.remove_value("ProxyOverride");
         }
@@ -119,12 +119,12 @@ fn write_env_vars(entries: &[(String, Option<String>)]) -> Result<(), String> {
     use windows_registry::CURRENT_USER;
     let key = CURRENT_USER
         .create(USER_ENV_KEY)
-        .map_err(|e| format!("Не удалось изменить переменные окружения пользователя: {e}"))?;
+        .map_err(|e| format!("Failed to modify user environment variables: {e}"))?;
     for (name, value) in entries {
         match value {
             Some(v) => key
                 .set_string(name, v)
-                .map_err(|e| format!("Не удалось записать {name}: {e}"))?,
+                .map_err(|e| format!("Failed to write {name}: {e}"))?,
             None => {
                 let _ = key.remove_value(name);
             }
@@ -161,8 +161,8 @@ fn broadcast_environment_changed() {
 /// (credentials allowed — env vars support them, unlike WinINET).
 #[cfg(any(target_os = "windows", test))]
 fn env_entries_for(proxy_url: &str) -> Vec<(String, Option<String>)> {
-    // Схема обязательна: без неё Node/CLI парсят логин как хост и падают с
-    // getaddrinfo ENOTFOUND, хотя прокси живой (см. net::normalize_proxy_url).
+    // The scheme is required: without it Node/CLI parses the login as a host and fails with
+    // getaddrinfo ENOTFOUND, even though the proxy is alive (see net::normalize_proxy_url).
     let url = crate::net::normalize_proxy_url(proxy_url)
         .unwrap_or_else(|| proxy_url.trim().trim_end_matches('/').to_string());
     vec![
@@ -184,25 +184,25 @@ fn env_entries_for(proxy_url: &str) -> Vec<(String, Option<String>)> {
 fn normalize_for_wininet(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Сначала укажите адрес прокси".to_string());
+        return Err("Specify the proxy address first".to_string());
     }
     if trimmed.contains('@') {
         return Err(
-            "Системный прокси Windows не поддерживает логин и пароль в адресе. Включите прокси-маршрутизатор — он сам авторизуется на upstream, а система укажет на него."
+            "The Windows system proxy doesn't support credentials in the address. Enable a proxy forwarder — it authenticates to upstream on its own, and the system points to it."
                 .to_string(),
         );
     }
     let (scheme, rest) = trimmed
         .split_once("://")
-        .ok_or_else(|| "Адрес прокси должен начинаться с http://, https:// или socks5://".to_string())?;
+        .ok_or_else(|| "The proxy address must start with http://, https:// or socks5://".to_string())?;
     let host_port = rest.trim_end_matches('/');
     if host_port.is_empty() {
-        return Err("В адресе прокси нет хоста".to_string());
+        return Err("The proxy address contains no host".to_string());
     }
     match scheme.to_lowercase().as_str() {
         "http" | "https" => Ok(host_port.to_string()),
         "socks5" | "socks5h" | "socks" => Ok(format!("socks={host_port}")),
-        other => Err(format!("Неподдерживаемая схема прокси: {other}")),
+        other => Err(format!("Unsupported proxy scheme: {other}")),
     }
 }
 
@@ -254,7 +254,7 @@ pub fn apply(app: &AppHandle, proxy_url: &str) -> Result<SystemProxyState, Strin
             &backup_file,
             serde_json::to_vec_pretty(&backup).map_err(|e| e.to_string())?,
         )
-        .map_err(|e| format!("Не удалось сохранить исходные настройки прокси: {e}"))?;
+        .map_err(|e| format!("Failed to save the original proxy settings: {e}"))?;
     }
     // Migration: backups written before env management existed have an empty
     // env list. Capture current values now so restore can still revert them.
@@ -280,7 +280,7 @@ pub fn apply(app: &AppHandle, proxy_url: &str) -> Result<SystemProxyState, Strin
 
 #[cfg(not(target_os = "windows"))]
 pub fn apply(_app: &AppHandle, _proxy_url: &str) -> Result<SystemProxyState, String> {
-    Err("Системный прокси доступен только в Windows".to_string())
+    Err("System proxy is only available on Windows".to_string())
 }
 
 #[cfg(target_os = "windows")]

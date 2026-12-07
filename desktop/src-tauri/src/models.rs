@@ -55,14 +55,14 @@ pub fn normalize_tier_display_name(name: &str) -> String {
     }
 }
 
-/// Срезает эффорт-шум из display-имён: у некоторых бэкендов уровень усилия
-/// зашит в имя модели («GLM-5.2 High», «GPT-OSS 120B (Medium)»,
-/// «GLM-5.2 High 1M»), хотя усилие регулируется отдельно — в пикере это
-/// выглядит разбросанными по именам эффортами. Удаляет токены, целиком
-/// состоящие из слов уровней (в том числе в скобках), кроме fusion-имён:
-/// там усилия — часть идентичности композиции, по ним различаются
-/// апстрим-варианты. Скоростные слова (flash/lightning) не трогаем — это
-/// не усилие, а часть имени.
+/// Trims effort noise from display names: on some backends the effort level
+/// baked into the model name ("GLM-5.2 High", "GPT-OSS 120B (Medium)",
+/// "GLM-5.2 High 1M"), although effort is adjusted separately — in the picker this
+/// shows up as effort scattered across names. Removes tokens consisting entirely
+/// of level words (including ones in parentheses), except for fusion names:
+/// there effort is part of the composition's identity, and by them upstream
+/// variants are distinguished. Speed words (flash/lightning) are left alone — they
+/// are not effort, but part of the name.
 pub fn strip_effort_display_noise(name: &str) -> String {
     if name.to_lowercase().contains("fusion") {
         return name.trim().to_string();
@@ -313,11 +313,11 @@ pub fn is_free_devin_model_id(id: &str) -> bool {
     lower == "swe-2" || lower.starts_with("swe-2-")
 }
 
-// Устаревшие каталожные алиасы `<base>-max` («SWE x Max» отдельными
-// записями) удалены: они дублировали модели в пикере и порождали айди вида
-// `swe-2-1-medium-max`. Обратная совместимость со старыми конфигами не
-// нужна в коде каталога — роутер разрешает такие айди peel'ом суффикса
-// в effort-хинт (см. resolve_target_inner), отдельных записей не требуется.
+// Legacy catalog aliases `<base>-max` ("SWE x Max" as separate
+// entries) were removed: they duplicated models in the picker and produced ids like
+// `swe-2-1-medium-max`. Backward compatibility with old configs is not
+// needed in the catalog code — the router allows such ids by peeling off the suffix
+// in the effort hint (see resolve_target_inner), separate entries are not needed.
 pub fn filter_opencode_models(
     models: &[RawModelEntry],
     mode: OpenCodeFilterMode,
@@ -383,18 +383,18 @@ pub fn filter_kilo_models(models: &[RawModelEntry], mode: KiloFilterMode) -> Vec
     }
 }
 
-/// Единое правило «бесплатности» модели для всех бэкендов. Truly-free — это
-/// нулевая маржинальная цена и отсутствие расхода квоты: бесплатные SWE у
-/// Devin, opencode-go и бесплатный пул OpenCode, самопомеченные free-энпоинты
-/// кило/openrouter. Подписочные CLI (Copilot, Antigravity, Kimi, ...) сюда не
-/// попадают: денег за токен нет, но конечное квотное окно сгорает — цену им
-/// назначает квотный множитель, а не ноль.
+/// Unified "freeness" rule for a model across all backends. Truly-free means
+/// zero marginal price and no quota consumption: free SWE at
+/// Devin, opencode-go and the free OpenCode pool, self-labeled free endpoints
+/// kilo/openrouter. Subscription CLI (Copilot, Antigravity, Kimi, ...) don't land here:
+/// there's no money per token, but the final quota window still burns out — their price
+/// is set by the quota multiplier, not by zero.
 ///
-/// Функция чистая от (kind, id, name), поэтому применяется и к живому
-/// каталогу, и к записям дискового кэша при загрузке: поле is_free в кэше
-/// могло быть вычислено старой версией приложения с другими правилами, и
-/// верить ему нельзя — иначе протухший «бесплатный» статус (например,
-/// copilot.auto из кэша эпохи `_ => true`) вечно выигрывает flex-раздачу.
+/// The function is clean of (kind, id, name), so it also applies to the live
+/// catalog and to disk-cache records on load: the is_free field in the cache
+/// may have been computed by an older app version with different rules, and
+/// cannot be trusted — otherwise a stale "free" status (for example,
+/// copilot.auto from the `_ => true` era cache) would forever win the flex giveaway.
 pub fn infer_is_free(kind: BackendKind, id: &str, name: &str) -> bool {
     match kind {
         BackendKind::Grok => false,
@@ -443,17 +443,17 @@ fn decode_safe_hex(encoded: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Имена first-party семейств Anthropic. Они маскируются в теле алиаса
-/// наравне с не-anthropic вендорскими словами, но по другой причине:
-/// Claude-клиенты распознают оригинальные айди своих моделей (`claude-sonnet-5-5`,
-/// `claude-fable-5-2`, ...) и переключаются на жёстко прошитое первопартийное
-/// поведение — пропадает переключатель усилия (у настоящего сонета его нет),
-/// включаются флаги и бета-фичи, которые бэкенд за прокси не понимает.
-/// Запрос «ломается» именно потому, что клиент думает, будто говорит с
-/// настоящим сонетом, а за прокси на самом деле Devin или другой CLI.
-/// Маскировка `s--onnet` разрывает и exact-match, и подстроку `claude-sonnet`;
-/// «claude»/«anthropic» не трогаем — они и так есть в самом префиксе
-/// `claude-fable-acp-`, так что клиент не может ключевать на них.
+/// Names of the Anthropic first-party families. They are disguised in the alias body
+/// just like non-anthropic vendor words, but for a different reason:
+/// Claude clients recognize the original ids of their models (`claude-sonnet-5-5`,
+/// `claude-fable-5-2`, ...) and switch to hardwired first-party
+/// behavior — the effort switch disappears (the real sonnet has none),
+/// flags and beta features turn on that the backend behind the proxy doesn't understand.
+/// The request «breaks» precisely because the client thinks it is talking to
+/// a real sonnet, while the proxy is actually Devin or another CLI.
+/// The `s--onnet` masking breaks both exact-match and substring `claude-sonnet`;
+/// «claude»/«anthropic» are left untouched — they are already present in the prefix itself
+/// `claude-fable-acp-`, so the client cannot key on them.
 fn anthropic_family_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"sonnet|opus|haiku|fable|mythos").expect("valid family regex"))
@@ -462,22 +462,22 @@ fn anthropic_family_re() -> &'static Regex {
 fn mask_double_dash(re: &Regex, body: &str) -> String {
     re.replace(body, |caps: &regex::Captures| {
         let m = &caps[0];
-        // Вставка после второго символа, не первого: `haiku` -> `ha--iku`.
-        // Вариант `h--aiku` начинался бы с `h-` — префикса hex-кодирования —
-        // и decode принимал бы читаемый алиас за hex, а валидация вообще
-        // уронила бы его в нечитаемый hex-фоллбэк. Все маскируемые слова
-        // длиннее двух символов, так что разрез всегда внутри слова.
+        // Insert after the second character, not the first: `haiku` -> `ha--iku`.
+        // The `h--aiku` variant would begin with `h-` — the hex-encoding prefix —
+        // and decode would take a readable alias for hex, while validation would
+        // then drop it into an unreadable hex fallback. All maskable words
+        // are longer than two characters, so the split is always inside a word.
         let split = m.char_indices().nth(2).map(|(i, _)| i).unwrap_or(m.len());
         format!("{}--{}", &m[..split], &m[split..])
     })
     .to_string()
 }
 
-/// Подменный gateway-айди для каталога. Применяется ко ВСЕМ моделям без
-/// исключений — в том числе к настоящим claude-*: клиент должен видеть
-/// только подменный айди и работать с моделью как с generic-кастомной,
-/// а оригинальный айди разрешается на входе роутера как и раньше.
-/// Round-trip точный: decode_gateway_model_id снимает префикс и все `--`.
+/// Substitute gateway id for the catalog. Applied to ALL models without
+/// exceptions — including real claude-*: the client should see
+/// only the substitute id and work with the model as a generic custom one,
+/// while the original id is allowed at the router's input as before.
+/// Round-trip is exact: decode_gateway_model_id strips the prefix and all `--`.
 pub fn to_gateway_model_id(native_id: &str) -> String {
     let valid_chars = !native_id.is_empty()
         && !native_id.contains("--")
@@ -517,13 +517,13 @@ pub fn to_gateway_model_id(native_id: &str) -> String {
     )
 }
 
-/// Единый gateway-айди для моделей внешних API-провайдеров (`ExternalBackend` и кэш моделей).
+/// Unified gateway id for external API provider models (`ExternalBackend` and the model cache).
 ///
-/// Слаги внешних моделей содержат `/` и `:` (`deepseek/deepseek-v4.1-flash-free`,
-/// `…-reasoning:free`), из-за чего `to_gateway_model_id` уходил в hex-фоллбэк и
-/// каталог показывал непонятный `…-h-657874…`. Для внешних провайдеров маскировка
-/// семейств не нужна: достаточно заменить недопустимые символы (`/` → `.`,
-/// `:` → `-`), и айди остаётся читаемым.
+/// Slugs of external models contain `/` and `:` (`deepseek/deepseek-v4.1-flash-free`,
+/// `…-reasoning:free`), which made `to_gateway_model_id` fall back to hex and
+/// the catalog show an unreadable `…-h-657874…`. For external providers, disguising
+/// families isn't needed: it's enough to replace invalid characters (`/` → `.`,
+/// `:` → `-`), and the id stays readable.
 pub fn external_gateway_model_id(provider_id: &str, native_id: &str) -> String {
     let raw = format!("ext-{provider_id}.{native_id}");
     let mut sanitized = String::with_capacity(raw.len());
@@ -545,9 +545,9 @@ pub fn external_gateway_model_id(provider_id: &str, native_id: &str) -> String {
             }
         }
     }
-    // Замена символов теряет информацию (`a/x:free` и `a/x-free` дали бы один
-    // айди), поэтому при любой замене добавляем короткий детерминированный
-    // суффикс от оригинального слага — айди остаётся читаемым и уникальным.
+    // Character replacement loses information (`a/x:free` and `a/x-free` would give one
+    // id), so on any replacement we add a short deterministic
+    // suffix from the original slug — the id stays readable and unique.
     if replaced {
         let mut h = Sha256::new();
         h.update(raw.as_bytes());
@@ -581,9 +581,9 @@ fn revision_date_suffix_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"-\d{8}$").expect("valid date suffix regex"))
 }
 
-/// Срезает хвостовую дату ревизии (`-20250929`) — клиенты вроде Claude Code
-/// шлют датированные id, а правила подмены задают по базовому имени.
-/// Возвращает None, если даты нет или без неё ничего не остаётся.
+/// Trims the trailing revision date (`-20250929`) — clients like Claude Code
+/// send dated ids, while the replacement rules set it by the base name.
+/// Returns None if there's no date or nothing remains without it.
 pub fn strip_revision_date_suffix(id: &str) -> Option<&str> {
     let m = revision_date_suffix_re().find(id)?;
     let base = &id[..m.start()];
@@ -823,11 +823,11 @@ fn flatten_select_options(options: Option<&Value>) -> Vec<&Value> {
     flat
 }
 
-/// ACP-клиенты группируют одни и те же модели в несколько разделов выбора
-/// (например, Copilot показывает Auto и в рекомендованных, и в полном списке).
-/// После flatten группы исчезают, поэтому повтор value превращается в вторую
-/// запись с тем же id. Оставляем первую: дубликат не несёт ни другого бэкенда,
-/// ни других параметров, но ломает уникальность id в /v1/models.
+/// ACP clients group the same models into several selection sections
+/// (e.g., Copilot shows Auto both in the recommended and in the full list).
+/// After flatten the groups disappear, so a repeated value turns into the second
+/// record with the same id. We keep the first one: the duplicate carries neither a different backend,
+/// nor any other parameters, but it breaks id uniqueness in /v1/models.
 fn dedupe_raw_models(models: &mut Vec<RawModelEntry>) {
     let mut seen = HashSet::new();
     models.retain(|m| seen.insert(m.id.trim().to_lowercase()));
@@ -955,13 +955,13 @@ pub fn parse_config_catalog(config_options: Option<&Value>, fallback_models: Opt
     catalog
 }
 
-/// Убирает из полного каталога записи-дубликаты одного и того же бэкенда с
-/// тем же `native_id`. ACP-клиенты (например, Copilot) присылают одну и ту же
-/// модель в нескольких разделах выбора; `dedupe_raw_models` схлопывает их
-/// внутри одного прогрева, но кэш, записанный другой версией приложения или
-/// до схлопывания, хранит повторы — и `/v1/models` отдаёт два `copilot.auto`
-/// с разными display_name. Оставляем первую запись: остальные не несут ни
-/// другого бэкенда, ни других параметров.
+/// Removes duplicate records of the same backend from the full catalog with the
+/// same `native_id`. ACP clients (for example, Copilot) send the same
+/// model in multiple sections of the selector; `dedupe_raw_models` collapses them
+/// within a single warm-up, but the cache written by another version of the app or
+/// before collapsing keeps the duplicates — and `/v1/models` returns two `copilot.auto`
+/// entries with different display_name. We keep the first record: the rest carry neither
+/// another backend nor other parameters.
 pub fn dedupe_model_entries(entries: &mut Vec<BackendModelEntry>) {
     let mut seen = HashSet::new();
     entries.retain(|m| seen.insert((m.backend_key.to_lowercase(), m.native_id.trim().to_lowercase())));
@@ -1084,8 +1084,8 @@ pub fn format_openai_models_list(models: &[BackendModelEntry]) -> Value {
     })
 }
 
-/// Подписи уровней размышления для каталога Codex — свои формулировки,
-/// они показываются в переключателе усилия Codex.
+/// Reasoning effort level labels for the Codex catalog — custom wording,
+/// shown in the Codex effort selector.
 fn codex_reasoning_description(level: ThoughtLevel) -> &'static str {
     match level {
         ThoughtLevel::None => "No explicit reasoning",
@@ -1098,33 +1098,33 @@ fn codex_reasoning_description(level: ThoughtLevel) -> &'static str {
     }
 }
 
-/// Codex-native каталог моделей (model_catalog_url кастомного провайдера).
-/// Codex берёт из него инструкции, контекстные окна, модальности и уровни
-/// reasoning — без него для незнакомых slug'ов он работает на generic-
-/// настройках, а стрим без done-событий не собирается в ответ. Раньше этот
-/// каталог снаружи собирал python-шим; здесь он строится из живого списка
-/// моделей роутера.
+/// Codex-native model catalog (model_catalog_url of a custom provider).
+/// Codex takes instructions, context windows, modalities and reasoning
+/// levels from it — without it, for unfamiliar slugs it runs on generic
+/// settings, and a stream without done events is not assembled into a response. Previously this
+    /// the catalog was assembled externally by a python shim; here it is built from the live list
+    /// of router models.
 ///
-/// instructions_template — агентские инструкции Codex, извлечённые из его же
-/// локального кэша каталога OpenAI (см. http_server). Если кэша нет, поле
-/// model_messages не выставляется вовсе — тогда Codex использует свои
-/// встроенные инструкции по умолчанию.
+    /// instructions_template — the agent instructions for Codex, extracted from its own
+    /// local cache of the OpenAI catalog (see http_server). If there is no cache, the
+    /// model_messages field isn't set at all — then Codex uses its built-in
+    /// default instructions.
 pub fn format_codex_catalog(
     models: &[BackendModelEntry],
     instructions_template: Option<&str>,
     gateway_aliases: bool,
 ) -> Value {
-    // Единый лэддер усилия для всех записей — в форме родного каталога
-    // OpenAI (low/medium/high/xhigh/max). Раньше каждая модель рекламировала
-    // свой набор от бэкенда: у Devin medium/high/max, у Antigravity low…xhigh,
-    // у части вообще ничего — и переключатель усилия в Codex выглядел разным
-    // для каждой модели («раскиданным»). Нормализация — работа прокси: роутер
-    // подгоняет запрошенный уровень под реальные возможности бэкенда через
-    // fit_supported_effort (xhigh на Devin уходит в max по тай-брейку вверх,
-    // max на Antigravity садится в xhigh). minimal/none в лэддер не входят:
-    // дешёвый тир покрывается low. ultra сознательно не рекламируется: в Codex
-    // это отдельный multi-agent режим, а не обычный reasoning effort, и прокси
-    // его как режим не реализует.
+    // A single effort ladder for all entries — in the form of the native OpenAI
+    // catalog (low/medium/high/xhigh/max). Previously each model advertised
+    // its own set from the backend: Devin has medium/high/max, Antigravity low…xhigh,
+    // and some have nothing at all — so the effort switcher in Codex looked different
+    // for each model ("scattered"). Normalization is the proxy's job: the router
+    // fits the requested level to the backend's real capabilities via
+    // fit_supported_effort (xhigh on Devin goes up to max via tie-break upward,
+    // max on Antigravity settles down into xhigh). minimal/none aren't in the ladder:
+    // the cheap tier is covered by low. ultra is deliberately not advertised: in Codex
+    // this is a separate multi-agent mode, not ordinary reasoning effort, and the proxy
+    // does not implement it as a mode.
     const UNIFORM_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
     let mut seen = HashSet::new();
@@ -1147,9 +1147,9 @@ pub fn format_codex_catalog(
             .collect();
         let default_level = "medium";
         let tokens = if m.max_input_tokens > 0 { m.max_input_tokens } else { 272_000 };
-        // Скоростные тиры в форме родного каталога OpenAI: app-server
-        // транслирует additional_speed_tiers в model/list, и клиент показывает
-        // переключатель скорости. Без поля выбрать fast/ultrafast в UI нечем.
+        // Speed tiers in the native OpenAI catalog format: app-server
+        // emits additional_speed_tiers in model/list, and the client shows
+        // a speed switch. Without the field there's no way to select fast/ultrafast in the UI.
         let speed_tiers: Vec<&str> = m
             .supported_speeds
             .iter()
@@ -1212,9 +1212,9 @@ mod tests {
 
     #[test]
     fn gateway_alias_hides_first_party_claude_patterns() {
-        // Клиент распознаёт оригинальные айди своих моделей и включает
-        // первопартийное поведение — в теле алиаса не должно выжить ни
-        // exact-айди, ни подстроки `claude-<семейство>`, ни голого семейства.
+        // The client recognizes native ids of its models and enables
+        // first-party behavior — the alias body must not retain any
+        // exact id, substring `claude-<family>`, or bare family.
         for (native, family) in [
             ("claude-sonnet-5-5-medium", "sonnet"),
             ("claude-opus-5-5", "opus"),
@@ -1222,17 +1222,17 @@ mod tests {
             ("claude-fable-5-2-medium", "fable"),
         ] {
             let aliased = to_gateway_model_id(native);
-            assert_ne!(aliased, native, "оригинальный айди не должен выживать: {native}");
+            assert_ne!(aliased, native, "native id must not survive: {native}");
             let body = aliased.strip_prefix(GATEWAY_ALIAS_PREFIX).unwrap();
-            assert!(!body.contains(family), "{family} не замаскирован в {aliased}");
-            // adjacency проверяется в теле, а не в полном айди: сам префикс
-            // `claude-fable-acp-` законно содержит `claude-fable` — клиент
-            // обязан его терпеть, иначе не принимал бы ни один алиас вообще.
-            assert!(!body.contains(&format!("claude-{family}")), "adjacency выживает в {aliased}");
+            assert!(!body.contains(family), "{family} is not masked in {aliased}");
+        // adjacency is checked in the body, not in the full id: the prefix itself
+        // `claude-fable-acp-` legitimately contains `claude-fable` — the client
+        // must tolerate it, otherwise it would accept no alias at all.
+            assert!(!body.contains(&format!("claude-{family}")), "adjacency survives in {aliased}");
             assert_eq!(decode_gateway_model_id(&aliased).as_deref(), Some(native));
         }
-        // Старые алиасы эпохи без маскировки семейств остаются валидными:
-        // decode снимает префикс и все `--` независимо от того, были ли они.
+        // Legacy aliases from the era without family masking remain valid:
+        // decode strips the prefix and all `--` regardless of whether they were.
         assert_eq!(
             decode_gateway_model_id("claude-fable-acp-claude-sonnet-5-5-medium").as_deref(),
             Some("claude-sonnet-5-5-medium")
@@ -1245,10 +1245,10 @@ mod tests {
 
     #[test]
     fn config_catalog_dedupes_repeated_model_values_from_groups() {
-        // Copilot ACP показывает Auto одновременно в рекомендованной и в
-        // полной группе опций. После flatten это один и тот же value дважды;
-        // в каталоге он должен остаться одной записью, иначе /v1/models
-        // отдаёт дубликат id.
+        // Copilot ACP shows Auto both in the recommended group and in
+        // the full options group. After flatten it's the same value twice;
+        // in the catalog it must stay as one entry, otherwise /v1/models
+        // returns a duplicate id.
         let config = serde_json::json!([
             {
                 "id": "model",
@@ -1281,9 +1281,9 @@ mod tests {
         assert_eq!(strip_revision_date_suffix("claude-sonnet-4-5-20250929"), Some("claude-sonnet-4-5"));
         assert_eq!(strip_revision_date_suffix("claude-haiku-4-5-20251001"), Some("claude-haiku-4-5"));
         assert_eq!(strip_revision_date_suffix("claude-sonnet-4-5"), None);
-        // дата не в конце — не ревизия
+        // date not at the end — not a revision
         assert_eq!(strip_revision_date_suffix("claude-20250929-fast"), None);
-        // срезать нечего — ничего не возвращаем
+        // nothing to trim — return nothing
         assert_eq!(strip_revision_date_suffix("-20250929"), None);
         assert_eq!(strip_revision_date_suffix(""), None);
     }
@@ -1314,7 +1314,7 @@ mod tests {
         let models = vec![
             entry("swe-2-1-medium", vec![ThoughtLevel::Medium, ThoughtLevel::High, ThoughtLevel::Max], true, 262_144),
             entry("copilot.auto", vec![], false, 128_000),
-            // дубликат slug обязан схлопнуться — иначе ломается уникальность каталога
+            // a duplicate slug must collapse — otherwise catalog uniqueness breaks
             entry("copilot.auto", vec![], false, 128_000),
         ];
         let catalog = format_codex_catalog(&models, Some("INSTRUCTIONS"), true);
@@ -1322,7 +1322,7 @@ mod tests {
         assert_eq!(entries.len(), 2, "duplicate slugs must collapse");
 
         let first = &entries[0];
-        // с алиасами slug — gateway id, он же уходит обратно в запросах
+        // slug aliases — gateway id, which also goes back into requests
         assert_eq!(first["slug"], "claude-fable-acp-swe-2-1-medium");
         assert_eq!(first["display_name"], "Display swe-2-1-medium");
         assert_eq!(first["shell_type"], "unified_exec");
@@ -1332,9 +1332,9 @@ mod tests {
         assert_eq!(first["context_window"], 262_144);
         assert_eq!(first["input_modalities"], json!(["text", "image"]));
         assert_eq!(first["model_messages"]["instructions_template"], "INSTRUCTIONS");
-        // единый лэддер для всех записей, независимо от возможностей бэкенда:
-        // переключатель в Codex обязан выглядеть одинаково, а подгонка под
-        // реальный бэкенд — работа роутера (fit_supported_effort)
+        // one single ladder for all records, regardless of backend capabilities:
+        // the switch in Codex must look the same, while adapting to the
+        // real backend is the router's job (fit_supported_effort)
         let efforts: Vec<&str> = first["supported_reasoning_levels"]
             .as_array()
             .unwrap()
@@ -1343,7 +1343,7 @@ mod tests {
             .collect();
         assert_eq!(efforts, vec!["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(first["default_reasoning_level"], "medium");
-        // у каждого уровня есть человеческая подпись
+        // each level has a human-readable label
         assert!(first["supported_reasoning_levels"]
             .as_array()
             .unwrap()
@@ -1351,7 +1351,7 @@ mod tests {
             .all(|l| l["description"].as_str().map(|d| !d.is_empty()).unwrap_or(false)));
 
         let second = &entries[1];
-        // модель без регулировки усилия получает тот же единый лэддер
+        // a model without effort tuning gets the same single ladder
         let fallback: Vec<&str> = second["supported_reasoning_levels"]
             .as_array()
             .unwrap()
@@ -1360,19 +1360,19 @@ mod tests {
             .collect();
         assert_eq!(fallback, vec!["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(second["input_modalities"], json!(["text"]));
-        // без алиасов slug — qualified id
+        // without slug aliases — qualified id
         let plain = format_codex_catalog(&models, None, false);
         let plain_entries = plain["models"].as_array().unwrap();
         assert_eq!(plain_entries[0]["slug"], "swe-2-1-medium");
-        // без инструкций model_messages отсутствует вовсе — Codex использует встроенные
+        // if there are no instructions, model_messages is absent entirely — Codex uses built-in
         assert!(plain_entries[0].get("model_messages").is_none());
-        // нулевое контекстное окно подменяется разумным дефолтом
+        // the zero context window is replaced by a sensible default
         let zero_ctx = vec![entry("x", vec![], false, 0)];
         let zero_cat = format_codex_catalog(&zero_ctx, None, false);
         assert_eq!(zero_cat["models"][0]["context_window"], 272_000);
 
-        // скоростные тиры рекламируются в форме родного каталога OpenAI —
-        // иначе клиенту нечем показать переключатель скорости
+        // speed tiers are advertised in the form of the native OpenAI catalog —
+        // otherwise the client has nothing to show for the speed switcher
         let mut speedy = entry("speedy", vec![], false, 128_000);
         speedy.supported_speeds = vec![SpeedMode::Standard, SpeedMode::Fast, SpeedMode::Ultrafast];
         let mut plain_entry = entry("plain", vec![], false, 128_000);
@@ -1489,9 +1489,9 @@ mod tests {
 
     #[test]
     fn legacy_max_catalog_id_peels_to_base_with_max_hint() {
-        // Старые конфиги могли сохранить айди удалённой каталожной записи
-        // `swe-2-1-medium-max`. Отдельной записи больше нет, но роутер обязан
-        // разрешить его в базовую модель с effort-hint max.
+        // Old configs may have saved the id of a removed catalog entry
+        // `swe-2-1-medium-max`. That entry no longer exists, but the router must
+        // resolve it to the base model with effort hint max.
         let (base, effort, speed) = peel_effort_and_speed_suffixes("swe-2-1-medium-max");
         assert_eq!(base, "swe-2-1-medium");
         assert_eq!(effort, Some(ThoughtLevel::Max));
@@ -1506,10 +1506,10 @@ mod tests {
         assert_eq!(strip_effort_display_noise("GLM-5.2"), "GLM-5.2");
         assert_eq!(strip_effort_display_noise("Nemotron 3.5 Lightning"), "Nemotron 3.5 Lightning");
         assert_eq!(strip_effort_display_noise("Claude Sonnet 4.6 (Thinking)"), "Claude Sonnet 4.6 (Thinking)");
-        // fusion: усилия — часть идентичности композиции, не трогаем
+        // fusion: effort is part of the composition's identity, don't touch
         let fusion = "Fusion (Opus High + GPT Max)";
         assert_eq!(strip_effort_display_noise(fusion), fusion);
-        // не срезаем в пустоту
+        // don't cut into the void
         assert_eq!(strip_effort_display_noise("High"), "High");
         assert_eq!(strip_effort_display_noise("(Medium)"), "(Medium)");
     }
@@ -1551,20 +1551,20 @@ mod tests {
 
     #[test]
     fn external_model_ids_stay_readable_instead_of_hex() {
-        // Слаги с `/` и `:` раньше уходили в hex-фоллбэк (`…-h-657874…`) —
-        // в каталоге моделей это выглядело нечитаемой строкой.
+        // Slugs with `/` and `:` used to fall back to hex (`…-h-657874…`) —
+        // in the model catalog that looked like an unreadable string.
         for native in [
             "deepseek/deepseek-v4.1-flash-1017-free",
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
             "anthropic/claude-sonnet-4.6",
         ] {
             let id = external_gateway_model_id("tokenrouter", native);
-            assert!(!id.contains("-h-"), "hex-фоллбэк вернулся для {native}: {id}");
-            assert!(id.starts_with("claude-fable-acp-ext-tokenrouter."), "неожиданный префикс: {id}");
-            assert!(is_claude_desktop_compatible_id(&id), "несовместимый с клиентом айди: {id}");
-            assert!(!id.contains('/'), "слеш не должен выживать: {id}");
+            assert!(!id.contains("-h-"), "hex fallback came back for {native}: {id}");
+            assert!(id.starts_with("claude-fable-acp-ext-tokenrouter."), "unexpected prefix: {id}");
+            assert!(is_claude_desktop_compatible_id(&id), "id incompatible with the client: {id}");
+            assert!(!id.contains('/'), "slash must not survive: {id}");
         }
-        // Разные слаги не схлопываются в один айди.
+        // Different slugs don't collapse into one ID.
         let a = external_gateway_model_id("tokenrouter", "deepseek/x:free");
         let b = external_gateway_model_id("tokenrouter", "deepseek/x-free");
         assert_ne!(a, b);

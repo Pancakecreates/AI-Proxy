@@ -203,8 +203,8 @@ pub fn parse_user_status_payload(payload: &[u8]) -> ParsedDevinUserStatus {
     if !plan_status.is_empty() {
         let quota_plan = varint(&plan, 35) == Some(2);
         for (label, hidden_field, remaining_field, reset_field, minutes) in [
-            ("Дневной лимит", 36u32, 14u32, 17u32, Some(24 * 60u64)),
-            ("Недельный лимит", 37u32, 15u32, 18u32, Some(7 * 24 * 60u64)),
+            ("Daily limit", 36u32, 14u32, 17u32, Some(24 * 60u64)),
+            ("Weekly limit", 37u32, 15u32, 18u32, Some(7 * 24 * 60u64)),
         ] {
             if varint(&plan, hidden_field).unwrap_or(0) != 0 {
                 continue;
@@ -430,10 +430,10 @@ mod tests {
         assert_eq!(parsed.email.as_deref(), Some("user@example.com"));
         assert_eq!(parsed.tier_label.as_deref(), Some("Pro"));
         assert_eq!(parsed.windows.len(), 2);
-        assert_eq!(parsed.windows[0].label, "Дневной лимит");
+        assert_eq!(parsed.windows[0].label, "Daily limit");
         assert_eq!(parsed.windows[0].remaining_percent, 99.0);
         assert_eq!(parsed.windows[0].reset_at_unix, Some(1_796_025_600));
-        assert_eq!(parsed.windows[1].label, "Недельный лимит");
+        assert_eq!(parsed.windows[1].label, "Weekly limit");
         assert_eq!(parsed.windows[1].remaining_percent, 0.0);
         assert_eq!(parsed.windows[1].reset_at_unix, Some(1_796_544_000));
     }
