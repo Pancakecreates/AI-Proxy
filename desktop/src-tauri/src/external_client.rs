@@ -1675,10 +1675,10 @@ mod tests {
 
         async fn completions() -> impl axum::response::IntoResponse {
             let events = [
-                json!({"choices":[{"delta":{"reasoning_content":"split"}}]}),
-                json!({"choices":[{"delta":{"reasoning_content":"mouse"}}]}),
-                json!({"choices":[{"delta":{"content":"Hi"}}]}),
-                json!({"choices":[{"delta":{"content":"wind"},"finish_reason":"stop"}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"rea"}}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"son"}}]}),
+                json!({"choices":[{"delta":{"content":"Hel"}}]}),
+                json!({"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}),
                 json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}}),
             ];
             let mut body = String::new();
@@ -1904,8 +1904,8 @@ mod tests {
             .run_turn("mock-model-1", &req, Some(tx), None)
             .await
             .expect("run turn");
-        assert_eq!(turn.assistant_text, "Hiwind");
-        assert_eq!(turn.thinking_text, "splitmouse");
+        assert_eq!(turn.assistant_text, "Hello");
+        assert_eq!(turn.thinking_text, "reason");
         assert_eq!(turn.stop_reason, "end_turn");
         assert_eq!(turn.usage.input_tokens, 12);
         assert_eq!(turn.usage.output_tokens, 4);
@@ -1917,7 +1917,7 @@ mod tests {
                 streamed.push_str(&t);
             }
         }
-        assert_eq!(streamed, "Hiwind");
+        assert_eq!(streamed, "Hello");
     }
 
     #[test]

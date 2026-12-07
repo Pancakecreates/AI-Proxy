@@ -424,7 +424,7 @@ impl AcpBackend {
                                 "info",
                                 &format!("acp:{}", self.cfg.key),
                                 &format!(
-                                    "Turbo-planting Antigravity ({}): {}",
+                                    "Antigravity turbo-seeding ({}): {}",
                                     if turbo { "always-proceed" } else { "removal" },
                                     settings_path.display()
                                 ),
@@ -753,7 +753,7 @@ impl AcpBackend {
                     if silent >= limit {
                         self.pending.lock().await.remove(&id);
                         let hint = if busy > 0 {
-                            format!("tool never completed within {} min", limit / 60_000)
+                            format!(", tool never completed within {} min", limit / 60_000)
                         } else {
                             String::new()
                         };

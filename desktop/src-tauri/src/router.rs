@@ -2152,7 +2152,7 @@ impl BackendRouter {
         });
         if attempts >= MAX_ATTEMPTS {
             err.message = format!(
-                "{} (flex shuffled {MAX_ATTEMPTS} candidates — all failed; details in the rotation logs above)",
+                "{} (flex exhausted {MAX_ATTEMPTS} candidates — all failed; details in the rotation logs above)",
                 err.message
             );
         }
@@ -2855,7 +2855,7 @@ mod tests {
         let err = result.err().expect("everything dead");
         let picks = logs.lock().unwrap().iter().filter(|m| m.contains("selected «")).count();
         assert_eq!(picks, 4, "rotation stops at the attempt ceiling, not at the pool size");
-        assert!(err.message.contains("shuffled 4 candidates"), "the ceiling note reaches the client: {}", err.message);
+        assert!(err.message.contains("exhausted 4 candidates"), "the ceiling note reaches the client: {}", err.message);
     }
 
     #[test]
