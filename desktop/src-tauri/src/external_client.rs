@@ -112,6 +112,10 @@ impl ReasoningMem {
 
 const CONV_CHAIN_CAP: usize = 32;
 
+/// Байтовый потолок одной цепочки: больше — сброс, иначе долгий диалог
+/// с жирными tool-output раздует память процесса безгранично.
+const CONV_CHAIN_MAX_BYTES: usize = 1_000_000;
+
 /// Цепочки диалогов по prompt_cache_key: точные апстрим-сообщения в финальном
 /// формате, дописываются в конец после каждого хода. Клиенты вроде Codex
 /// перекраивают окно истории и компактят — точный префиксный кэш апстрима
@@ -129,6 +133,19 @@ impl ConvChains {
     }
 
     fn store(&mut self, key: &str, msgs: Vec<Value>) {
+        let size: usize = msgs
+            .iter()
+            .map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0))
+            .sum();
+        if size > CONV_CHAIN_MAX_BYTES {
+            // Потолок превышен — цепочка сбрасывается, диалог продолжается
+            // как раньше (окно клиента), просто без серверной сборки.
+            self.map.remove(key);
+            if let Some(pos) = self.order.iter().position(|k| k == key) {
+                self.order.remove(pos);
+            }
+            return;
+        }
         if self.map.contains_key(key) {
             self.map.insert(key.to_string(), msgs);
             return;
@@ -192,12 +209,24 @@ fn canonical_msg(v: &Value) -> String {
 /// другая ветка) — окно как есть, цепочка пересоберётся с нуля после хода.
 fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
     let known: std::collections::HashSet<String> = chain.iter().map(canonical_msg).collect();
+    // Якорем может быть только эхо одного из последних сообщений цепочки:
+    // продолжающийся диалог всегда несёт хвост последних ходов. Старое эхо
+    // без хвоста — чужой диалог с тем же ключом кэша (prompt_cache_key —
+    // ключ маршрутизации, а не id беседы) или ветка, откатившаяся назад:
+    // в обоих случаях подмешивать цепочку нельзя, окно идёт как есть.
+    let tail: std::collections::HashSet<String> = chain
+        .iter()
+        .filter(|m| m.get("role").and_then(|r| r.as_str()) != Some("system"))
+        .rev()
+        .take(3)
+        .map(canonical_msg)
+        .collect();
     let mut last_known: Option<usize> = None;
     for (i, m) in incoming.iter().enumerate() {
         if m.get("role").and_then(|r| r.as_str()) == Some("system") {
             continue;
         }
-        if known.contains(&canonical_msg(m)) {
+        if tail.contains(&canonical_msg(m)) {
             last_known = Some(i);
         }
     }
@@ -2368,6 +2397,38 @@ mod tests {
         let out = reconstruct_window(&chain, incoming);
         let kinds: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(kinds, vec!["user", "assistant", "tool", "user"], "без задвоения: {kinds:?}");
+    }
+
+
+    #[test]
+    fn reconstruct_window_rejects_foreign_dialog_same_key() {
+        // Два независимых диалога с одним prompt_cache_key (ключ маршрутизации,
+        // не id беседы): в чужом окне есть только старое эхо («привет»),
+        // хвоста цепочки нет — подмешивать цепочку нельзя, окно как есть.
+        let chain = vec![
+            json!({"role":"user","content":"привет"}),
+            json!({"role":"assistant","content":"развёрнутый ответ первого диалога"}),
+            json!({"role":"user","content":"продолжение первого диалога"}),
+            json!({"role":"assistant","content":"ещё ответ первого диалога"}),
+        ];
+        let incoming = vec![
+            json!({"role":"user","content":"привет"}),
+            json!({"role":"assistant","content":"ок"}),
+            json!({"role":"user","content":"совсем другой вопрос"}),
+        ];
+        let out = reconstruct_window(&chain, incoming.clone());
+        assert_eq!(out, incoming, "чужой диалог не смешивается с цепочкой");
+    }
+
+    #[test]
+    fn conv_chains_store_drops_oversized_chain() {
+        let mut chains = ConvChains::default();
+        let big = vec![json!({"role":"user","content":"x".repeat(CONV_CHAIN_MAX_BYTES + 10)})];
+        chains.store("k", big);
+        assert!(chains.get("k").is_none(), "переросшая цепочка сброшена");
+        let small = vec![json!({"role":"user","content":"ok"})];
+        chains.store("k", small.clone());
+        assert_eq!(chains.get("k"), Some(&small));
     }
 
     #[tokio::test]
