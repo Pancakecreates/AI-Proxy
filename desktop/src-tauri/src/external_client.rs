@@ -200,6 +200,21 @@ fn canonical_msg(v: &Value) -> String {
     out
 }
 
+
+/// Строгая форма UUID (8-4-4-4-12 hex): ключи такой формы практически
+/// уникальны на диалог — только они дают право на цепочку.
+fn looks_like_uuid(k: &str) -> bool {
+    let parts: Vec<&str> = k.split('-').collect();
+    if parts.len() != 5 {
+        return false;
+    }
+    let lens = [8, 4, 4, 4, 12];
+    parts
+        .iter()
+        .zip(lens)
+        .all(|(p, l)| p.len() == l && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// Собирает апстрим-историю из цепочки: окно клиента — только источник новых
 /// сообщений. Известные элементы окна — старая история в перекроенном виде, её
 /// полная версия уже в цепочке; неизвестные элементы левее последнего
@@ -221,18 +236,32 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
         .take(3)
         .map(canonical_msg)
         .collect();
+    // Якорь обязан быть содержательным: короткое типовое эхо («готово», «ок»)
+    // может случайно совпасть в чужом диалоге даже в хвосте. Считаем якорем
+    // эхо с отпечатком от 48 символов материала либо требуем два различных
+    // совпадения из хвоста — пара типовых эхо в одном порядке уже не случайна.
     let mut last_known: Option<usize> = None;
+    let mut substantive = false;
+    let mut matches = std::collections::HashSet::new();
     for (i, m) in incoming.iter().enumerate() {
         if m.get("role").and_then(|r| r.as_str()) == Some("system") {
             continue;
         }
-        if tail.contains(&canonical_msg(m)) {
+        let fp = canonical_msg(m);
+        if tail.contains(&fp) {
             last_known = Some(i);
+            matches.insert(fp.clone());
+            if fp.len() >= 48 {
+                substantive = true;
+            }
         }
     }
     let Some(anchor) = last_known else {
         return incoming;
     };
+    if !substantive && matches.len() < 2 {
+        return incoming;
+    }
     // История переписана (edit/rerun), если одно и то же id вызова встречается
     // с другими аргументами или выводом: точное эхо хвоста тогда ложь про
     // неизменность, цепочке верить нельзя — окно как есть.
@@ -693,7 +722,15 @@ impl ExternalBackend {
                 // Цепочка диалога: окно клиента служит источником нового хвоста,
                 // история апстрима строго append-only — иначе точный префиксный
                 // кэш не хитит никогда при перекройках/компакшне клиента.
-                if let Some(key) = req.prompt_cache_key.as_deref().filter(|k| !k.is_empty()) {
+                // Цепочки включаются только для ключей формы UUID: это
+                // контракт уникальности на диалог (Codex шлёт UUID беседы —
+                // проверено на живом трафике). Короткий/типовой ключ —
+                // маршрутизационная группа, цепочку строить по нему нельзя.
+                if let Some(key) = req
+                    .prompt_cache_key
+                    .as_deref()
+                    .filter(|k| !k.is_empty() && looks_like_uuid(k))
+                {
                     if let Ok(chains) = self.conv_chains.lock() {
                         if let Some(chain) = chains.get(key) {
                             messages = reconstruct_window(chain, messages);
@@ -2417,12 +2454,12 @@ mod tests {
         let chain = vec![
             json!({"role":"system","content":"sys"}),
             json!({"role":"user","content":"вопрос1"}),
-            json!({"role":"assistant","content":"ответ1","reasoning_content":"думал"}),
+            json!({"role":"assistant","content":"ответ1","reasoning_content":"длинное рассуждение про вопрос номер один, больше сорока символов"}),
         ];
         let incoming = vec![
             json!({"role":"system","content":"sys"}),
             json!({"role":"user","content":"мусорный мост, неизвестен"}),
-            json!({"role":"assistant","content":"ответ1","reasoning_content":"думал"}),
+            json!({"role":"assistant","content":"ответ1","reasoning_content":"длинное рассуждение про вопрос номер один, больше сорока символов"}),
             json!({"role":"user","content":"вопрос2"}),
         ];
         let out = reconstruct_window(&chain, incoming);
@@ -2551,7 +2588,7 @@ mod tests {
             let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
             shared.lock().await.push(parsed);
             let events = [
-                json!({"choices":[{"delta":{"reasoning_content":"мысль"}}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"развернутое рассуждение про ответ на приветствие, длинное"}}]}),
                 json!({"choices":[{"delta":{"content":"Ответ"},"finish_reason":"stop"}]}),
                 json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}),
             ];
@@ -2578,7 +2615,7 @@ mod tests {
             model: Some("m".into()),
             messages: vec![msg("user", "привет")],
             max_tokens: None,
-            prompt_cache_key: Some("conv-1".into()),
+            prompt_cache_key: Some("01a24ef3-615a-72b1-9801-e164d519f73f".into()),
             ..Default::default()
         };
         backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
@@ -2595,7 +2632,7 @@ mod tests {
                 msg("user", "продолжай"),
             ],
             max_tokens: None,
-            prompt_cache_key: Some("conv-1".into()),
+            prompt_cache_key: Some("01a24ef3-615a-72b1-9801-e164d519f73f".into()),
             ..Default::default()
         };
         backend.run_turn("m", &turn2, None, None).await.expect("turn 2");
@@ -2612,7 +2649,7 @@ mod tests {
         }
         assert_eq!(h2[h1.len()]["role"], "assistant");
         assert_eq!(h2[h1.len()]["content"], "Ответ");
-        assert_eq!(h2[h1.len()]["reasoning_content"], "мысль");
+        assert_eq!(h2[h1.len()]["reasoning_content"], "развернутое рассуждение про ответ на приветствие, длинное");
         let last = h2.last().unwrap();
         assert_eq!(last["role"], "user");
         assert_eq!(last["content"], "продолжай", "новый вопрос в конце: {last:?}");
@@ -2663,7 +2700,7 @@ mod tests {
             model: Some("m".into()),
             messages: vec![msg("user", "привет")],
             max_tokens: None,
-            prompt_cache_key: Some("conv-2".into()),
+            prompt_cache_key: Some("01a24c78-be92-7de1-9eb5-3a4edf6c8b42".into()),
             ..Default::default()
         };
         backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
@@ -2677,7 +2714,7 @@ mod tests {
                 msg("user", "дальше"),
             ],
             max_tokens: None,
-            prompt_cache_key: Some("conv-2".into()),
+            prompt_cache_key: Some("01a24c78-be92-7de1-9eb5-3a4edf6c8b42".into()),
             ..Default::default()
         };
         backend.run_turn("m", &turn2, None, None).await.expect("turn 2");
@@ -2692,7 +2729,7 @@ mod tests {
                 msg("user", "и ещё"),
             ],
             max_tokens: None,
-            prompt_cache_key: Some("conv-2".into()),
+            prompt_cache_key: Some("01a24c78-be92-7de1-9eb5-3a4edf6c8b42".into()),
             ..Default::default()
         };
         backend.run_turn("m", &turn3, None, None).await.expect("turn 3");
