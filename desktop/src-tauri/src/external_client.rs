@@ -109,6 +109,127 @@ impl ReasoningMem {
     }
 }
 
+
+const CONV_CHAIN_CAP: usize = 32;
+
+/// Цепочки диалогов по prompt_cache_key: точные апстрим-сообщения в финальном
+/// формате, дописываются в конец после каждого хода. Клиенты вроде Codex
+/// перекраивают окно истории и компактят — точный префиксный кэш апстрима
+/// тогда не может хитить в принципе. Прокси собирает запрос из своей копии:
+/// история апстрима строго append-only, префикс неизменен.
+#[derive(Default)]
+struct ConvChains {
+    map: std::collections::HashMap<String, Vec<Value>>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl ConvChains {
+    fn get(&self, key: &str) -> Option<&Vec<Value>> {
+        self.map.get(key)
+    }
+
+    fn store(&mut self, key: &str, msgs: Vec<Value>) {
+        if self.map.contains_key(key) {
+            self.map.insert(key.to_string(), msgs);
+            return;
+        }
+        while self.order.len() >= CONV_CHAIN_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+        self.order.push_back(key.to_string());
+        self.map.insert(key.to_string(), msgs);
+    }
+}
+
+/// Сокращённый канонический отпечаток сообщения для сравнения окна клиента
+/// с цепочкой: роль, текст, вызовы (id, имя, канонизированные аргументы),
+/// reasoning. Нечувствителен к форме сериализации (null vs "", лишние ключи),
+/// чувствителен к содержанию.
+fn canonical_msg(v: &Value) -> String {
+    let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
+    let mut out = String::from(role);
+    out.push('\u{0}');
+    match v.get("content") {
+        Some(Value::String(s)) => out.push_str(s),
+        Some(other) => out.push_str(&serde_json::to_string(other).unwrap_or_default()),
+        None => {}
+    }
+    if let Some(arr) = v.get("tool_calls").and_then(|t| t.as_array()) {
+        for c in arr {
+            out.push('\u{0}');
+            out.push_str(c.get("id").and_then(|x| x.as_str()).unwrap_or(""));
+            out.push('\u{1}');
+            out.push_str(
+                c.get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or(""),
+            );
+            out.push('\u{1}');
+            let args = c
+                .get("function")
+                .and_then(|f| f.get("arguments"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            out.push_str(&canonical_json_str(args));
+        }
+    }
+    out.push('\u{0}');
+    if let Some(r) = v.get("reasoning_content").and_then(|x| x.as_str()) {
+        out.push_str(r);
+    }
+    out
+}
+
+/// Собирает апстрим-историю из цепочки: окно клиента — только источник новых
+/// сообщений. Известные элементы окна — старая история в перекроенном виде, её
+/// полная версия уже в цепочке; неизвестные элементы левее последнего
+/// известного — переставленное старое (новое в append-only диалоге не может
+/// стоять раньше старого), выкидываем. Хвост после последнего известного —
+/// новое, дописываем. Если известного нет вовсе (компакшн переписал всё,
+/// другая ветка) — окно как есть, цепочка пересоберётся с нуля после хода.
+fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
+    let known: std::collections::HashSet<String> = chain.iter().map(canonical_msg).collect();
+    let mut last_known: Option<usize> = None;
+    for (i, m) in incoming.iter().enumerate() {
+        if m.get("role").and_then(|r| r.as_str()) == Some("system") {
+            continue;
+        }
+        if known.contains(&canonical_msg(m)) {
+            last_known = Some(i);
+        }
+    }
+    let Some(anchor) = last_known else {
+        return incoming;
+    };
+    let mut out: Vec<Value> = chain.to_vec();
+    // system текущего запроса важнее замороженного в цепочке — инструкции
+    // могли обновиться; расхождение стоит одного перечитывания, зато модель
+    // видит актуальные.
+    if let Some(sys) = incoming
+        .iter()
+        .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+    {
+        if out.first().and_then(|m| m.get("role")).and_then(|r| r.as_str()) == Some("system") {
+            out[0] = sys.clone();
+        } else {
+            out.insert(0, sys.clone());
+        }
+    }
+    for m in incoming.into_iter().skip(anchor + 1) {
+        if m.get("role").and_then(|r| r.as_str()) == Some("system") {
+            continue;
+        }
+        if known.contains(&canonical_msg(&m)) {
+            continue;
+        }
+        out.push(m);
+    }
+    out
+}
+
 /// Бэкенд стороннего OpenAI-совместимого API: список моделей с /models,
 /// генерация через /chat/completions в потоковом режиме.
 pub struct ExternalBackend {
@@ -121,6 +242,7 @@ pub struct ExternalBackend {
     warmup_lock: Arc<Mutex<()>>,
     in_flight: Arc<AtomicUsize>,
     reasoning_mem: Arc<std::sync::Mutex<ReasoningMem>>,
+    conv_chains: Arc<std::sync::Mutex<ConvChains>>,
 }
 
 impl ExternalBackend {
@@ -140,6 +262,7 @@ impl ExternalBackend {
             warmup_lock: Arc::new(Mutex::new(())),
             in_flight: Arc::new(AtomicUsize::new(0)),
             reasoning_mem: Arc::new(std::sync::Mutex::new(ReasoningMem::default())),
+            conv_chains: Arc::new(std::sync::Mutex::new(ConvChains::default())),
         })
     }
 
@@ -426,6 +549,7 @@ impl ExternalBackend {
             (None, None) => None,
         };
 
+        let mut chain_base: Option<(String, Vec<Value>)> = None;
         let (endpoint, body) = match self.cfg.api_format {
             ExternalApiFormat::Openai => {
                 let mut messages: Vec<Value> = Vec::new();
@@ -466,6 +590,17 @@ impl ExternalBackend {
                             msg["reasoning_content"] = json!(reasoning);
                         }
                     }
+                }
+                // Цепочка диалога: окно клиента служит источником нового хвоста,
+                // история апстрима строго append-only — иначе точный префиксный
+                // кэш не хитит никогда при перекройках/компакшне клиента.
+                if let Some(key) = req.prompt_cache_key.as_deref().filter(|k| !k.is_empty()) {
+                    if let Ok(chains) = self.conv_chains.lock() {
+                        if let Some(chain) = chains.get(key) {
+                            messages = reconstruct_window(chain, messages);
+                        }
+                    }
+                    chain_base = Some((key.to_string(), messages.clone()));
                 }
                 let mut body = json!({
                     "model": native_model_id,
@@ -598,6 +733,36 @@ impl ExternalBackend {
             .stream_completion(&client, &base, endpoint, &body, native_model_id, sink, cancel)
             .await;
         self.in_flight.fetch_sub(1, Ordering::Relaxed);
+        // Ход завершён — дописываем ответ в цепочку диалога в том же формате,
+        // что клиентская история проходит через openai_messages: цепочка
+        // самосогласована и байт-стабильна между ходами. Прерванный ход не
+        // пишется: его продолжение придёт в окне следующего запроса как новое.
+        if let (Ok(turn), Some((key, mut msgs))) = (&result, chain_base) {
+            if self.cfg.api_format == ExternalApiFormat::Openai {
+                let mut amsg = json!({ "role": "assistant", "content": turn.assistant_text });
+                if !turn.tool_calls.is_empty() {
+                    amsg["tool_calls"] = json!(turn
+                        .tool_calls
+                        .iter()
+                        .map(|c| json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": if c.input_json.is_empty() { "{}" } else { c.input_json.as_str() },
+                            }
+                        }))
+                        .collect::<Vec<_>>());
+                }
+                if !turn.thinking_text.is_empty() {
+                    amsg["reasoning_content"] = json!(turn.thinking_text);
+                }
+                msgs.push(amsg);
+                if let Ok(mut chains) = self.conv_chains.lock() {
+                    chains.store(&key, msgs);
+                }
+            }
+        }
         result
     }
 
@@ -2143,6 +2308,239 @@ mod tests {
         );
     }
 
+
+
+    #[test]
+    fn reconstruct_window_appends_only_new_tail() {
+        // Цепочка: sys, u1, a1(reasoning), tool-result пары нет. Окно клиента
+        // перекроено: a1 без части текста не бывает — точное эхо; мусорный
+        // мост перед ним неизвестен и стоит левее якоря — выкидывается.
+        let chain = vec![
+            json!({"role":"system","content":"sys"}),
+            json!({"role":"user","content":"вопрос1"}),
+            json!({"role":"assistant","content":"ответ1","reasoning_content":"думал"}),
+        ];
+        let incoming = vec![
+            json!({"role":"system","content":"sys"}),
+            json!({"role":"user","content":"мусорный мост, неизвестен"}),
+            json!({"role":"assistant","content":"ответ1","reasoning_content":"думал"}),
+            json!({"role":"user","content":"вопрос2"}),
+        ];
+        let out = reconstruct_window(&chain, incoming);
+        let roles_text: Vec<String> = out
+            .iter()
+            .map(|m| format!("{}:{}", m["role"].as_str().unwrap(), m["content"].as_str().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            roles_text,
+            vec!["system:sys", "user:вопрос1", "assistant:ответ1", "user:вопрос2"],
+            "мост выкинут, хвост дописан, порядок цепочки сохранён: {roles_text:?}"
+        );
+    }
+
+    #[test]
+    fn reconstruct_window_falls_back_when_nothing_known() {
+        let chain = vec![
+            json!({"role":"user","content":"старое"}),
+            json!({"role":"assistant","content":"старый ответ"}),
+        ];
+        let incoming = vec![
+            json!({"role":"user","content":"всё переписано компакшном"}),
+        ];
+        let out = reconstruct_window(&chain, incoming.clone());
+        assert_eq!(out, incoming, "без якоря — окно как есть, цепочка пересоберётся");
+    }
+
+    #[test]
+    fn reconstruct_window_known_duplicates_in_tail_dropped() {
+        // Повторное получение того же tool-output в хвосте (retry-пересылка)
+        // не должно задваиваться в цепочке.
+        let chain = vec![
+            json!({"role":"user","content":"u"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{\"cmd\":\"ls\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"вывод"}),
+        ];
+        let incoming = vec![
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{\"cmd\": \"ls\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"вывод"}),
+            json!({"role":"user","content":"новое"}),
+        ];
+        let out = reconstruct_window(&chain, incoming);
+        let kinds: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(kinds, vec!["user", "assistant", "tool", "user"], "без задвоения: {kinds:?}");
+    }
+
+    #[tokio::test]
+    async fn conversation_chain_survives_restructured_window() {
+        use axum::{extract::State as AxState, routing::post, Router};
+        use tokio::sync::Mutex as TokMutex;
+
+        type SharedBodies = Arc<TokMutex<Vec<Value>>>;
+
+        async fn capture(
+            AxState(shared): AxState<SharedBodies>,
+            body: axum::body::Bytes,
+        ) -> impl axum::response::IntoResponse {
+            let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+            shared.lock().await.push(parsed);
+            let events = [
+                json!({"choices":[{"delta":{"reasoning_content":"мысль"}}]}),
+                json!({"choices":[{"delta":{"content":"Ответ"},"finish_reason":"stop"}]}),
+                json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}),
+            ];
+            let mut out = String::new();
+            for e in events {
+                out.push_str(&format!("data: {e}\n\n"));
+            }
+            out.push_str("data: [DONE]\n\n");
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], out)
+        }
+
+        let shared: SharedBodies = Arc::new(TokMutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(capture))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let backend = test_backend(&format!("http://{addr}"));
+        let turn1 = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![msg("user", "привет")],
+            max_tokens: None,
+            prompt_cache_key: Some("conv-1".into()),
+            ..Default::default()
+        };
+        backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
+
+        // Ход 2 как у Codex: окно перекроено — вместо исходного «привет»
+        // мост-пересказ, потом точное эхо ответа, потом новый вопрос.
+        let mut bridge = msg("user", "ранее пользователь спросил привет");
+        bridge.text = "ранее пользователь спросил привет".into();
+        let turn2 = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![
+                bridge,
+                msg("assistant", "Ответ"),
+                msg("user", "продолжай"),
+            ],
+            max_tokens: None,
+            prompt_cache_key: Some("conv-1".into()),
+            ..Default::default()
+        };
+        backend.run_turn("m", &turn2, None, None).await.expect("turn 2");
+
+        let bodies = shared.lock().await;
+        assert_eq!(bodies.len(), 2);
+        let h1 = bodies[0]["messages"].as_array().unwrap();
+        let h2 = bodies[1]["messages"].as_array().unwrap();
+        // Первые сообщения второго хода — точная копия первого хода плюс
+        // сгенерированный ответ: строгое append-only продолжение.
+        assert_eq!(h2.len(), h1.len() + 2, "chain + assistant + новый хвост: {h2:?}");
+        for (i, m) in h1.iter().enumerate() {
+            assert_eq!(&h2[i], m, "префикс неизменен на позиции {i}");
+        }
+        assert_eq!(h2[h1.len()]["role"], "assistant");
+        assert_eq!(h2[h1.len()]["content"], "Ответ");
+        assert_eq!(h2[h1.len()]["reasoning_content"], "мысль");
+        let last = h2.last().unwrap();
+        assert_eq!(last["role"], "user");
+        assert_eq!(last["content"], "продолжай", "новый вопрос в конце: {last:?}");
+        // Мост не попал в апстрим — он перекроенное старое.
+        assert!(
+            !h2.iter().any(|m| m["content"].as_str().unwrap_or("").contains("пересказ") || m["content"].as_str().unwrap_or("").contains("ранее пользователь")),
+            "мост выкинут: {h2:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn conversation_chain_reset_after_full_rewrite() {
+        use axum::{extract::State as AxState, routing::post, Router};
+        use tokio::sync::Mutex as TokMutex;
+
+        type SharedBodies = Arc<TokMutex<Vec<Value>>>;
+
+        async fn capture(
+            AxState(shared): AxState<SharedBodies>,
+            body: axum::body::Bytes,
+        ) -> impl axum::response::IntoResponse {
+            let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+            shared.lock().await.push(parsed);
+            let events = [
+                json!({"choices":[{"delta":{"content":"Ответ"},"finish_reason":"stop"}]}),
+                json!({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}),
+            ];
+            let mut out = String::new();
+            for e in events {
+                out.push_str(&format!("data: {e}\n\n"));
+            }
+            out.push_str("data: [DONE]\n\n");
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], out)
+        }
+
+        let shared: SharedBodies = Arc::new(TokMutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(capture))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let backend = test_backend(&format!("http://{addr}"));
+        let turn1 = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![msg("user", "привет")],
+            max_tokens: None,
+            prompt_cache_key: Some("conv-2".into()),
+            ..Default::default()
+        };
+        backend.run_turn("m", &turn1, None, None).await.expect("turn 1");
+
+        // Компакшн переписал всё: ничего известного — ход идёт как есть,
+        // цепочка пересобирается на новой основе и продолжает расти.
+        let turn2 = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![
+                msg("user", "Сжатое резюме беседы"),
+                msg("user", "дальше"),
+            ],
+            max_tokens: None,
+            prompt_cache_key: Some("conv-2".into()),
+            ..Default::default()
+        };
+        backend.run_turn("m", &turn2, None, None).await.expect("turn 2");
+
+        let turn3 = UnifiedTurnRequest {
+            model: Some("m".into()),
+            messages: vec![
+                msg("user", "Сжатое резюме беседы"),
+                msg("assistant", "Ответ"),
+                msg("user", "дальше"),
+                msg("assistant", "Ответ"),
+                msg("user", "и ещё"),
+            ],
+            max_tokens: None,
+            prompt_cache_key: Some("conv-2".into()),
+            ..Default::default()
+        };
+        backend.run_turn("m", &turn3, None, None).await.expect("turn 3");
+
+        let bodies = shared.lock().await;
+        let h2 = bodies[1]["messages"].as_array().unwrap();
+        let h3 = bodies[2]["messages"].as_array().unwrap();
+        assert_eq!(h2[0]["content"], "Сжатое резюме беседы", "переписанное окно прошло как есть");
+        assert!(
+            h3.len() >= h2.len(),
+            "после пересборки цепочка снова растёт: h2={} h3={}",
+            h2.len(),
+            h3.len()
+        );
+    }
 
     #[test]
     fn anthropic_message_attaches_cache_control_to_last_block() {
