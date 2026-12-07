@@ -233,6 +233,76 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> Vec<Value> {
     let Some(anchor) = last_known else {
         return incoming;
     };
+    // История переписана (edit/rerun), если одно и то же id вызова встречается
+    // с другими аргументами или выводом: точное эхо хвоста тогда ложь про
+    // неизменность, цепочке верить нельзя — окно как есть.
+    let mut chain_calls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut chain_outputs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for m in chain {
+        if let Some(arr) = m.get("tool_calls").and_then(|t| t.as_array()) {
+            for c in arr {
+                let id = c.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let args = c
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                if !id.is_empty() {
+                    chain_calls.insert(id.to_string(), canonical_json_str(args));
+                }
+            }
+        }
+        if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            if let Some(id) = m.get("tool_call_id").and_then(|x| x.as_str()) {
+                chain_outputs.insert(
+                    id.to_string(),
+                    m.get("content").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                );
+            }
+        }
+    }
+    for m in &incoming {
+        if let Some(arr) = m.get("tool_calls").and_then(|t| t.as_array()) {
+            for c in arr {
+                let id = c.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let args = c
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                if let Some(orig) = chain_calls.get(id) {
+                    if *orig != canonical_json_str(args) {
+                        return incoming;
+                    }
+                }
+            }
+        }
+        if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            if let Some(id) = m.get("tool_call_id").and_then(|x| x.as_str()) {
+                if let Some(orig) = chain_outputs.get(id) {
+                    if *orig != m.get("content").and_then(|x| x.as_str()).unwrap_or("") {
+                        return incoming;
+                    }
+                }
+            }
+        }
+    }
+    // Эхо в окне обязано идти в порядке цепочки: перестановка — признак
+    // переписанной истории, а не безобидной перекройки.
+    let chain_pos: std::collections::HashMap<String, usize> = chain
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (canonical_msg(m), i))
+        .collect();
+    let mut last_pos = 0usize;
+    for m in &incoming {
+        if let Some(pos) = chain_pos.get(&canonical_msg(m)) {
+            if *pos < last_pos {
+                return incoming;
+            }
+            last_pos = *pos;
+        }
+    }
     let mut out: Vec<Value> = chain.to_vec();
     // system текущего запроса важнее замороженного в цепочке — инструкции
     // могли обновиться; расхождение стоит одного перечитывания, зато модель
@@ -2429,6 +2499,42 @@ mod tests {
         let small = vec![json!({"role":"user","content":"ok"})];
         chains.store("k", small.clone());
         assert_eq!(chains.get("k"), Some(&small));
+    }
+
+
+    #[test]
+    fn reconstruct_window_falls_back_on_rewritten_tool_output() {
+        // Тот же id вызова, но другой вывод — история переписана (rerun/edit):
+        // точное эхо хвоста не доказывает неизменность, доверяем окну клиента.
+        let chain = vec![
+            json!({"role":"user","content":"u"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"старый вывод"}),
+        ];
+        let incoming = vec![
+            json!({"role":"tool","tool_call_id":"c1","content":"новый вывод"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"exec","arguments":"{}"}}]}),
+            json!({"role":"user","content":"дальше"}),
+        ];
+        let out = reconstruct_window(&chain, incoming.clone());
+        assert_eq!(out, incoming, "переписанный tool-output — fallback");
+    }
+
+    #[test]
+    fn reconstruct_window_falls_back_on_reordered_echoes() {
+        let chain = vec![
+            json!({"role":"user","content":"u1"}),
+            json!({"role":"assistant","content":"a1"}),
+            json!({"role":"user","content":"u2"}),
+            json!({"role":"assistant","content":"a2"}),
+        ];
+        let incoming = vec![
+            json!({"role":"assistant","content":"a2"}),
+            json!({"role":"assistant","content":"a1"}),
+            json!({"role":"user","content":"новое"}),
+        ];
+        let out = reconstruct_window(&chain, incoming.clone());
+        assert_eq!(out, incoming, "переставленные эхо — fallback");
     }
 
     #[tokio::test]
