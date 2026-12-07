@@ -377,40 +377,48 @@ pub async fn install_binary(
     let extract_dir = staging.join("extracted");
     fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
 
-    let is_zip = archive_url.ends_with(".zip")
-        || archive_path
-            .metadata()
-            .map(|m| m.len() >= 4)
-            .unwrap_or(false)
-            && {
-                // Sniff magic bytes: PK\x03\x04 for zip.
-                let mut f = File::open(&archive_path).map_err(|e| e.to_string())?;
-                let mut magic = [0u8; 4];
-                use std::io::Read;
-                let n = f.read(&mut magic).unwrap_or(0);
-                n >= 2 && magic[0] == b'P' && magic[1] == b'K'
-            };
-    if is_zip {
-        let f = File::open(&archive_path).map_err(|e| e.to_string())?;
-        let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("ZIP error: {e}"))?;
-        archive
-            .extract(&extract_dir)
-            .map_err(|e| format!("ZIP extraction error: {e}"))?;
-    } else {
-        let f = File::open(&archive_path).map_err(|e| e.to_string())?;
-        let gz = flate2::read::GzDecoder::new(f);
-        let mut tar = tar::Archive::new(gz);
-        tar.unpack(&extract_dir)
-            .map_err(|e| format!("tar.gz extraction error: {e}"))?;
-    }
-
-    // The registry `cmd` may be a nested relative path ("./bin/devin"); locate
-    // the executable by file name inside the extracted tree.
     let exe_file_name = Path::new(cmd_rel.trim_start_matches("./"))
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("Invalid cmd in registry entry")?
         .to_string();
+
+    let kind = {
+        let mut magic = [0u8; 4];
+        let read = File::open(&archive_path)
+            .and_then(|mut f| {
+                use std::io::Read;
+                f.read(&mut magic)
+            })
+            .unwrap_or(0);
+        detect_archive_kind(&archive_url, &magic[..read])
+    };
+    match kind {
+        ArchiveKind::Zip => {
+            let f = File::open(&archive_path).map_err(|e| e.to_string())?;
+            let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("ZIP error: {e}"))?;
+            archive
+                .extract(&extract_dir)
+                .map_err(|e| format!("ZIP extraction error: {e}"))?;
+        }
+        ArchiveKind::TarGz => {
+            let f = File::open(&archive_path).map_err(|e| e.to_string())?;
+            let gz = flate2::read::GzDecoder::new(f);
+            let mut tar = tar::Archive::new(gz);
+            tar.unpack(&extract_dir)
+                .map_err(|e| format!("tar.gz extraction error: {e}"))?;
+        }
+        ArchiveKind::Bare => {
+            // Some agents ship a single raw executable rather than an archive
+            // (GitLab Duo's `duo-windows-x64.exe`). Store it under the name from
+            // `cmd` so the lookup below finds it like an extracted tree.
+            let dest = extract_dir.join(&exe_file_name);
+            fs::copy(&archive_path, &dest).map_err(|e| format!("Cannot place the executable: {e}"))?;
+        }
+    }
+
+    // The registry `cmd` may be a nested relative path ("./bin/devin"); locate
+    // the executable by file name inside the extracted tree.
     let found = find_executable_recursive(&extract_dir, &exe_file_name)
         .ok_or_else(|| format!("Executable file {exe_file_name} not found in archive"))?;
 
@@ -458,8 +466,35 @@ pub async fn install_binary(
     })
 }
 
-fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dest)?;
+#[derive(Debug, PartialEq, Eq)]
+enum ArchiveKind {
+    Zip,
+    TarGz,
+    /// A single raw executable, not an archive.
+    Bare,
+}
+
+/// Registry binaries come as zip, tar.gz, or a bare executable. Magic bytes win
+/// over the URL: many entries have no extension at all, and GitLab Duo ships a
+/// plain `.exe` that used to be fed to the gzip decoder.
+fn detect_archive_kind(url: &str, magic: &[u8]) -> ArchiveKind {
+    if magic.len() >= 2 && magic[0] == b'P' && magic[1] == b'K' {
+        return ArchiveKind::Zip;
+    }
+    if magic.len() >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+        return ArchiveKind::TarGz;
+    }
+    let lower = url.to_lowercase();
+    if lower.ends_with(".zip") {
+        return ArchiveKind::Zip;
+    }
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        return ArchiveKind::TarGz;
+    }
+    ArchiveKind::Bare
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {    fs::create_dir_all(dest)?;
     for entry in fs::read_dir(src)?.flatten() {
         let path = entry.path();
         let target = dest.join(entry.file_name());
@@ -475,6 +510,31 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_kind_prefers_magic_and_falls_back_to_extension() {
+        // GitLab Duo ships a bare .exe: feeding it to the gzip decoder made the
+        // install fail with a tar error and no visible reason in the UI.
+        assert_eq!(
+            detect_archive_kind(
+                "https://gitlab.com/.../duo-windows-x64-baseline.exe",
+                b"MZ\x90\x00"
+            ),
+            ArchiveKind::Bare
+        );
+        assert_eq!(
+            detect_archive_kind("https://example.com/agent", b"PK\x03\x04"),
+            ArchiveKind::Zip
+        );
+        assert_eq!(
+            detect_archive_kind("https://example.com/agent", &[0x1f, 0x8b, 0x08, 0x00]),
+            ArchiveKind::TarGz
+        );
+        // Extension is only a fallback when magic bytes are inconclusive.
+        assert_eq!(detect_archive_kind("https://x/agent.zip", b""), ArchiveKind::Zip);
+        assert_eq!(detect_archive_kind("https://x/agent.tar.gz", b""), ArchiveKind::TarGz);
+        assert_eq!(detect_archive_kind("https://x/agent.exe", b""), ArchiveKind::Bare);
+    }
 
     const SAMPLE: &str = r##"{
       "version": "1.0.0",
