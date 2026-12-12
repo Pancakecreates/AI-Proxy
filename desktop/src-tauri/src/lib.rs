@@ -160,6 +160,17 @@ fn round_window_corners(win: &WebviewWindow) {
             &preference as *const u32 as *const core::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
+        // A rounded DWM window keeps its 1px frame unless told otherwise, and
+        // on the tray popup that frame reads as a stray outline.
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+        let no_border: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd.0 as _,
+            DWMWA_BORDER_COLOR,
+            &no_border as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 

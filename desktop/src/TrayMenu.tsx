@@ -145,7 +145,11 @@ const TrayMenuInner: React.FC = () => {
   };
 
   return (
-    <div ref={rootRef} className="w-screen select-none bg-[var(--bg-elevated)]">
+    <div
+      ref={rootRef}
+      className="w-screen select-none bg-[var(--bg-elevated)]"
+      style={{ fontFamily: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif' }}
+    >
       <div className="w-full bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
         <div className="px-3 py-2 border-b bg-[var(--sidebar-bg)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -206,13 +210,13 @@ const TrayMenuInner: React.FC = () => {
             <button
               type="button"
               onClick={handleOpen}
-              className="w-full flex items-center gap-2.5 rounded-[5px] px-2 py-1.5 text-[12px] font-medium text-[var(--fg)] hover:bg-[var(--bg-subtle)] transition-colors text-left"
+              className="w-full flex items-center gap-2.5 rounded-[4px] px-2.5 py-[7px] text-[12px] font-medium text-[var(--fg)] hover:bg-[var(--bg-subtle)] transition-colors text-left"
             >
               <ExternalLink className="size-3.5 text-[var(--fg-muted)] shrink-0" />
               <span>{t("Открыть окно")}</span>
             </button>
 
-            <div className="flex items-center justify-between gap-2 rounded-[5px] px-2 py-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-[4px] px-2.5 py-[7px]">
               <span className="text-[12px] font-medium text-[var(--fg)]">{t("Прокси")}</span>
               <Switch
                 checked={running}
@@ -226,7 +230,7 @@ const TrayMenuInner: React.FC = () => {
                 type="button"
                 onClick={handleRestart}
                 disabled={busy || starting}
-                className="w-full flex items-center gap-2.5 rounded-[5px] px-2 py-1.5 text-[12px] font-medium text-[var(--fg-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--fg)] disabled:opacity-50 transition-colors text-left"
+                className="w-full flex items-center gap-2.5 rounded-[4px] px-2.5 py-[7px] text-[12px] font-medium text-[var(--fg-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--fg)] disabled:opacity-50 transition-colors text-left"
               >
                 <RotateCw className="size-3.5 shrink-0" />
                 <span>{t("Перезапустить")}</span>
@@ -234,11 +238,12 @@ const TrayMenuInner: React.FC = () => {
             )}
           </div>
 
-          <div className="pt-1 mt-1 border-t">
+          <div className="mt-1 pt-1">
+            <div className="mx-1 mb-1 h-px bg-[var(--border)]" />
             <button
               type="button"
               onClick={handleQuit}
-              className="w-full flex items-center gap-2.5 rounded-[5px] px-2 py-1.5 text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors text-left"
+              className="w-full flex items-center gap-2.5 rounded-[4px] px-2.5 py-[7px] text-[12px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors text-left"
             >
               <Power className="size-3.5 shrink-0" />
               <span>{t("Выход")}</span>
