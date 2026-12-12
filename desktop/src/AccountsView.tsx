@@ -118,6 +118,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [newAcpCmd, setNewAcpCmd] = useState("");
   const [newAcpArgs, setNewAcpArgs] = useState("acp");
   const [newAcpAuth, setNewAcpAuth] = useState("");
+  const [newAcpEnv, setNewAcpEnv] = useState("");
 
   interface AcpLoginFlow {
     phase: "starting" | "waiting" | "done" | "error";
@@ -349,7 +350,17 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         .split(/\s+/)
         .map((s) => s.trim())
         .filter(Boolean),
-      env: {},
+      env: (() => {
+        const env: Record<string, string> = {};
+        for (const line of newAcpEnv.split(/\r?\n/)) {
+          const idx = line.indexOf("=");
+          if (idx <= 0) continue;
+          const key = line.slice(0, idx).trim();
+          const value = line.slice(idx + 1).trim();
+          if (key) env[key] = value;
+        }
+        return env;
+      })(),
       cwd: null,
       authMethodId: newAcpAuth.trim() || null,
       enabled: true,
@@ -359,6 +370,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
     setNewAcpCmd("");
     setNewAcpArgs("acp");
     setNewAcpAuth("");
+    setNewAcpEnv("");
   };
 
   const handleDeleteCustomAcp = async (id: string) => {
@@ -963,6 +975,12 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               onChange={(e) => setNewAcpArgs(e.target.value)}
               placeholder={t("Аргументы")}
               aria-label={t("Аргументы")}
+            />
+            <Input
+              value={newAcpEnv}
+              onChange={(e) => setNewAcpEnv(e.target.value)}
+              placeholder={t("Переменные: KEY=VALUE черезEnter")}
+              aria-label={t("Переменные окружения агента")}
             />
             <div className="flex gap-2">
               <Input

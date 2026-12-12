@@ -129,6 +129,8 @@ export interface ExternalProviderConfig {
   extraHeaders: Record<string, string>;
   maxOutputTokens: number | null;
   conversationMemory?: boolean;
+  /** Keep only models the provider prices at zero (evaluated against live /models). */
+  freeOnly?: boolean;
 }
 
 export interface AppSettings {

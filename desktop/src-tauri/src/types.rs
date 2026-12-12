@@ -327,6 +327,11 @@ pub struct ExternalProviderConfig {
     /// upstreams with exact prefix caching when clients rewrite the window.
     #[serde(default)]
     pub conversation_memory: bool,
+    /// Keep only models the provider prices at zero. Gateways list hundreds of
+    /// models and pricing changes weekly, so the filter is evaluated against the
+    /// live `/models` payload instead of a hardcoded list.
+    #[serde(default)]
+    pub free_only: bool,
 }
 
 /// Machine identifier spoofing mode for the provider or account.

@@ -3209,6 +3209,7 @@ mod tests {
                 extra_headers: Default::default(),
                 max_output_tokens: None,
                 conversation_memory: false,
+                free_only: false,
             }],
             ..Default::default()
         };
@@ -3347,6 +3348,7 @@ mod tests {
                 extra_headers: Default::default(),
                 max_output_tokens: None,
                 conversation_memory: false,
+                free_only: false,
             }],
             ..Default::default()
         };

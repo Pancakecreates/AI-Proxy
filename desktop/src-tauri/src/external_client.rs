@@ -87,6 +87,41 @@ fn reasoning_key(content: &str, tool_input_jsons: &[String]) -> Option<String> {
     Some(key)
 }
 
+/// A model is free only when the provider advertises pricing and every known
+/// price field is zero. Gateways list hundreds of models whose promos change
+/// weekly, so this reads the live payload instead of a hardcoded list. Unknown
+/// pricing counts as paid: the filter must never surface something that
+/// silently bills.
+fn is_zero_priced(item: &Value) -> bool {
+    fn as_number(v: &Value) -> Option<f64> {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    }
+    let mut seen = false;
+    let mut nonzero = false;
+    {
+        let mut scan = |v: Option<&Value>| {
+            if let Some(v) = v {
+                if let Some(n) = as_number(v) {
+                    seen = true;
+                    if n > 0.0 {
+                        nonzero = true;
+                    }
+                }
+            }
+        };
+        if let Some(p) = item.get("pricing") {
+            for key in ["input", "prompt", "output", "completion", "input_per_1m", "output_per_1m"] {
+                scan(p.get(key));
+            }
+        }
+        for key in ["input_price", "output_price", "cost"] {
+            scan(item.get(key));
+        }
+    }
+    seen && !nonzero
+}
+
 impl ReasoningMem {
     fn store(&mut self, key: String, reasoning: &str) {
         if reasoning.is_empty() {
@@ -535,6 +570,9 @@ impl ExternalBackend {
             .filter_map(|item| {
                 let id = item.get("id").and_then(|v| v.as_str())?.trim().to_string();
                 if id.is_empty() {
+                    return None;
+                }
+                if self.cfg.free_only && !is_zero_priced(item) {
                     return None;
                 }
                 let name = item
@@ -1637,6 +1675,16 @@ fn extract_api_error(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_priced_detects_free_models_only() {
+        assert!(is_zero_priced(&json!({"pricing": {"input": "0", "output": "0"}})));
+        assert!(is_zero_priced(&json!({"pricing": {"prompt": "0", "completion": "0"}})));
+        assert!(!is_zero_priced(&json!({"pricing": {"input": "0", "output": "2.5"}})));
+        assert!(!is_zero_priced(&json!({"pricing": {"input": 0.5}})));
+        assert!(!is_zero_priced(&json!({"id": "x"})));
+        assert!(!is_zero_priced(&json!({"pricing": {}})));
+    }
     use crate::types::{AppSettings, UnifiedTurnRequest};
 
     #[test]
@@ -1774,6 +1822,7 @@ mod tests {
                 extra_headers: Default::default(),
                 max_output_tokens: None,
                 conversation_memory: true,
+                free_only: false,
             },
             settings,
             log,
@@ -1824,6 +1873,7 @@ mod tests {
                 extra_headers: Default::default(),
                 max_output_tokens: None,
                 conversation_memory: false,
+                free_only: false,
             },
             settings,
             log,
@@ -1891,6 +1941,7 @@ mod tests {
                 extra_headers: Default::default(),
                 max_output_tokens: None,
                 conversation_memory: false,
+                free_only: false,
             },
             settings,
             log,
@@ -2194,6 +2245,7 @@ mod tests {
                 extra_headers: Default::default(),
                 max_output_tokens: None,
                 conversation_memory: false,
+                free_only: false,
             },
             settings,
             log,
@@ -2315,6 +2367,7 @@ mod tests {
                     extra_headers: Default::default(),
                     max_output_tokens: cap,
                     conversation_memory: false,
+                    free_only: false,
                 },
                 settings,
                 log,
@@ -2932,6 +2985,7 @@ mod tests {
                 extra_headers: extra,
                 max_output_tokens: None,
                 conversation_memory: false,
+                free_only: false,
             },
             settings,
             log,

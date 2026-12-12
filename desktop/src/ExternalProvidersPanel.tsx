@@ -46,6 +46,7 @@ interface DraftState {
   proxyUrl: string;
   maxOutputTokens: number | null;
   conversationMemory: boolean;
+  freeOnly: boolean;
   extraHeadersText: string;
 }
 
@@ -60,6 +61,7 @@ const emptyDraft = (): DraftState => ({
   proxyUrl: "",
   maxOutputTokens: null,
   conversationMemory: false,
+  freeOnly: false,
   extraHeadersText: "",
 });
 
@@ -93,6 +95,7 @@ function draftFromConfig(cfg: ExternalProviderConfig): DraftState {
     proxyUrl: cfg.proxyUrl ?? "",
     maxOutputTokens: cfg.maxOutputTokens,
     conversationMemory: cfg.conversationMemory ?? false,
+    freeOnly: cfg.freeOnly ?? false,
     extraHeadersText: headersToText(cfg.extraHeaders ?? {}),
   };
 }
@@ -134,6 +137,7 @@ function configFromDraft(draft: DraftState, enabled: boolean): ExternalProviderC
     extraHeaders: parseHeaders(draft.extraHeadersText),
     maxOutputTokens: draft.maxOutputTokens && draft.maxOutputTokens > 0 ? draft.maxOutputTokens : null,
     conversationMemory: draft.conversationMemory,
+    freeOnly: draft.freeOnly,
   };
 }
 
@@ -367,6 +371,20 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
                 {t("Память диалогов")}{" "}
                 <span className="text-[var(--fg-subtle)]">
                   {t("(append-only история для префиксного кэша; перестраивает запросы, включайте осознанно)")}
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 pt-5">
+              <input
+                type="checkbox"
+                checked={draft.freeOnly}
+                onChange={(e) => setDraft({ ...draft, freeOnly: e.target.checked })}
+                className="mt-0.5"
+              />
+              <span className="text-xs text-[var(--fg-muted)]">
+                {t("Только бесплатные модели")}{" "}
+                <span className="text-[var(--fg-subtle)]">
+                  {t("(фильтр по нулевой цене из /models)")}
                 </span>
               </span>
             </label>
