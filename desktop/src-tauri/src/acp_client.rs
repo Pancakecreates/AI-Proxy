@@ -137,6 +137,8 @@ pub struct AcpBackend {
     /// RPC, the real cause is usually written exactly there; without this buffer
     /// The UI only showed «ACP stdout closed» or initialize timeout.
     stderr_tail: Arc<Mutex<Option<String>>>,
+    /// The agent advertised `session/close` in its initialize response.
+    advertised_close: AtomicBool,
 }
 
 fn now_ms() -> u64 {
@@ -333,6 +335,7 @@ impl AcpBackend {
             tools_in_flight: Arc::new(AtomicUsize::new(0)),
             running_tools: Arc::new(Mutex::new(HashMap::new())),
             stderr_tail: Arc::new(Mutex::new(None)),
+            advertised_close: AtomicBool::new(false),
         })
     }
 
@@ -516,6 +519,12 @@ impl AcpBackend {
                 startup_ms,
             )
             .await?;
+
+        let advertises_close = init_res
+            .pointer("/agentCapabilities/sessionCapabilities/close")
+            .is_some()
+            || init_res.pointer("/sessionCapabilities/close").is_some();
+        self.advertised_close.store(advertises_close, Ordering::SeqCst);
 
         if !self.cfg.auth_method_ids.is_empty() {
             let advertised: HashSet<String> = init_res
@@ -787,7 +796,13 @@ impl AcpBackend {
     }
 
     async fn close_session(&self, session_id: &str) {
-        if !self.cfg.supports_close_session || !self.is_ready().await {
+        // A backend flagged as "no close" may still advertise the capability at
+        // runtime; not closing leaks the CLI session and every MCP server that
+        // CLI spawned for it, which is how one app ends up with hundreds of
+        // child processes.
+        if !(self.cfg.supports_close_session || self.advertised_close.load(Ordering::SeqCst))
+            || !self.is_ready().await
+        {
             return;
         }
         let params = if self.cfg.close_force_meta {
@@ -1076,7 +1091,7 @@ impl AcpBackend {
             .map(|m| m.supports_images)
             .unwrap_or(true);
 
-        let matched_id = {
+        let (matched_id, expired_ids) = {
             let mut sessions = self.sessions.lock().await;
             let now = now_ms();
             let expired: Vec<String> = sessions
@@ -1084,8 +1099,8 @@ impl AcpBackend {
                 .filter(|(_, s)| !s.busy && now.saturating_sub(s.last_used_ms) > settings.idle_session_ttl_ms)
                 .map(|(k, _)| k.clone())
                 .collect();
-            for k in expired {
-                sessions.remove(&k);
+            for k in &expired {
+                sessions.remove(k);
             }
 
             let mut best: Option<(String, usize)> = None;
@@ -1103,8 +1118,14 @@ impl AcpBackend {
                     }
                 }
             }
-            best.map(|(id, _)| id)
+            (best.map(|(id, _)| id), expired)
         };
+        // Dropping a session from the map only forgets it locally: the agent
+        // keeps the conversation alive, and with it every MCP server the CLI
+        // spawned for that session. Closing explicitly is what releases them.
+        for sid in expired_ids {
+            self.close_session(&sid).await;
+        }
 
         let (mut session, is_fresh) = if let Some(sid) = matched_id {
             let mut sessions = self.sessions.lock().await;
@@ -1507,8 +1528,9 @@ impl AcpBackend {
         sys_hash: &str,
         settings: &AppSettings,
     ) -> Result<SessionRecord, String> {
-        {
+        let evicted: Vec<String> = {
             let mut sessions = self.sessions.lock().await;
+            let mut evicted = Vec::new();
             while sessions.len() >= settings.max_sessions {
                 let oldest = sessions
                     .values()
@@ -1517,7 +1539,14 @@ impl AcpBackend {
                     .map(|s| s.id.clone());
                 let Some(oid) = oldest else { break };
                 sessions.remove(&oid);
+                evicted.push(oid);
             }
+            evicted
+        };
+        // Same as idle expiry: the agent must be told, otherwise its session and
+        // the MCP servers it spawned outlive our bookkeeping.
+        for sid in evicted {
+            self.close_session(&sid).await;
         }
 
         let created = self

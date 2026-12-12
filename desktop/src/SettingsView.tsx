@@ -511,6 +511,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ariaLabel={t("Ожидание модели в минутах")}
                 />
               </Field>
+              <Field label={t("Сессий на агента")}>
+                {/* Every ACP session keeps its own CLI process and the MCP servers
+                    that CLI spawned, so this is the main memory knob. */}
+                <NumberInput
+                  value={draft.maxSessions || 4}
+                  onChange={(v) => setDraft({ ...draft, maxSessions: v })}
+                  min={1}
+                  max={32}
+                  ariaLabel={t("Сессий на агента")}
+                />
+              </Field>
+              <Field label={t("Простой сессии, мин")}>
+                <NumberInput
+                  value={Math.max(1, Math.round((draft.idleSessionTtlMs || 600_000) / 60_000))}
+                  onChange={(mins) => setDraft({ ...draft, idleSessionTtlMs: mins * 60_000 })}
+                  min={1}
+                  max={720}
+                  ariaLabel={t("Простой сессии в минутах")}
+                />
+              </Field>
               <Field label={t("Показ инструментов")}>
                 <Select
                   value={draft.showTools}
