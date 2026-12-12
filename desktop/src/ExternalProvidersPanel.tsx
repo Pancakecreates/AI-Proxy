@@ -384,7 +384,7 @@ export const ExternalProvidersPanel: React.FC<ExternalProvidersPanelProps> = ({
               <span className="text-xs text-[var(--fg-muted)]">
                 {t("Только бесплатные модели")}{" "}
                 <span className="text-[var(--fg-subtle)]">
-                  {t("(фильтр по нулевой цене из /models)")}
+                  {t("(только чат-модели с нулевой ценой из /models; промо-цены могут стать платными)")}
                 </span>
               </span>
             </label>

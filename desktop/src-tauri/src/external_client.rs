@@ -122,6 +122,15 @@ fn is_zero_priced(item: &Value) -> bool {
     seen && !nonzero
 }
 
+/// Speech-to-text, TTS and embedding models are priced at zero in gateway
+/// catalogs but cannot serve a coding agent; the free filter must not list them.
+fn is_chat_model(item: &Value) -> bool {
+    match item.get("type").and_then(|v| v.as_str()) {
+        Some(kind) => kind.eq_ignore_ascii_case("language"),
+        None => true,
+    }
+}
+
 impl ReasoningMem {
     fn store(&mut self, key: String, reasoning: &str) {
         if reasoning.is_empty() {
@@ -574,7 +583,7 @@ impl ExternalBackend {
                 if id.is_empty() {
                     return None;
                 }
-                if self.cfg.free_only && !is_zero_priced(item) {
+                if self.cfg.free_only && !(is_zero_priced(item) && is_chat_model(item)) {
                     return None;
                 }
                 let name = item
@@ -1680,6 +1689,14 @@ fn extract_api_error(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_filter_keeps_only_chat_models() {
+        assert!(is_chat_model(&json!({"id": "a", "type": "language"})));
+        assert!(is_chat_model(&json!({"id": "a"})));
+        assert!(!is_chat_model(&json!({"id": "a", "type": "transcription"})));
+        assert!(!is_chat_model(&json!({"id": "a", "type": "speech"})));
+    }
 
     #[test]
     fn zero_priced_detects_free_models_only() {
