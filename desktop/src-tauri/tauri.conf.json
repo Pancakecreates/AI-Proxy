@@ -29,6 +29,8 @@
     }
   },
   "bundle": {
+    "publisher": "Pancakecreates",
+    "copyright": "© 2026 Pancakecreates",
     "active": true,
     "targets": "all",
     "icon": [

@@ -473,7 +473,12 @@ fn copy_update_binary(source: &Path, target: &Path) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn write_registry_display_version(key: &windows_registry::Key, version: &str) -> Result<(), String> {
     key.set_string("DisplayVersion", version)
-        .map_err(|e| format!("Failed to update DisplayVersion: {e}"))
+        .map_err(|e| format!("Failed to update DisplayVersion: {e}"))?;
+    // Tauri derives the publisher from the identifier (com.pancakecreates.*),
+    // so installs made before the bundle set it explicitly show a lowercase
+    // name in Settings. Rewrite it on update; harmless when already correct.
+    let _ = key.set_string("Publisher", "Pancakecreates");
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
