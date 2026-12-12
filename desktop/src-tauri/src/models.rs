@@ -1333,6 +1333,7 @@ mod tests {
                 supported_efforts: efforts,
                 supported_speeds: vec![],
                 is_free: true,
+                context_inferred: false,
             }
         }
         let models = vec![
@@ -1629,6 +1630,7 @@ mod tests {
             supported_efforts: Vec::new(),
             supported_speeds: Vec::new(),
             is_free: false,
+                context_inferred: false,
         };
         let mut entries = vec![entry("auto", "Auto"), entry("auto", "Auto"), entry("gpt-5", "GPT-5")];
         dedupe_model_entries(&mut entries);
@@ -1658,6 +1660,7 @@ mod tests {
                 supported_efforts: efforts,
                 supported_speeds: vec![],
                 is_free: false,
+                context_inferred: false,
             }
         }
         let mut entries = vec![

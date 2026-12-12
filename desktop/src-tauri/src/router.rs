@@ -123,6 +123,21 @@ pub fn is_title_generation_request(req: &UnifiedTurnRequest) -> bool {
     texts.iter().any(|t| MARKERS.iter().any(|marker| t.contains(marker)))
 }
 
+/// Model slug without its provider prefix and free marker, used to share a
+/// context window between providers that publish the same model.
+fn context_slug(native_id: &str) -> String {
+    let mut slug = native_id.trim().to_lowercase();
+    if let Some(pos) = slug.rfind('/') {
+        slug = slug[pos + 1..].to_string();
+    }
+    for suffix in ["-free", ":free"] {
+        if let Some(stripped) = slug.strip_suffix(suffix) {
+            slug = stripped.to_string();
+        }
+    }
+    slug
+}
+
 pub fn is_model_disabled(settings: &AppSettings, m: &BackendModelEntry) -> bool {    settings.disabled_models.iter().any(|d| {
         d.eq_ignore_ascii_case(&m.qualified_id) || d.eq_ignore_ascii_case(&m.gateway_id)
     })
@@ -186,6 +201,7 @@ fn flex_catalog_entry(max_input_tokens: u64) -> BackendModelEntry {
         // (or to deliberately fast flash/lightning classes).
         supported_speeds: vec![SpeedMode::Standard, SpeedMode::Fast, SpeedMode::Ultrafast],
         is_free: true,
+        context_inferred: false,
     }
 }
 
@@ -1656,6 +1672,26 @@ impl BackendRouter {
         // Duplicates from the cache (ACP clients hand one model out across several
         // selection groups) are collapsed into name numbering, otherwise /v1/models gives
         // two identical ids with «#2» suffixes.
+        // Agents that expose no context metadata (OpenCode, Codex) borrow the
+        // window from a provider that reports it for the same model slug, e.g.
+        // opencode/subq-savant-1.4-free from subquadratic/subq-savant-1.4.
+        let mut by_slug: HashMap<String, u64> = HashMap::new();
+        for m in &all {
+            if !m.context_inferred && m.max_input_tokens > 0 {
+                by_slug.insert(context_slug(&m.native_id), m.max_input_tokens);
+            }
+        }
+        if !by_slug.is_empty() {
+            for m in all.iter_mut() {
+                if !m.context_inferred {
+                    continue;
+                }
+                if let Some(tokens) = by_slug.get(&context_slug(&m.native_id)) {
+                    m.max_input_tokens = *tokens;
+                }
+            }
+        }
+
         crate::models::dedupe_model_entries(&mut all);
         assign_unique_display_names(&mut all);
         all
@@ -2405,7 +2441,17 @@ mod tests {
             supported_efforts: vec![],
             supported_speeds: vec![],
             is_free: free,
+            context_inferred: false,
         }
+    }
+
+    #[test]
+    fn context_slug_matches_across_providers() {
+        assert_eq!(context_slug("opencode/subq-savant-1.4-free"), "subq-savant-1.4");
+        assert_eq!(context_slug("subquadratic/subq-savant-1.4"), "subq-savant-1.4");
+        assert_eq!(context_slug("nvidia/nemotron-3.5-lightning-free"), "nemotron-3.5-lightning");
+        assert_eq!(context_slug("gpt-6-luna"), "gpt-6-luna");
+        assert_eq!(context_slug("vendor/thing:free"), "thing");
     }
 
     #[test]

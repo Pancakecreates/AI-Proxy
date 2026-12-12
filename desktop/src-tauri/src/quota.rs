@@ -697,7 +697,7 @@ pub async fn run_acp_authenticate(
                         let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("Auth failed");
                         return Err(msg.to_string());
                     }
-                    return Ok("Login completed successfully".to_string());
+                    return Ok("Вход выполнен".to_string());
                 }
             }
         }
@@ -769,10 +769,10 @@ where
     for _ in 0..90 {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         if verify() {
-            return Ok("Login completed and confirmed".to_string());
+            return Ok("Вход выполнен и подтверждён".to_string());
         }
     }
-    Err("Login not confirmed: authorization file did not appear within 3 minutes. Complete the login in the opened terminal window and retry.".to_string())
+    Err("Вход не подтверждён: файл авторизации не появился за 3 минуты. Завершите вход в открытом окне терминала и повторите.".to_string())
 }
 
 pub async fn run_cli_login_command(

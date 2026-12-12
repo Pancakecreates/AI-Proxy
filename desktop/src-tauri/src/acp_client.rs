@@ -997,6 +997,7 @@ impl AcpBackend {
                     },
                     supported_speeds: m.supported_speeds.clone(),
                     is_free,
+                    context_inferred: true,
                 }
             })
             .collect();

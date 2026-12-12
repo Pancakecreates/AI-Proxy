@@ -486,6 +486,7 @@ impl ExternalBackend {
         name: String,
         model_desc: Option<&str>,
         ctx: u64,
+        ctx_inferred: bool,
         supported_efforts: Vec<ThoughtLevel>,
     ) -> BackendModelEntry {
         let gateway_id = external_gateway_model_id(&self.cfg.id, &id);
@@ -512,6 +513,7 @@ impl ExternalBackend {
             supported_efforts,
             supported_speeds: Vec::new(),
             is_free: false,
+            context_inferred: ctx_inferred,
         }
     }
 
@@ -532,7 +534,7 @@ impl ExternalBackend {
                 .to_string();
             let ctx = infer_max_input_tokens(&id);
             let efforts = crate::models::infer_external_efforts(&id, false);
-            out.push(self.build_entry(id, name, None, ctx, efforts));
+            out.push(self.build_entry(id, name, None, ctx, true, efforts));
         }
         out
     }
@@ -582,13 +584,16 @@ impl ExternalBackend {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&id)
                     .to_string();
-                let ctx = item
+                let advertised_ctx = item
                     .get("context_length")
                     .or_else(|| item.get("context_window"))
                     .or_else(|| item.get("max_input_tokens"))
                     .or_else(|| item.get("top_provider").and_then(|tp| tp.get("context_length")))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or_else(|| infer_max_input_tokens(&id));
+                    .and_then(|v| v.as_u64());
+                let (ctx, ctx_inferred) = match advertised_ctx {
+                    Some(v) => (v, false),
+                    None => (infer_max_input_tokens(&id), true),
+                };
                 let model_desc = item
                     .get("description")
                     .and_then(|v| v.as_str())
@@ -606,7 +611,7 @@ impl ExternalBackend {
                         })
                     });
                 let efforts = crate::models::infer_external_efforts(&id, supports_reasoning);
-                Some(self.build_entry(id, name, model_desc, ctx, efforts))
+                Some(self.build_entry(id, name, model_desc, ctx, ctx_inferred, efforts))
             })
             .collect();
 

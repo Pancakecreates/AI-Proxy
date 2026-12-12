@@ -661,6 +661,11 @@ pub struct BackendModelEntry {
     pub supported_efforts: Vec<ThoughtLevel>,
     pub supported_speeds: Vec<SpeedMode>,
     pub is_free: bool,
+    /// The context window came from a name heuristic rather than provider
+    /// metadata. Such entries borrow the real value from a provider that does
+    /// report it for the same model slug.
+    #[serde(default)]
+    pub context_inferred: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

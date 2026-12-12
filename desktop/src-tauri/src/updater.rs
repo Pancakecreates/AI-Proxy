@@ -200,10 +200,10 @@ pub async fn check_for_updates() -> Result<AppUpdateInfo, String> {
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("Failed to check for updates: {e}"))?;
+        .map_err(|e| format!("Не удалось проверить обновления: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("GitHub Releases responded with status {}", resp.status()));
+        return Err(format!("GitHub Releases ответил кодом {}", resp.status()));
     }
 
     let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -618,9 +618,9 @@ async fn download_expected_sha256(client: &reqwest::Client, url: &str) -> Result
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("Failed to download the checksum: {e}"))?
+        .map_err(|e| format!("Не удалось скачать контрольную сумму: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Failed to download the checksum: {e}"))?
+        .map_err(|e| format!("Не удалось скачать контрольную сумму: {e}"))?
         .text()
         .await
         .map_err(|e| format!("Failed to read the checksum: {e}"))?;

@@ -669,7 +669,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
         if let Some(usage) = crate::usage_api::fetch_codex_usage_direct(&home, proxy.as_deref(), usage_spoof_seed(&s, "codex").as_deref()).await {
             if usage.2.as_deref() == Some("__expired__") {
                 let mut r = crate::usage_api::codex_report_from_usage("codex", "Codex", (Vec::new(), None, None));
-                r.error = Some("Codex token has expired — log in again: codex login".to_string());
+                r.error = Some("Токен Codex протух — выполните вход заново: codex login".to_string());
                 reports.push(r);
             } else {
                 reports.push(crate::usage_api::codex_report_from_usage("codex", "Codex", usage));
@@ -689,7 +689,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
             if let Some(usage) = crate::usage_api::fetch_claude_usage_direct(&claude_dir, proxy.as_deref(), usage_spoof_seed(&s, "claude").as_deref()).await {
                 if usage.2.as_deref() == Some("__expired__") {
                     let mut r = crate::usage_api::claude_report_from_usage((Vec::new(), None, None));
-                    r.error = Some("Claude token has expired — log in again in Claude Code".to_string());
+                    r.error = Some("Токен Claude протух — выполните вход заново в Claude Code".to_string());
                     reports.push(r);
                 } else {
                     reports.push(crate::usage_api::claude_report_from_usage(usage));
@@ -771,11 +771,11 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 // Free plan: login is valid, but billing returns no windows at all.
                 // Previously this looked like "token expired" and was misleading.
                 r.error = Some(if tier.as_deref().map(|t| t.eq_ignore_ascii_case("free")).unwrap_or(false) {
-                    "Login completed (Free plan) — the free plan has no paid limit windows.".to_string()
+                    "Вход выполнен (тариф Free) — у бесплатного тарифа нет окон платных лимитов.".to_string()
                 } else if signed {
                     "No SuperGrok OAuth session found (API key is used or token is missing)".to_string()
                 } else {
-                    "Not logged in.".to_string()
+                    "Вход не выполнен.".to_string()
                 });
             }
             reports.push(r);
@@ -798,9 +798,9 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 checked_at: Utc::now().to_rfc3339(),
             };
             if r.windows.is_empty() && signed {
-                r.error = Some("Could not read Copilot quotas — check your login (gh auth login or copilot)".to_string());
+                r.error = Some("Не удалось прочитать квоты Copilot — проверьте вход (gh auth login или copilot)".to_string());
             } else if !signed {
-                r.error = Some("Not logged in.".to_string());
+                r.error = Some("Вход не выполнен.".to_string());
             }
             reports.push(r);
         }
@@ -818,9 +818,9 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 checked_at: Utc::now().to_rfc3339(),
             };
             if r.windows.is_empty() && signed {
-                r.error = Some("Could not read Kimi limits — the token may have expired.".to_string());
+                r.error = Some("Не удалось прочитать лимиты Kimi — возможно, токен протух.".to_string());
             } else if !signed {
-                r.error = Some("Login not performed.".to_string());
+                r.error = Some("Вход не выполнен.".to_string());
             }
             reports.push(r);
         }
@@ -860,7 +860,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                     "codex" => {
                         match crate::usage_api::fetch_codex_usage_direct(&profile_dir, proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
                             Some(usage) if usage.2.as_deref() == Some("__expired__") => {
-                                error = Some("Token has expired — log in again via the account.".to_string());
+                                error = Some("Токен протух — войдите заново через аккаунт.".to_string());
                             }
                             Some((w, plan, _)) => {
                                 windows = w;
@@ -869,7 +869,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                                 }
                             }
                             None => {
-                                error = Some("Usage API unavailable — check login.".to_string());
+                                error = Some("API лимитов недоступен — проверьте вход.".to_string());
                             }
                         }
                     }
@@ -892,13 +892,13 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                             if let Some(w) = crate::usage_api::fetch_kimi_usage_direct(&t, proxy.as_deref(), usage_spoof_seed(&s, &key).as_deref()).await {
                                 windows = w;
                             } else {
-                                error = Some("Failed to read limits — the token may have expired.".to_string());
+                                error = Some("Не удалось прочитать лимиты — возможно, токен протух.".to_string());
                             }
                         }
                     }
                     "devin" => {
                         if email.as_deref().map(str::trim).filter(|v| !v.is_empty()).is_none() {
-                            error = Some("To read limits, specify the account's email for Devin — CLI caches differ by email.".to_string());
+                            error = Some("Чтобы прочитать лимиты, укажите email аккаунта Devin — кэши CLI различаются по email.".to_string());
                         } else {
                             let extra = [crate::devin_status::profile_cache_dir(&profile_dir)];
                             if let Some(cache) = crate::devin_status::read_latest_status_cache(email.as_deref(), &extra) {
@@ -908,7 +908,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                                     label = format!("{label} · {tier}");
                                 }
                             } else {
-                                error = Some("Cache for this Devin account's limits not found yet — run its CLI.".to_string());
+                                error = Some("Кэш лимитов этого аккаунта Devin ещё не создан — запустите его CLI.".to_string());
                             }
                         }
                     }
@@ -1369,7 +1369,7 @@ pub async fn custom_acp_logout(
         .ok_or_else(|| "Agent not found".to_string())?
         .clone();
     if !crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
-        return Err("Exit is supported only for Kilo — for other agents use their CLI".to_string());
+        return Err("Выход поддерживается только для Kilo — для остальных используйте их CLI".to_string());
     }
     crate::kilo_auth::remove_credentials()?;
     // The running process still holds the now-deleted token in memory and
@@ -1463,7 +1463,7 @@ pub async fn regenerate_machine_ids(
 ) -> Result<usize, String> {
     let s = state.settings.read().await.clone();
     let Some(acc) = find_provider_account(&s, &provider, Some(&account_id)) else {
-        return Err("Account not found".into());
+        return Err("Аккаунт не найден".into());
     };
     if !acc.managed {
         return Err("Machine-id regeneration is only available for managed accounts".into());

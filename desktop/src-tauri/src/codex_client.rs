@@ -889,6 +889,7 @@ impl CodexBackend {
                     // ChatGPT-plan capacity is finite (weekly caps), not free:
                     // flex must treat it through the quota cost factor.
                     is_free: false,
+                    context_inferred: true,
                 }
             })
             .collect()
