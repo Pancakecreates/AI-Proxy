@@ -207,6 +207,31 @@ pub fn hidden_std_command(exe: &str) -> std::process::Command {
     cmd
 }
 
+/// Kills a spawned CLI together with everything it spawned. Agent processes
+/// start MCP servers (npx → cmd + node + conhost, uvx → python), and killing
+/// only the direct child leaves those grandchildren running forever — that is
+/// how a long-lived app accumulates hundreds of orphan processes. Windows has
+/// no process groups we can signal safely, so  walks the tree.
+pub async fn kill_process_tree(child: &mut tokio::process::Child) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(pid) = child.id() {
+            let mut cmd = tokio::process::Command::new("taskkill");
+            cmd.args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            let _ = cmd.status().await;
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 /// Human-actionable spawn error. Bare names that resolve to nothing almost
 /// always mean a missing runtime: npx → Node.js, uvx → uv/Python.
 pub fn spawn_hint(exe: &str) -> String {

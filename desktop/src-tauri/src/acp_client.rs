@@ -686,7 +686,7 @@ impl AcpBackend {
             st.stdin = None;
             st.initialized = false;
             if let Some(mut child) = st.child.take() {
-                let _ = child.kill().await;
+                crate::procenv::kill_process_tree(&mut child).await;
             }
         }
         self.sessions.lock().await.clear();
@@ -1597,7 +1597,7 @@ impl AcpBackend {
         st.stdin = None;
         st.initialized = false;
         if let Some(mut child) = st.child.take() {
-            let _ = child.kill().await;
+            crate::procenv::kill_process_tree(&mut child).await;
         }
     }
 }

@@ -194,8 +194,8 @@ impl AppState {
         let app_clone = app.clone();
         let log = self.log.clone();
         tokio::spawn(async move {
-            let models = router.warm_up(false).await;
-            log("info", "router", &format!("Warmup complete: {} models available", models.len()));
+            let models = router.warm_up_at_startup().await;
+            log("info", "router", &format!("Startup catalog ready: {} models available (agents start on demand)", models.len()));
             if let Some(h) = app_clone {
                 let _ = h.emit("proxy-status-updated", json!({ "modelsCount": models.len() }));
             }

@@ -1581,6 +1581,22 @@ impl BackendRouter {
         Ok(self.list_models().await)
     }
 
+    /// Startup warm-up that never spawns a CLI. Every ACP backend starts its
+    /// agent process, and that agent spawns the MCP servers from its own config,
+    /// so warming all backends at launch put dozens of node/python processes in
+    /// memory before the first request. External providers are plain HTTP, so
+    /// they are still refreshed; ACP/Codex stay cold until a request needs them
+    /// and serve the persisted catalog meanwhile.
+    pub async fn warm_up_at_startup(&self) -> Vec<BackendModelEntry> {
+        let snapshot = self.backends.read().await.clone();
+        for b in &snapshot {
+            if b.kind() == BackendKind::External {
+                let _ = b.warm_up(false).await;
+            }
+        }
+        self.list_models().await
+    }
+
     pub async fn list_models(&self) -> Vec<BackendModelEntry> {
         let snapshot = self.backends.read().await.clone();
         let cached_fallback = self.model_cache.read().await.clone();
