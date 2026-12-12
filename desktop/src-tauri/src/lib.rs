@@ -574,6 +574,7 @@ pub fn run() {
             commands::stop_chat_generation,
             commands::set_autostart,
             commands::get_autostart,
+            commands::repair_autostart,
             commands::hide_main_window,
             commands::show_main_window,
             commands::tray_content_size,

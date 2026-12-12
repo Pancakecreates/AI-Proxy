@@ -413,6 +413,11 @@ pub struct ExternalBackend {
     last_error: Arc<RwLock<Option<String>>>,
     warmup_lock: Arc<Mutex<()>>,
     in_flight: Arc<AtomicUsize>,
+    /// Models the gateway lists at zero price but refuses for this account
+    /// (Vercel answers 403 "Free tier users do not have access to this model").
+    /// The catalog carries no such flag, so the set is filled from real failures
+    /// and keeps the free filter honest on the next refresh.
+    free_blocked: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     reasoning_mem: Arc<std::sync::Mutex<ReasoningMem>>,
     conv_chains: Arc<std::sync::Mutex<ConvChains>>,
 }
@@ -433,6 +438,7 @@ impl ExternalBackend {
             last_error: Arc::new(RwLock::new(None)),
             warmup_lock: Arc::new(Mutex::new(())),
             in_flight: Arc::new(AtomicUsize::new(0)),
+            free_blocked: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             reasoning_mem: Arc::new(std::sync::Mutex::new(ReasoningMem::default())),
             conv_chains: Arc::new(std::sync::Mutex::new(ConvChains::default())),
         })
@@ -583,8 +589,15 @@ impl ExternalBackend {
                 if id.is_empty() {
                     return None;
                 }
-                if self.cfg.free_only && !(is_zero_priced(item) && is_chat_model(item)) {
-                    return None;
+                if self.cfg.free_only {
+                    let blocked = self
+                        .free_blocked
+                        .lock()
+                        .map(|set| set.contains(&id))
+                        .unwrap_or(false);
+                    if blocked || !(is_zero_priced(item) && is_chat_model(item)) {
+                        return None;
+                    }
                 }
                 let name = item
                     .get("display_name")
@@ -1033,6 +1046,13 @@ impl ExternalBackend {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::FORBIDDEN
+                && text.to_lowercase().contains("free tier")
+            {
+                if let Ok(mut set) = self.free_blocked.lock() {
+                    set.insert(native_model_id.to_string());
+                }
+            }
             let detail =
                 extract_api_error(&text).unwrap_or_else(|| text.chars().take(240).collect());
             return Err(format!("HTTP {status}: {detail}"));

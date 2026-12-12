@@ -1802,6 +1802,67 @@ pub async fn set_autostart(
     Ok(enabled)
 }
 
+/// Windows keeps the Run entry by the name used when it was first written and
+/// the Startup Apps switch by the same name in StartupApproved. An update that
+/// registers under a different capitalisation (ai proxy vs AI Proxy) leaves a
+/// ghost row and a path pointing at the previous version folder, so the entry
+/// looks broken in Settings. Rewrite the entry for the current executable and
+/// drop the stale duplicates.
+#[cfg(target_os = "windows")]
+fn repair_windows_autostart(app: &AppHandle) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const APPROVED_KEY: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_path = exe.to_string_lossy().to_string();
+
+    let run = CURRENT_USER.open(RUN_KEY).map_err(|e| e.to_string())?;
+    let names: Vec<String> = run
+        .values()
+        .map(|it| it.map(|(name, _)| name).collect())
+        .unwrap_or_default();
+    let mut stale: Vec<String> = Vec::new();
+    for name in names {
+        if !name.eq_ignore_ascii_case("ai proxy") {
+            continue;
+        }
+        let value = run.get_string(&name).unwrap_or_default();
+        if !value.contains(&exe_path) {
+            stale.push(name);
+        }
+    }
+    for name in &stale {
+        let _ = run.remove_value(name);
+        if let Ok(approved) = CURRENT_USER.open(APPROVED_KEY) {
+            let _ = approved.remove_value(name);
+        }
+    }
+
+    let mgr = app.autolaunch();
+    let _ = mgr.disable();
+    mgr.enable().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn repair_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if enabled {
+            repair_windows_autostart(&app)
+        } else {
+            app.autolaunch().disable().map_err(|e| e.to_string())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (&app, enabled);
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub async fn get_autostart(app: AppHandle) -> Result<bool, String> {
     app.autolaunch().is_enabled().map_err(|e| e.to_string())

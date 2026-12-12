@@ -124,6 +124,16 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
     }
   };
 
+  const autostartRepaired = useRef(false);
+  useEffect(() => {
+    if (!settings || autostartRepaired.current) return;
+    autostartRepaired.current = true;
+    // An update can leave the Windows Run entry pointing at the previous
+    // version folder, and a differently capitalised duplicate makes Settings
+    // show a ghost row. Rewrite it once per launch.
+    invoke("repair_autostart", { enabled: settings.autostartOs }).catch(() => {});
+  }, [settings]);
+
   useEffect(() => {
     loadAll();
     refreshQuotas().catch(() => {});
