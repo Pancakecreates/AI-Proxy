@@ -352,7 +352,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {(updateDownload?.downloading || updateDownload?.ready) && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--fg-muted)]">
-                  <span>{updateDownload.message}</span>
+                  <span>
+                    {updateDownload.ready
+                      ? t("Обновление скачано и готово к установке")
+                      : t("Скачивание обновления…")}
+                  </span>
                   <span>{Math.round(updateDownload.percent)}%</span>
                 </div>
                 <div className="progress-track">
