@@ -722,8 +722,32 @@ pub fn infer_model_line(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Explicit "1m"/"2m"/"4m" tokens win over the vendor heuristics: catalogues
+/// like the Vercel gateway ship 4M-context models, and ACP agents expose no
+/// metadata at all, so the name is the only signal available.
+fn explicit_context_marker(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    for (needle, tokens) in [("4m", 4_000_000u64), ("2m", 2_000_000), ("1m", 1_000_000)] {
+        let mut from = 0;
+        while let Some(pos) = text[from..].find(needle) {
+            let i = from + pos;
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let after = i + needle.len();
+            let after_ok = after >= text.len() || !bytes[after].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                return Some(tokens);
+            }
+            from = i + 1;
+        }
+    }
+    None
+}
+
 pub fn infer_max_input_tokens(id: &str) -> u64 {
     let lower = id.to_lowercase();
+    if let Some(tokens) = explicit_context_marker(&lower) {
+        return tokens;
+    }
     if lower.ends_with("-1m")
         || lower.contains("gemini")
         || lower.contains("deepseek")
@@ -1525,6 +1549,21 @@ mod tests {
         assert_eq!(normalize_tier_display_name("Claude Opus 4.6"), "Claude Opus 4.6");
         assert_eq!(normalize_tier_display_name("GPT-5.4"), "GPT-5.4");
         assert_eq!(normalize_tier_display_name("  Opus 4.6  "), "Claude Opus 4.6");
+    }
+
+    #[test]
+    fn explicit_context_markers_beat_vendor_heuristics() {
+        // Gateway catalogues ship 4M models; ACP agents give no metadata, so the
+        // name is the only signal.
+        assert_eq!(infer_max_input_tokens("subquadratic/subq-savant-1.4 4M"), 4_000_000);
+        assert_eq!(infer_max_input_tokens("vendor/thing-4m"), 4_000_000);
+        assert_eq!(infer_max_input_tokens("vendor/thing 2M context"), 2_000_000);
+        // "1mb"/"4ms" must not be read as context sizes.
+        assert_eq!(infer_max_input_tokens("vendor/model-1mb"), 262_144);
+        assert_eq!(infer_max_input_tokens("vendor/model-4ms"), 262_144);
+        // Existing vendor heuristics still apply.
+        assert_eq!(infer_max_input_tokens("gemini-4-argon"), 1_000_000);
+        assert_eq!(infer_max_input_tokens("gpt-6-luna"), 400_000);
     }
 
     #[test]

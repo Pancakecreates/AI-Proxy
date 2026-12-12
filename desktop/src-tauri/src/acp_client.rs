@@ -988,7 +988,7 @@ impl AcpBackend {
                     native_id: m.id.clone(),
                     qualified_id,
                     brand: infer_model_brand(&m.id, self.cfg.kind).to_string(),
-                    max_input_tokens: infer_max_input_tokens(&m.id),
+                    max_input_tokens: infer_max_input_tokens(&format!("{} {}", m.id, m.name)),
                     max_tokens: 64_000,
                     supported_efforts: if m.supported_efforts.is_empty() {
                         thought_levels.clone()

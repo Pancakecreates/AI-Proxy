@@ -98,7 +98,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ models, settings, onSave
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>{t("Модель")}</th>
+                  <th className="w-[44%]">{t("Модель")}</th>
                   <th>{t("Провайдер")}</th>
                   <th>{t("ID для API")}</th>
                   <th className="text-right">{t("Контекст")}</th>
@@ -115,14 +115,14 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ models, settings, onSave
                 ) : (
                   filtered.map((m) => (
                     <tr key={m.qualifiedId} className={isDisabled(m) ? "opacity-45" : undefined}>
-                      <td>
+                      <td className="max-w-0">
                         <div className="flex items-center gap-2.5">
                           <BrandIcon brand={m.brand} size={18} />
                           <div className="min-w-0">
-                            <div className="truncate text-[12px] font-medium text-[var(--fg)]">
+                            <div className="truncate text-[12px] font-medium text-[var(--fg)]" title={m.displayName}>
                               {m.displayName}
                             </div>
-                            <div className="truncate text-[11px] text-[var(--fg-subtle)]">
+                            <div className="truncate text-[11px] text-[var(--fg-subtle)]" title={m.description}>
                               {m.description}
                             </div>
                             {m.supportedEfforts.length > 0 && (

@@ -882,7 +882,7 @@ impl CodexBackend {
                     native_id: m.id.clone(),
                     qualified_id: qid,
                     brand: "openai".to_string(),
-                    max_input_tokens: infer_max_input_tokens(&m.id),
+                    max_input_tokens: infer_max_input_tokens(&format!("{} {}", m.id, m.name)),
                     max_tokens: 64_000,
                     supported_efforts: m.supported_efforts.clone(),
                     supported_speeds: m.supported_speeds.clone(),
