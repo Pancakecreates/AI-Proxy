@@ -330,7 +330,7 @@ fn is_version_dir_name(raw: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn exe_is_inside_version_dir(exe: &Path) -> bool {
+pub(crate) fn exe_is_inside_version_dir(exe: &Path) -> bool {
     let Some(version_dir) = exe.parent() else {
         return false;
     };

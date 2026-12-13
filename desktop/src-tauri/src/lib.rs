@@ -240,6 +240,16 @@ pub fn run() {
     let app_handle_slot: Arc<StdRwLock<Option<AppHandle>>> = Arc::new(StdRwLock::new(None));
 
     tauri::Builder::default()
+        // Registered before the other plugins: a second launch (for example the
+        // published Update exe, which is just the app binary renamed) focuses
+        // the running window and exits instead of starting a twin.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),

@@ -1816,6 +1816,11 @@ fn repair_windows_autostart(app: &AppHandle) -> Result<(), String> {
         r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // A downloaded Update exe (the app binary renamed) can be run from anywhere.
+    // Rewriting autostart from such a copy would point Windows at Downloads.
+    if !crate::updater::exe_is_inside_version_dir(&exe) {
+        return Ok(());
+    }
     let exe_path = exe.to_string_lossy().to_string();
 
     let run = CURRENT_USER.open(RUN_KEY).map_err(|e| e.to_string())?;
