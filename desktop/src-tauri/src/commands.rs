@@ -1829,14 +1829,22 @@ fn repair_windows_autostart(app: &AppHandle) -> Result<(), String> {
         .map(|it| it.map(|(name, _)| name).collect())
         .unwrap_or_default();
     let mut stale: Vec<String> = Vec::new();
+    let mut current: Option<String> = None;
     for name in names {
         if !name.eq_ignore_ascii_case("ai proxy") {
             continue;
         }
         let value = run.get_string(&name).unwrap_or_default();
-        if !value.contains(&exe_path) {
+        if value.contains(&exe_path) {
+            current = Some(name);
+        } else {
             stale.push(name);
         }
+    }
+    // Nothing to do on the normal path: rewriting the Run key on every launch is
+    // both pointless and extra registry churn for behavioural heuristics.
+    if stale.is_empty() && current.as_deref() == Some("ai proxy") {
+        return Ok(());
     }
     for name in &stale {
         let _ = run.remove_value(name);

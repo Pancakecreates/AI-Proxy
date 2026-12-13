@@ -145,19 +145,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $outExe = Join-Path (Get-Location) "AI-Proxy-Setup-$ver-x64.exe"
           Copy-Item "installer/target/release/ai-proxy-setup.exe" $outExe -Force
-          $updateExe = Join-Path (Get-Location) "AI-Proxy-Update-$ver-x64.exe"
-          Copy-Item "src-tauri/target/release/ai-proxy-desktop.exe" $updateExe -Force
-          $updateHash = (Get-FileHash $updateExe -Algorithm SHA256).Hash.ToLowerInvariant()
-          [System.IO.File]::WriteAllText("$updateExe.sha256", $updateHash)
-          # Compressed update package: the in-app updater prefers it over the
-          # plain exe (roughly half the download). The plain exe stays published
-          # so updaters from 0.6.x-0.7.x releases keep finding their asset.
+          # Only the compressed package is published. A plain copy of the app
+          # binary under an Update-* name is the same executable renamed, which
+          # antivirus heuristics flag and which users could launch as a second
+          # copy. Updaters from 0.6.x-0.7.x looked for that file; they are left
+          # behind deliberately.
           $updateZip = Join-Path (Get-Location) "AI-Proxy-Update-$ver-x64.zip"
           Compress-Archive -Path "src-tauri/target/release/ai-proxy-desktop.exe" -DestinationPath $updateZip -Force -CompressionLevel Optimal
           $zipHash = (Get-FileHash $updateZip -Algorithm SHA256).Hash.ToLowerInvariant()
           [System.IO.File]::WriteAllText("$updateZip.sha256", $zipHash)
           Pop-Location
-          gh release upload "v$ver" $outExe $updateExe "$updateExe.sha256" $updateZip "$updateZip.sha256" --clobber
+          gh release upload "v$ver" $outExe $updateZip "$updateZip.sha256" --clobber
 
   build-macos:
     needs: create-release
