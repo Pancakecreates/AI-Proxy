@@ -1313,9 +1313,9 @@ base_url = "https://api.example.com/v1"
                 done_tx: Some(tx),
             },
         );
-        // Two commentary items — these are two different agent statuses. Previously their
-        // deltas were glued together without any separator («there. There is a folder»),
-        // and the client's markdown could no longer break them apart.
+        // Two commentary items are two different agent statuses. Their deltas need
+        // a separator, or the client's markdown cannot break them apart
+        // («there. There is a folder»).
         backend
             .handle_incoming(json!({
                 "method": "item/started",

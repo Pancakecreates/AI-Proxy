@@ -302,7 +302,7 @@ export const Select: React.FC<SelectProps> = ({
         aria-controls={open ? listId.current : undefined}
         onClick={() => (open ? close() : openMenu())}
         onKeyDown={onButtonKeyDown}
-        className={`inline-flex h-7.5 w-full items-center justify-between gap-2 rounded-[6px] border border-transparent bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--fg)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:hover:bg-[var(--bg-subtle)] ${buttonClassName}`}
+        className={`inline-flex h-7.5 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] border border-transparent bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--fg)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-[var(--bg-subtle)] ${buttonClassName}`}
       >
         <span className={`truncate ${selected ? "" : "text-[var(--fg-subtle)]"}`}>
           {selected ? selected.label : resolvedPlaceholder}

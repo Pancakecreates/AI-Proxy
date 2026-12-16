@@ -34,6 +34,11 @@ const BRAND_FILES: Record<string, { src: string; ink?: boolean }> = {
   "z-ai": { src: "/brands/glm.svg", ink: true },
   openrouter: { src: "/brands/openrouter.svg", ink: true },
   tokenrouter: { src: "/brands/tokenrouter.svg", ink: true },
+  gitlab: { src: "/brands/gitlab.svg" },
+  vercel: { src: "/brands/vercel.svg", ink: true },
+  hermes: { src: "/brands/hermes.svg" },
+  server: { src: "/brands/server.svg" },
+  agent: { src: "/brands/agent.svg" },
 };
 
 const FALLBACK_TINTS: Record<string, { bg: string; fg: string }> = {
@@ -69,6 +74,11 @@ export function resolveBackendBrand(kind: string, ...hints: Array<string | null 
       }
     }
   }
+
+  // Unknown third-party provider or ACP agent: show a generic glyph that
+  // fits the kind instead of the spark placeholder.
+  if (normalizedKind === "external") return "server";
+  if (normalizedKind === "custom" || normalizedKind === "acp") return "agent";
 
   return normalizedKind || kind;
 }

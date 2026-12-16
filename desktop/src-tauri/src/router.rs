@@ -433,14 +433,13 @@ fn effort_scale_rank(level: ThoughtLevel) -> usize {
 }
 
 /// On a truly-free model, saving reasoning tokens is pointless — the marginal
-/// price is zero, and a hard task at low effort noticeably gets dumber. Hence
-/// a hard task (classifier → High) raises reasoning to that model's maximum, but only raises: explicitly high effort is not lowered, and when the client's thinking is disabled there is no escalation at all. For paid and quota-based
-/// that model, but only raises: explicit high effort is not lowered, and with
-/// client thinking disabled there is no escalation at all. For paid and quota-
-/// models the requested level is preserved — reasoning there costs real
-/// resources. A model without effort-adjustment support (empty supported_efforts:
-/// copilot.auto, OpenCode free pool) has nowhere to escalate — hand it
-/// the level anyway goes nowhere, and the log would lie about «thinking max».
+/// price is zero, and a hard task at low effort noticeably gets dumber. So the
+/// classifier's High raises the effort to that model's maximum, but never
+/// lowers it, and with client thinking disabled there is no escalation at all.
+/// Paid and quota-based models keep the requested level — reasoning there costs
+/// real resources. A model without effort support (empty supported_efforts:
+/// copilot.auto, the OpenCode free pool) has nowhere to escalate to, so the
+/// log must not claim «thinking max» where nothing changed.
 fn escalate_effort_for_free_complex_task(
     effort: Option<ThoughtLevel>,
     classified: ThoughtLevel,
@@ -574,6 +573,18 @@ fn is_trivial_smalltalk(prompt: &str) -> bool {
     !words.is_empty() && words.iter().all(|w| WORDS.contains(w))
 }
 
+/// Keyword match on word starts: «test» must not fire on «latest», while
+/// «debug» still matches «debugging». Keywords carrying punctuation
+/// (multi-word phrases, «end-to-end», «one-liner») match as substrings.
+fn mentions_keyword(prompt: &str, keyword: &str) -> bool {
+    if keyword.chars().any(|c| !c.is_alphanumeric()) {
+        return prompt.contains(keyword);
+    }
+    prompt
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.starts_with(keyword))
+}
+
 fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
     let Some(req) = request else {
         return ThoughtLevel::Medium;
@@ -602,24 +613,22 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
     const COMPLEX: &[&str] = &[
         "architecture",
         "refactor",
-        "refactor",
+        "redesign",
         "design",
-        "debug",
         "debug",
         "why it doesn't work",
         "fix the bug",
         "find the cause",
         "optimize",
         "secure",
+        "insecure",
         "migration",
         "test",
+        "untested",
         "implement",
-        "architecture",
-        "refactor",
         "root cause",
         "security",
         "performance",
-        "migration",
         "end-to-end",
         "concurrency",
         "race condition",
@@ -634,9 +643,6 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
         "what is",
         "how much will it be",
         "typo",
-        "rename",
-        "translate",
-        "reformat",
         "one-liner",
         "summarize",
         "shorten",
@@ -652,10 +658,10 @@ fn classify_flex_task(request: Option<&UnifiedTurnRequest>) -> ThoughtLevel {
     if is_trivial_smalltalk(&prompt) {
         return ThoughtLevel::Low;
     }
-    if multi_turn || total_chars > 4_000 || COMPLEX.iter().any(|k| prompt.contains(k)) {
+    if multi_turn || total_chars > 4_000 || COMPLEX.iter().any(|k| mentions_keyword(&prompt, k)) {
         return ThoughtLevel::High;
     }
-    if total_chars < 1_200 && SIMPLE.iter().any(|k| prompt.contains(k)) {
+    if total_chars < 1_200 && SIMPLE.iter().any(|k| mentions_keyword(&prompt, k)) {
         return ThoughtLevel::Low;
     }
     ThoughtLevel::Medium
@@ -939,9 +945,7 @@ fn flex_conversation_key(req: &UnifiedTurnRequest) -> Option<String> {
 }
 
 fn model_cache_path() -> std::path::PathBuf {
-    crate::discovery::openbot_app_data_dir()
-        .join("OpenBot")
-        .join("model-cache.json")
+    crate::discovery::ai_proxy_data_dir().join("model-cache.json")
 }
 
 fn load_model_cache() -> HashMap<String, Vec<BackendModelEntry>> {
@@ -1322,6 +1326,11 @@ impl BackendRouter {
             let exe = resolve_runtime_executable("grok", &["grok"], s.grok_path.as_deref());
             let mut env = HashMap::new();
             env.insert("GROK_OAUTH2_REFERRER".into(), Some("openbot".into()));
+            if std::env::var("GROK_MCP_STARTUP_TIMEOUT_SECS").map(|v| v.trim().is_empty()).unwrap_or(true)
+                && std::env::var("MCP_TIMEOUT").map(|v| v.trim().is_empty()).unwrap_or(true)
+            {
+                env.insert("GROK_MCP_STARTUP_TIMEOUT_SECS".into(), Some("60".into()));
+            }
             let mut auth_methods = Vec::new();
             if let Some(key) = s.xai_api_key.as_deref().map(|k| k.trim()).filter(|k| !k.is_empty()) {
                 env.insert("XAI_API_KEY".into(), Some(key.to_string()));
@@ -1504,6 +1513,35 @@ impl BackendRouter {
             });
         }
 
+        if s.enable_claude {
+            let exe = crate::discovery::resolve_claude_acp_executable(s.claude_path.as_deref());
+            let via_npx = exe
+                .as_deref()
+                .map(|e| {
+                    let lower = e.to_lowercase();
+                    lower.ends_with("npx") || lower.ends_with("npx.cmd") || lower.ends_with("npx.exe")
+                })
+                .unwrap_or(false);
+            let args = if via_npx {
+                vec!["-y".into(), crate::discovery::CLAUDE_ACP_NPX_PACKAGE.into()]
+            } else {
+                Vec::new()
+            };
+            push_acp(&mut next, &self.settings, &self.log, &s, exe, AcpBase {
+                provider: "claude",
+                kind: BackendKind::Claude,
+                label: "Claude Code",
+                args,
+                env: HashMap::new(),
+                auth: Vec::new(),
+                close_session: false,
+                close_force: false,
+                prefix: "claude.",
+                desc: "Claude Code",
+                opencode_filter: None,
+            });
+        }
+
         let kilo_filter = s.kilo_filter;
         for custom in s.custom_acp_agents.into_iter().filter(|c| c.enabled && !c.command.trim().is_empty()) {
             next.push(build_custom_acp_backend(custom, kilo_filter, &self.settings, &self.log));
@@ -1566,10 +1604,10 @@ impl BackendRouter {
     }
 
     pub async fn warm_up(&self, force: bool) -> Vec<BackendModelEntry> {
-        // No skip-when-non-empty fast path here: it used to leave cold backends
-        // un-warmed forever whenever at least one backend already had models.
-        // Warm backends return from their own cache instantly, so iterating
-        // them all is cheap; the lock only prevents concurrent stampedes.
+        // No skip-when-non-empty fast path: it leaves cold backends un-warmed
+        // whenever any other backend already had models. Warm backends answer
+        // from their own cache and cost nothing, and the lock only prevents
+        // concurrent stampedes.
         let _lock = self.warmup_lock.lock().await;
         let snapshot = self.backends.read().await.clone();
         let tasks = snapshot.iter().map(|b| async move {
@@ -1912,6 +1950,9 @@ impl BackendRouter {
         let models = self.list_models().await;
         models
             .into_iter()
+            // Flex is a meta-model that is free only in name: its own routing can
+            // pick a paid backend, which is exactly what this setting avoids.
+            .filter(|m| m.backend_kind != BackendKind::Flex)
             .find(|m| m.is_free && !is_model_disabled(&settings, m))
             .map(|m| m.qualified_id)
     }

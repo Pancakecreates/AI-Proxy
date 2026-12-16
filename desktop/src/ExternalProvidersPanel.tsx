@@ -729,7 +729,7 @@ export const ProviderPathProbe: React.FC<{ providerKey: string; proxyUrl: string
         className={cn(base, "bg-[var(--success-soft)] text-[var(--success)]")}
         title={t("Хост провайдера доступен {via}{country} — ответ за {latency} мс{ip}. Нажмите, чтобы перепроверить.", {
           via,
-          country: state.country ? `, выход: ${state.country}` : "",
+          country: state.country ? t(", выход: {country}", { country: state.country }) : "",
           latency: state.latencyMs,
           ip: state.ip ? `, IP ${state.ip}` : "",
         })}
@@ -747,7 +747,7 @@ export const ProviderPathProbe: React.FC<{ providerKey: string; proxyUrl: string
         className={cn(base, "bg-[var(--danger-soft)] text-[var(--danger)]")}
         title={t("Провайдер отвечает региональной блокировкой {via}{country} — нужен прокси другой страны. Нажмите, чтобы перепроверить.", {
           via,
-          country: state.country ? `, выход: ${state.country}` : "",
+          country: state.country ? t(", выход: {country}", { country: state.country }) : "",
         })}
       >
         <AlertCircle size={10} />

@@ -25,7 +25,7 @@ const CLIENT_CAPABILITIES = {
   terminal: false,
 } as const;
 
-/// Пока инструмент выполняется (сборка, тесты), агент законно молчит.
+// While a tool runs (a build, a test suite) the agent is legitimately silent.
 const TOOL_IDLE_FLOOR_MS = 30 * 60_000;
 
 export class AcpRpcError extends Error {
@@ -414,16 +414,30 @@ export class AcpClient extends EventEmitter<AcpClientEvents> {
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<AcpPromptResult> {
     await this.ensureReady();
-    return (await this.request(
-      "session/prompt",
-      { sessionId, prompt: promptBlocks },
-      options.timeoutMs ?? this.#config.requestTimeoutMs,
-      options.signal,
-      true,
-    )) as unknown as AcpPromptResult;
+    try {
+      return (await this.request(
+        "session/prompt",
+        { sessionId, prompt: promptBlocks },
+        options.timeoutMs ?? this.#config.requestTimeoutMs,
+        options.signal,
+        true,
+      )) as unknown as AcpPromptResult;
+    } finally {
+      // A turn that ends without a terminal tool_call_update would otherwise
+      // keep the idle floor raised for every later prompt.
+      this.#clearRunningTools(sessionId);
+    }
+  }
+
+  #clearRunningTools(sessionId: string): void {
+    const prefix = `${sessionId}\u0000`;
+    for (const key of this.#runningTools) {
+      if (key.startsWith(prefix)) this.#runningTools.delete(key);
+    }
   }
 
   async cancel(sessionId: string): Promise<void> {
+    this.#clearRunningTools(sessionId);
     if (!this.isReady) return;
     const child = this.#proc;
     if (!child || child.exitCode !== null || !child.stdin.writable) return;

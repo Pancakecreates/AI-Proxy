@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { AcpClient } from "./acp-client.js";
@@ -395,13 +396,19 @@ async function main(): Promise<void> {
   }
 
   let shuttingDown = false;
+  const closeServer = (s: Server) =>
+    new Promise<void>((resolve) => {
+      s.close(() => resolve());
+      // Open SSE turns never close on their own, and close() waits for them.
+      s.closeAllConnections?.();
+    });
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log("\nShutting down...");
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closeServer(server);
     if (openaiServer) {
-      await new Promise<void>((resolve) => openaiServer!.close(() => resolve()));
+      await closeServer(openaiServer);
     }
     await router.shutdown();
     process.exit(0);

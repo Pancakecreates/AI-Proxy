@@ -67,7 +67,7 @@ fn download_lock() -> &'static tokio::sync::Mutex<()> {
     DOWNLOAD_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-fn parse_semver_tuple(raw: &str) -> (u64, u64, u64, bool) {
+pub(crate) fn parse_semver_tuple(raw: &str) -> (u64, u64, u64, bool) {
     let cleaned = raw.trim().trim_start_matches(['v', 'V']);
     let (core, is_pre) = match cleaned.split_once('-') {
         Some((a, _)) => (a, true),

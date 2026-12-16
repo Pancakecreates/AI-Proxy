@@ -15,7 +15,7 @@ const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
 const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
 
-// ---------- helpers ----------
+// helpers
 
 fn b64url_decode(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
@@ -98,7 +98,7 @@ fn parse_reset_value(v: Option<&Value>) -> Option<String> {
     }
 }
 
-// ---------- Codex ----------
+// Codex
 
 struct CodexTokens {
     access_token: String,
@@ -213,7 +213,7 @@ fn jwt_account_id(token: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-// ---------- Claude ----------
+// Claude
 
 struct ClaudeOauth {
     access_token: String,
@@ -392,7 +392,7 @@ pub fn claude_oauth_present(config_dir: &Path) -> bool {
     read_claude_oauth(config_dir).is_some()
 }
 
-// ---------- reports ----------
+// reports
 
 pub fn codex_report_from_usage(
     account_key: &str,
@@ -553,7 +553,7 @@ mod tests {
     }
 }
 
-// ---------- GitHub Copilot ----------
+// GitHub Copilot
 
 /// GET https://api.github.com/copilot_internal/user — Copilot quota snapshots.
 pub fn parse_copilot_usage(payload: &Value) -> (Vec<QuotaWindowInfo>, Option<String>) {
@@ -664,7 +664,7 @@ pub fn resolve_copilot_token(copilot_home: Option<&Path>) -> Option<String> {
     None
 }
 
-// ---------- Kimi ----------
+// Kimi
 
 /// GET https://api.kimi.com/coding/v1/usages — Kimi for Coding limits.
 pub fn parse_kimi_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
@@ -734,8 +734,23 @@ pub fn parse_kimi_usage(payload: &Value) -> Vec<QuotaWindowInfo> {
 }
 
 pub fn read_kimi_token(kimi_home: &Path) -> Option<String> {
-    for rel in ["credentials/kimi-code.json", "kimi-code.json", "credentials.json"] {
-        if let Ok(raw) = std::fs::read_to_string(kimi_home.join(rel)) {
+    let mut candidates: Vec<std::path::PathBuf> = ["credentials/kimi-code.json", "kimi-code.json", "credentials.json"]
+        .iter()
+        .map(|rel| kimi_home.join(rel))
+        .collect();
+    // The CLI writes the credentials file per environment:
+    // credentials/kimi-code-env-<hash>.json. Sorted so the pick is stable.
+    if let Ok(entries) = std::fs::read_dir(kimi_home.join("credentials")) {
+        let mut extra: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        extra.sort();
+        candidates.extend(extra);
+    }
+    for path in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
                 for key in ["access_token", "accessToken", "token", "api_key", "key"] {
                     if let Some(t) = v.get(key).and_then(|t| t.as_str()) {
@@ -774,7 +789,7 @@ pub async fn fetch_kimi_usage_direct(
     Some(windows)
 }
 
-// ---------- Grok ----------
+// Grok
 
 pub struct GrokCred {
     pub key: String,

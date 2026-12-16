@@ -25,10 +25,12 @@ function readJsonBody<T>(req: IncomingMessage): Promise<T> {
     let total = 0;
 
     req.on("data", (chunk: Buffer) => {
+      if (total > MAX_BODY_BYTES) return;
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
+        // Do not destroy the socket here: the handler still has to write the
+        // 413, and a destroyed socket turns it into ECONNRESET on the client.
         rejectPromise(new HttpPayloadError(413, "Request body too large."));
-        req.destroy();
         return;
       }
       chunks.push(chunk);

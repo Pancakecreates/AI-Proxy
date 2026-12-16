@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -63,14 +63,14 @@ const CLI_PROXY_PROVIDERS: { key: string; label: string; brand: string }[] = [
   { key: "devin", label: "Devin", brand: "devin" },
   { key: "antigravity", label: "Antigravity", brand: "gemini" },
   { key: "opencode", label: "OpenCode", brand: "opencode" },
-  { key: "grok", label: "Grok", brand: "grok" },
+  { key: "grok", label: "Grok Build", brand: "grok" },
   { key: "codex", label: "Codex", brand: "openai" },
   { key: "copilot", label: "GitHub Copilot", brand: "copilot" },
-  { key: "cursor", label: "Cursor", brand: "cursor" },
   { key: "cline", label: "Cline", brand: "cline" },
   { key: "mistral", label: "Mistral Vibe", brand: "mistral" },
   { key: "kimi", label: "Kimi", brand: "kimi" },
   { key: "hermes", label: "Hermes", brand: "hermes" },
+  { key: "claude", label: "Claude Code", brand: "claude" },
   { key: "custom", label: "Custom ACP", brand: "custom" },
 ];
 
@@ -567,7 +567,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ]}
                 />
               </Field>
-              <Field label="Devin process model">
+              <Field label={t("Модель процесса Devin")}>
                 <Select
                   value={draft.processModel}
                   onChange={(v) => setDraft({ ...draft, processModel: v as ProcessModel })}
@@ -799,6 +799,8 @@ const ModelMapEditor: React.FC<{
     Object.keys(map).sort().map((k) => `${k} = ${map[k]}`).join("\n");
   const [text, setText] = useState(() => serialize(value));
   const [invalidCount, setInvalidCount] = useState(0);
+  const textRef = useRef(text);
+  textRef.current = text;
 
   const parse = (raw: string): { map: Record<string, string>; invalid: number } => {
     const map: Record<string, string> = {};
@@ -815,6 +817,17 @@ const ModelMapEditor: React.FC<{
     }
     return { map, invalid };
   };
+
+  // The settings draft can be replaced from outside (Reset, reload): the text
+  // area has to follow the incoming map instead of keeping its own copy.
+  useEffect(() => {
+    const incoming = serialize(value);
+    if (incoming !== serialize(parse(textRef.current).map)) {
+      setText(incoming);
+      setInvalidCount(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
 
   return (
     <div className="border-t pt-3">

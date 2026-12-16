@@ -24,9 +24,7 @@ const MAX_HEAD_BYTES: usize = 64 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-// ---------------------------------------------------------------------------
 // Routing rules
-// ---------------------------------------------------------------------------
 
 /// `*.example.com` covers the domain itself and all subdomains; exact pattern —
 /// only exact host. Case and trailing dot are insignificant.
@@ -70,9 +68,7 @@ pub fn decide_route(rules: &[RouteRule], host: &str, default_action: RouteAction
     best.map(|r| r.action).unwrap_or(default_action)
 }
 
-// ---------------------------------------------------------------------------
 // Upstream proxy
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Upstream {
@@ -183,9 +179,7 @@ pub fn parse_upstream(url: &str) -> Result<Upstream, String> {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Setting up tunnels
-// ---------------------------------------------------------------------------
 
 async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, String> {
     tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
@@ -378,9 +372,7 @@ pub async fn open_tunnel(
     }
 }
 
-// ---------------------------------------------------------------------------
 // Configuration and server
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 pub struct ForwardProxyConfig {
@@ -522,9 +514,7 @@ async fn handle_connection(
     }
 }
 
-// ---------------------------------------------------------------------------
 // HTTP inbound (CONNECT and plain-HTTP forwarding)
-// ---------------------------------------------------------------------------
 
 fn parse_host_port(authority: &str, default_port: u16) -> Result<(String, u16), String> {
     split_host_port(authority, default_port)
@@ -677,9 +667,7 @@ async fn handle_connect_method(
     }
 }
 
-// ---------------------------------------------------------------------------
 // SOCKS5 input
-// ---------------------------------------------------------------------------
 
 async fn socks5_reply(client: &mut TcpStream, code: u8) {
     // BND.ADDR=0.0.0.0:0 — clients don't check it for CONNECT.
@@ -758,9 +746,7 @@ async fn handle_socks5_client(
     }
 }
 
-// ---------------------------------------------------------------------------
 // Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

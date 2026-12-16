@@ -19,7 +19,7 @@ import type {
   TurnResult,
 } from "./types.js";
 
-/// Пока инструмент выполняется (сборка, тесты), Codex законно молчит.
+// While a tool runs (a build, a test suite) Codex is legitimately silent.
 const TOOL_IDLE_FLOOR_MS = 30 * 60_000;
 
 interface CodexPendingCall {

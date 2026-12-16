@@ -569,6 +569,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::regenerate_api_key,
+            commands::write_gateway_config,
             commands::detect_runtimes,
             commands::download_provider_runtime,
             commands::get_acp_registry,

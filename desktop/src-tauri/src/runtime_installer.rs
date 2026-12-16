@@ -1,4 +1,4 @@
-use crate::discovery::openbot_app_data_dir;
+use crate::discovery::ai_proxy_data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
@@ -220,8 +220,7 @@ pub async fn install_provider_runtime(
 ) -> Result<String, String> {
     let spec = spec_for_provider(provider)?;
     let plat = platform_key();
-    let target_root = openbot_app_data_dir()
-        .join("OpenBot")
+    let target_root = ai_proxy_data_dir()
         .join("provider-runtimes")
         .join(provider)
         .join(plat)

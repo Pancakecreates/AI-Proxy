@@ -3,6 +3,7 @@ import type {
   BackendHealthStatus,
   CustomAcpAgentConfig,
 } from "./types";
+import { resolveBackendBrand } from "./BrandIcon";
 
 export interface ResolvedAccountInfo {
   brand: string;
@@ -23,6 +24,7 @@ const PROVIDER_META: Record<string, { brand: string; name: string }> = {
   mistral: { brand: "mistral", name: "Mistral Vibe" },
   kimi: { brand: "kimi", name: "Kimi" },
   hermes: { brand: "hermes", name: "Hermes" },
+  claude: { brand: "claude", name: "Claude Code" },
 };
 
 function inferBackendKeyFromModel(model?: string | null): string | null {
@@ -93,7 +95,7 @@ export function resolveAccountInfo(params: {
     const custom = customAcpAgents.find((c) => c.id === id);
     const live = backends.find((b) => b.key === key);
     return {
-      brand: "custom",
+      brand: resolveBackendBrand("custom", custom?.name, custom?.id, live?.label, live?.executable),
       title: custom?.name || accountLabel || live?.label || id,
       subtitle: "Custom ACP",
       key,
@@ -114,7 +116,7 @@ export function resolveAccountInfo(params: {
 
   const live = backends.find((b) => b.key === key);
   return {
-    brand: live?.kind ?? "custom",
+    brand: live ? resolveBackendBrand(live.kind, live.label, live.key, live.executable) : "custom",
     title: accountLabel || live?.label || key,
     subtitle: null,
     key,

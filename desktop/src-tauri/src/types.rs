@@ -151,6 +151,7 @@ pub enum BackendKind {
     Mistral,
     Kimi,
     Hermes,
+    Claude,
     Custom,
     External,
     Flex,
@@ -170,6 +171,7 @@ impl BackendKind {
             Self::Mistral => "mistral",
             Self::Kimi => "kimi",
             Self::Hermes => "hermes",
+            Self::Claude => "claude",
             Self::Custom => "acp",
             Self::External => "external",
             Self::Flex => "flex",
@@ -501,6 +503,10 @@ pub struct AppSettings {
     #[serde(default)]
     pub hermes_path: Option<String>,
     #[serde(default)]
+    pub enable_claude: bool,
+    #[serde(default)]
+    pub claude_path: Option<String>,
+    #[serde(default)]
     pub custom_acp_agents: Vec<CustomAcpAgentConfig>,
     #[serde(default)]
     pub external_providers: Vec<ExternalProviderConfig>,
@@ -601,6 +607,8 @@ impl Default for AppSettings {
             kimi_path: None,
             enable_hermes: false,
             hermes_path: None,
+            enable_claude: false,
+            claude_path: None,
             custom_acp_agents: Vec::new(),
             external_providers: Vec::new(),
             proxy_url: None,
@@ -714,6 +722,7 @@ pub struct DetectedRuntimes {
     pub mistral_path: Option<String>,
     pub kimi_path: Option<String>,
     pub hermes_path: Option<String>,
+    pub claude_path: Option<String>,
     pub antigravity_accounts: Vec<AntigravityAccountConfig>,
 }
 

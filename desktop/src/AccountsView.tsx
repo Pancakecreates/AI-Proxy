@@ -51,11 +51,11 @@ interface AccountsViewProps {
 const PROVIDERS_CATALOG = [
   { key: "devin", name: "Devin CLI", brand: "devin", enableKey: "enableDevin", pathKey: "devinPath", downloadable: true, loginable: true },
   { key: "antigravity", name: "Antigravity (Gemini)", brand: "gemini", enableKey: "enableAntigravity", pathKey: "antigravityPath", downloadable: true, loginable: true },
+  { key: "claude", name: "Claude Code", brand: "claude", enableKey: "enableClaude", pathKey: "claudePath", downloadable: false, loginable: false },
   { key: "opencode", name: "OpenCode", brand: "opencode", enableKey: "enableOpencode", pathKey: "opencodePath", downloadable: true, loginable: true },
   { key: "grok", name: "Grok Build (xAI)", brand: "grok", enableKey: "enableGrok", pathKey: "grokPath", downloadable: true, loginable: true },
   { key: "codex", name: "Codex (ChatGPT)", brand: "openai", enableKey: "enableCodex", pathKey: "codexPath", downloadable: true, loginable: true },
   { key: "copilot", name: "GitHub Copilot", brand: "copilot", enableKey: "enableCopilot", pathKey: "copilotPath", downloadable: true, loginable: true },
-  { key: "cursor", name: "Cursor Agent", brand: "cursor", enableKey: "enableCursor", pathKey: "cursorPath", downloadable: false, loginable: false },
   { key: "cline", name: "Cline", brand: "cline", enableKey: "enableCline", pathKey: "clinePath", downloadable: true, loginable: true },
   { key: "mistral", name: "Mistral Vibe", brand: "mistral", enableKey: "enableMistral", pathKey: "mistralPath", downloadable: true, loginable: true },
   { key: "kimi", name: "Kimi Code", brand: "kimi", enableKey: "enableKimi", pathKey: "kimiPath", downloadable: false, loginable: true },
@@ -337,13 +337,20 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
 
   const handleAddCustomAcp = async () => {
     if (!newAcpName.trim() || !newAcpCmd.trim()) return;
+    // Ids are slugs of the name: two names that slug the same would share an id,
+    // and deleting one would remove both.
+    const baseId =
+      newAcpName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || `acp-${Date.now()}`;
+    let id = baseId;
+    for (let n = 2; settings.customAcpAgents.some((a) => a.id === id); n += 1) {
+      id = `${baseId}-${n}`;
+    }
     const item: CustomAcpAgentConfig = {
-      id:
-        newAcpName
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "") || `acp-${Date.now()}`,
+      id,
       name: newAcpName.trim(),
       command: newAcpCmd.trim(),
       args: newAcpArgs
@@ -455,11 +462,11 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       grok: runtimes.grokPath,
       codex: runtimes.codexPath,
       copilot: runtimes.copilotPath,
-      cursor: runtimes.cursorPath,
       cline: runtimes.clinePath,
       mistral: runtimes.mistralPath,
       kimi: runtimes.kimiPath,
       hermes: runtimes.hermesPath,
+      claude: runtimes.claudePath ?? null,
     };
     return map[key] ?? null;
   };
@@ -499,7 +506,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           <PanelHeader className="flex-col items-start gap-0.5">
             <PanelTitle>{t("Провайдеры и аккаунты")}</PanelTitle>
             <PanelDescription>
-              {t("Основной профиль — вход в CLI на этом компьютере; рядом можно добавить управляемые аккаунты с изолированными лимитами. Квоты показываем только там, где провайдер их реально отдаёт.")}
+              {t("Вход в CLI на этом компьютере и управляемые аккаунты с изолированными лимитами. Квоты показываем только там, где провайдер их реально отдаёт.")}
             </PanelDescription>
           </PanelHeader>
           <div className="divide-y">
@@ -510,8 +517,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               const isBusy = busyKey === `dl-${p.key}` || busyKey === `login-${p.key}-`;
               const defReport = quotas.find((q) => q.accountKey === p.key);
               const accounts = accountsForProvider(p.key);
-              const showDefaultBlock =
-                defReport && (defReport.signedIn || defReport.windows.length > 0 || Boolean(defReport.error));
+              // An unsigned default profile has nothing to show: the provider
+              // row itself already offers «Войти».
+              const showDefaultBlock = defReport && (defReport.signedIn || defReport.windows.length > 0);
               return (
                 <div key={p.key} className="transition-colors hover:bg-[var(--bg-subtle)]">
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-[var(--density-cell-y)]">
@@ -598,15 +606,14 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 </div>
 
                 {showDefaultBlock && defReport && (
-                  <div className="space-y-2 border-t border-[var(--border)]/60 py-2.5 pl-11 pr-4">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
-                      <span className="font-medium text-[var(--fg)]">{t("Основной профиль")}</span>
-                      {defReport.email && (
-                        <span className="truncate text-[var(--fg-muted)]">{defReport.email}</span>
-                      )}
-                      <span className={defReport.signedIn ? "text-[var(--success)]" : "text-[var(--fg-subtle)]"}>
-                        {defReport.signedIn ? t("Вход выполнен") : t("Вход не выполнен")}
-                      </span>
+                  <div className="space-y-2 border-t border-[var(--border)]/60 py-2 pl-11 pr-4">
+                    <div className="min-w-0">
+                      <div className="truncate text-[11.5px] font-medium text-[var(--fg)]">
+                        {defReport.email || defReport.label || p.name}
+                      </div>
+                      <div className="truncate text-[10.5px] text-[var(--fg-subtle)]">
+                        {t("Вход выполнен")}
+                      </div>
                     </div>
                     {defReport.error && (
                       <div className="text-[11px] leading-relaxed text-[var(--fg-muted)]">{defReport.error}</div>
@@ -748,17 +755,20 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 const loginBusy = busyKey === `acp-login-${c.id}`;
                 const logoutBusy = busyKey === `acp-logout-${c.id}`;
                 const acpBrand = resolveBackendBrand("custom", c.name, c.id, c.command);
-                const regIcon = !hasBrandIcon(acpBrand)
-                  ? registryAgents?.find((a) => a.id === c.id || a.name.toLowerCase() === c.name.toLowerCase())?.iconUrl
-                  : null;
+                const regIcon = registryAgents?.find(
+                  (a) => a.id === c.id || a.name.toLowerCase() === c.name.toLowerCase(),
+                )?.iconUrl;
+                // A generic "agent" glyph loses to the registry icon when the
+                // catalog knows the agent.
+                const useRegIcon = Boolean(regIcon) && (!hasBrandIcon(acpBrand) || acpBrand === "agent");
                 return (
                   <div key={c.id} className="px-4 py-2 text-[12px]">
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2.5">
-                        {hasBrandIcon(acpBrand) ? (
+                        {useRegIcon ? (
+                          <img src={regIcon ?? ""} alt="" className="size-5 shrink-0 rounded-[5px]" />
+                        ) : hasBrandIcon(acpBrand) ? (
                           <BrandIcon brand={acpBrand} size={18} />
-                        ) : regIcon ? (
-                          <img src={regIcon} alt="" className="size-5 shrink-0 rounded-[5px]" />
                         ) : (
                           <Terminal className="size-4 shrink-0 text-[var(--fg-subtle)]" />
                         )}
@@ -979,7 +989,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             <Input
               value={newAcpEnv}
               onChange={(e) => setNewAcpEnv(e.target.value)}
-              placeholder={t("Переменные: KEY=VALUE черезEnter")}
+              placeholder={t("Переменные: KEY=VALUE через Enter")}
               aria-label={t("Переменные окружения агента")}
             />
             <div className="flex gap-2">

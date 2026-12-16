@@ -633,7 +633,32 @@ impl AcpBackend {
                     }
                 }
             }
+        } else if method == Some("_x.ai/session_notification") {
+            // Grok Build reports upstream retries here rather than as session/update;
+            // without this the user sees a silent turn while the CLI retries a 503.
+            if let Some(params) = msg.get("params") {
+                let sid = params.get("sessionId").and_then(|s| s.as_str()).unwrap_or("");
+                let Some(update) = params.get("update") else { return };
+                if update.get("sessionUpdate").and_then(|s| s.as_str()) != Some("retry_state") {
+                    return;
+                }
+                if let Some(tx) = self.session_sinks.lock().await.get(sid).cloned() {
+                    let attempt = update.get("attempt").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let max = update.get("max_retries").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let reason = update.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                    let text = format!("\n[{}] retry {}/{}: {}\n", self.cfg.label, attempt, max, reason);
+                    let synthetic = json!({
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": { "type": "text", "text": text },
+                    });
+                    let _ = tx.send(synthetic);
+                }
+            }
         }
+    }
+
+    async fn stderr_detail(&self) -> Option<String> {
+        self.stderr_tail.lock().await.clone().filter(|t| !t.trim().is_empty())
     }
 
     async fn track_tool(&self, session_id: &str, update: &Value) {
@@ -868,6 +893,21 @@ impl AcpBackend {
             let mut created = self
                 .rpc_request("session/new", json!({ "cwd": cwd, "mcpServers": [] }), startup_ms)
                 .await?;
+            if created
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                let detail = self.stderr_detail().await;
+                return Err(match detail {
+                    Some(d) => format!("{} did not create a session: {d}", self.cfg.label),
+                    None => format!(
+                        "{} did not create a session (session/new returned no sessionId)",
+                        self.cfg.label
+                    ),
+                });
+            }
             if let Some(sid) = created.get("sessionId").and_then(|v| v.as_str()) {
                 self.close_session(sid).await;
             }
@@ -1557,11 +1597,24 @@ impl AcpBackend {
                 settings.startup_timeout_ms,
             )
             .await?;
-        let sid = created
+        let sid = match created
             .get("sessionId")
             .and_then(|v| v.as_str())
-            .ok_or("ACP session/new missing sessionId")?
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sid) => sid.to_string(),
+            None => {
+                let detail = self.stderr_detail().await;
+                return Err(match detail {
+                    Some(d) => format!("{} did not create a session: {d}", self.cfg.label),
+                    None => format!(
+                        "{} did not create a session (session/new returned no sessionId)",
+                        self.cfg.label
+                    ),
+                });
+            }
+        };
         let parsed = parse_config_catalog(
             created.get("configOptions"),
             created.get("models").and_then(|m| m.get("availableModels")),

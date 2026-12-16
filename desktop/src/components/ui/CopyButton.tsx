@@ -31,9 +31,13 @@ export const CopyButton: React.FC<CopyButtonProps> = ({
     [],
   );
 
-  const handleCopy = (e: React.MouseEvent) => {
+  const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    navigator.clipboard.writeText(text).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
     setCopied(true);
     onCopied?.();
     if (timer.current !== null) window.clearTimeout(timer.current);

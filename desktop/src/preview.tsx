@@ -112,6 +112,7 @@ const settings = {
   enableKimi: false,
   kimiPath: null,
   enableHermes: false,
+  enableClaude: false,
   autostartOs: false,
   autoStartProxy: true,
   minimizeToTray: true,
@@ -384,6 +385,7 @@ const content = () => {
           status={status}
           settings={settings}
           usage={usage}
+          models={models}
           onWarmUp={() => {}}
           warmingUp={false}
           onWarmUpBackend={() => {}}

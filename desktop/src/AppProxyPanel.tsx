@@ -1,5 +1,5 @@
-import React from "react";
-import { CopyButton } from "./components/ui";
+import React, { useState } from "react";
+import { CopyButton, Switch } from "./components/ui";
 import { BrandIcon } from "./BrandIcon";
 import { useI18n } from "./i18n";
 
@@ -104,6 +104,7 @@ export const AppProxyPanel: React.FC<AppProxyPanelProps> = ({
   openaiPort,
 }) => {
   const { t } = useI18n();
+  const [trafficMode, setTrafficMode] = useState<Record<string, boolean>>({});
   return (
     <div>
       <div className="mb-1 text-[11px] font-medium text-[var(--fg-muted)]">
@@ -111,7 +112,7 @@ export const AppProxyPanel: React.FC<AppProxyPanelProps> = ({
       </div>
       <div className="mb-2.5 text-[11px] leading-relaxed text-[var(--fg-subtle)]">
         {t(
-          "Два уровня для любого харнесса: «Только API» — приложение обращается к моделям через шлюз AI-Proxy; «Весь трафик» — приложение целиком идёт через локальный прокси-маршрутизатор (порт {port}) либо через системный прокси Windows. Включите прокси-маршрутизатор выше, чтобы рецепты трафика работали.",
+          "Выберите приложение и нажмите «Скопировать» — получите готовые переменные окружения или флаг. Тумблер переключает режим: «Только API» — приложение ходит к моделям через шлюз AI-Proxy; «Весь трафик» — приложение целиком идёт через прокси-маршрутизатор (порт {port}). Для IDE доступен только второй режим.",
           { port: routerPort },
         )}
       </div>
@@ -119,6 +120,8 @@ export const AppProxyPanel: React.FC<AppProxyPanelProps> = ({
         {APPS.map((app) => {
           const api = app.apiLines(host, anthropicPort, openaiPort);
           const traffic = app.trafficLines(host, routerPort);
+          const viaTraffic = !api || trafficMode[app.id] === true;
+          const lines = viaTraffic ? traffic : api!;
           return (
             <div key={app.id} className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
               <span className="flex w-36 shrink-0 items-center gap-1.5 text-[12px] text-[var(--fg)]">
@@ -128,30 +131,25 @@ export const AppProxyPanel: React.FC<AppProxyPanelProps> = ({
               <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--fg-subtle)]">
                 {t(app.noteKey)}
               </span>
-              <span className="ml-auto flex shrink-0 items-center gap-1">
-                {api ? (
-                  <CopyButton
-                    text={api.join("\n")}
-                    label={t("Только API")}
-                    copiedLabel={t("Готово")}
-                    title={api.join("\n")}
+              <span className="ml-auto flex shrink-0 items-center gap-2">
+                <span className="w-24 text-right text-[11px] text-[var(--fg-muted)]">
+                  {viaTraffic ? t("Весь трафик") : t("Только API")}
+                </span>
+                {api && (
+                  <Switch
+                    checked={trafficMode[app.id] === true}
+                    onCheckedChange={(val) => setTrafficMode((prev) => ({ ...prev, [app.id]: val }))}
+                    aria-label={t("Весь трафик для {app}", { app: app.name })}
                   />
-                ) : (
-                  <span
-                    className="inline-flex h-6.5 items-center px-2 text-[11px] text-[var(--fg-subtle)] opacity-50"
-                    title={t("IDE нельзя направить только на API — используйте прокси трафика")}
-                  >
-                    {t("Только API")}
-                  </span>
                 )}
                 <CopyButton
-                  text={traffic.join("\n")}
-                  label={t("Весь трафик")}
+                  text={lines.join("\n")}
+                  label={t("Скопировать")}
                   copiedLabel={t("Готово")}
                   title={
-                    routerEnabled
-                      ? traffic.join("\n")
-                      : `${traffic.join("\n")}\n\n${t("Сначала включите прокси-маршрутизатор выше")}`
+                    viaTraffic && !routerEnabled
+                      ? `${lines.join("\n")}\n\n${t("Сначала включите прокси для обхода блокировок выше")}`
+                      : lines.join("\n")
                   }
                 />
               </span>

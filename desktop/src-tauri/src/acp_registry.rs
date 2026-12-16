@@ -5,7 +5,7 @@
 //! `binary` archives per platform (download, verify sha256, extract, run).
 //! We cache the catalog on disk so the UI stays usable offline.
 
-use crate::discovery::openbot_app_data_dir;
+use crate::discovery::ai_proxy_data_dir;
 use crate::net::build_client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -54,9 +54,7 @@ struct RegistryAgent {
 }
 
 fn registry_cache_path() -> PathBuf {
-    openbot_app_data_dir()
-        .join("OpenBot")
-        .join("acp-registry-cache.json")
+    ai_proxy_data_dir().join("acp-registry-cache.json")
 }
 
 fn icon_url_for(id: &str) -> Option<String> {
@@ -314,8 +312,7 @@ pub async fn install_binary(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .collect();
-    let target_root = openbot_app_data_dir()
-        .join("OpenBot")
+    let target_root = ai_proxy_data_dir()
         .join("acp-agents")
         .join(&agent_id)
         .join(&safe_version);
@@ -475,8 +472,8 @@ enum ArchiveKind {
 }
 
 /// Registry binaries come as zip, tar.gz, or a bare executable. Magic bytes win
-/// over the URL: many entries have no extension at all, and GitLab Duo ships a
-/// plain `.exe` that used to be fed to the gzip decoder.
+/// over the URL: many entries have no extension at all, and a plain `.exe` is
+/// not gzip even when the URL suggests an archive.
 fn detect_archive_kind(url: &str, magic: &[u8]) -> ArchiveKind {
     if magic.len() >= 2 && magic[0] == b'P' && magic[1] == b'K' {
         return ArchiveKind::Zip;

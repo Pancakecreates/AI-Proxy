@@ -34,6 +34,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const { t, lang } = useI18n();
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const activeChatRef = useRef<string | null>(null);
+  activeChatRef.current = activeChatId;
+  const [generatingChatId, setGeneratingChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [input, setInput] = useState("");
   const [modelId, setModelId] = useState(preselectedModelId || defaultModel);
@@ -67,6 +70,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [preselectedModelId]);
 
   useEffect(() => {
+    // Stream buffers and the error banner belong to the chat that produced them.
+    setStreamThinking("");
+    setStreamText("");
+    setError(null);
     if (!activeChatId) {
       setMessages([]);
       return;
@@ -176,7 +183,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSending(true);
 
     try {
-      const reply = await invoke<ChatMessageRecord>("send_chat_message", {
+      setGeneratingChatId(targetChatId);
+      await invoke<ChatMessageRecord>("send_chat_message", {
         chatId: targetChatId,
         content: trimmed,
         modelId,
@@ -184,11 +192,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
         protocol,
         systemPrompt,
       });
-      setMessages((prev) => [...prev.filter((m) => m.id !== tempUser.id), tempUser, reply]);
+      // The user may have switched chats while the turn ran. Reloading the chat
+      // the turn belongs to avoids appending the reply — or a second copy of the
+      // user message — into whatever is on screen now.
+      if (activeChatRef.current === targetChatId) {
+        const fresh = await invoke<ChatMessageRecord[]>("get_chat_messages", { chatId: targetChatId });
+        setMessages(fresh);
+      }
       loadChats().catch(() => {});
     } catch (e) {
       setError(String(e));
     } finally {
+      setGeneratingChatId(null);
       setSending(false);
       setStreamThinking("");
       setStreamText("");
@@ -196,8 +211,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleStop = () => {
-    if (activeChatId) {
-      invoke("stop_chat_generation", { chatId: activeChatId }).catch(() => {});
+    const target = generatingChatId ?? activeChatId;
+    if (target) {
+      invoke("stop_chat_generation", { chatId: target }).catch(() => {});
     }
   };
 
@@ -418,7 +434,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               );
             })}
 
-            {sending && (
+            {sending && generatingChatId === activeChatId && (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-subtle)]">
                   <BrandIcon brand={selectedModelMeta?.brand ?? "claude"} size={12} />

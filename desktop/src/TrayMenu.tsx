@@ -122,6 +122,8 @@ const TrayMenuInner: React.FC = () => {
         ? await invoke<ProxyRuntimeStatus>("stop_proxy")
         : await invoke<ProxyRuntimeStatus>("start_proxy");
       setStatus(next);
+    } catch (e) {
+      console.error(e);
     } finally {
       setBusy(false);
       hideTray();
@@ -184,23 +186,24 @@ const TrayMenuInner: React.FC = () => {
         </div>
 
         {settings && (
-          <div className="px-3 py-1.5 border-b bg-[var(--bg)]/60 flex items-center gap-2 text-[11px] text-[var(--fg-muted)] tabular-nums">
-            <span className="inline-flex items-center gap-1">
+          <div className="px-3 py-1.5 border-b bg-[var(--bg)]/60 grid grid-cols-2 gap-x-4 text-[11px] tabular-nums">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
               <span
-                className={`size-1.5 rounded-full ${
+                className={`size-1.5 shrink-0 rounded-full ${
                   running && settings.enableAnthropic ? "bg-[var(--success)]" : "bg-[var(--border-strong)]"
                 }`}
               />
-              Anthropic :{settings.anthropicPort}
+              <span className="truncate text-[var(--fg)]">Anthropic</span>
+              <span className="ml-auto text-[var(--fg-muted)]">:{settings.anthropicPort}</span>
             </span>
-            <span className="text-[var(--border-strong)]">·</span>
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
               <span
-                className={`size-1.5 rounded-full ${
+                className={`size-1.5 shrink-0 rounded-full ${
                   running && settings.enableOpenai ? "bg-[var(--success)]" : "bg-[var(--border-strong)]"
                 }`}
               />
-              OpenAI :{settings.openaiPort}
+              <span className="truncate text-[var(--fg)]">OpenAI</span>
+              <span className="ml-auto text-[var(--fg-muted)]">:{settings.openaiPort}</span>
             </span>
           </div>
         )}

@@ -8,7 +8,7 @@ pub fn default_api_pricing(model_id: &str) -> ModelPricing {
         ModelPricing { input_per_1m_usd: 3.0, output_per_1m_usd: 15.0, billable: false }
     } else if lower.contains("haiku") {
         ModelPricing { input_per_1m_usd: 0.8, output_per_1m_usd: 4.0, billable: false }
-    } else if lower.contains("gemini-4-neon") || lower.contains("gemini-4-carbon") || lower.contains("pro") {
+    } else if lower.contains("gemini") && (lower.contains("pro") || lower.contains("neon") || lower.contains("carbon")) {
         ModelPricing { input_per_1m_usd: 1.25, output_per_1m_usd: 10.0, billable: false }
     } else if lower.contains("gemini") || lower.contains("flash") {
         ModelPricing { input_per_1m_usd: 0.15, output_per_1m_usd: 0.60, billable: false }
@@ -45,9 +45,8 @@ pub fn calculate_costs(
         .cloned()
         .unwrap_or_else(|| default_api_pricing(native_model_id));
 
-    // input_tokens already excludes the cached part: both parsers normalize usage
-    // normalize it to «uncached input» (Anthropic does this by default,
-    // for OpenAI cached_tokens is subtracted during parsing).
+    // input_tokens already excludes the cached part: Anthropic reports it that
+    // way and the OpenAI parser subtracts cached_tokens.
     let eq_usd = (input_tokens as f64 / 1_000_000.0) * pricing.input_per_1m_usd
         + (cache_read_tokens as f64 / 1_000_000.0) * pricing.input_per_1m_usd * CACHE_READ_PRICE_RATIO
         + (output_tokens as f64 / 1_000_000.0) * pricing.output_per_1m_usd;

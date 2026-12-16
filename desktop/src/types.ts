@@ -143,7 +143,7 @@ export interface AppSettings {
   cwd: string;
   mode: DevinMode;
   defaultModel: string;
-  /** null — заголовки генерирует модель сессии; "free" — любая бесплатная; иначе id модели. */
+  /** null — the session model names chats; "free" — any free model; otherwise a model id. */
   autoTitleModel?: string | null;
   thoughtLevel: ThoughtLevel | null;
   speed: SpeedMode | null;
@@ -184,6 +184,8 @@ export interface AppSettings {
   kimiPath: string | null;
   enableHermes: boolean;
   hermesPath: string | null;
+  enableClaude?: boolean;
+  claudePath?: string | null;
   customAcpAgents: CustomAcpAgentConfig[];
   externalProviders: ExternalProviderConfig[];
   proxyUrl: string | null;
@@ -269,7 +271,7 @@ export interface BackendHealthStatus {
   activeSessions: number;
   error: string | null;
   executable: string | null;
-  /** Бинарник на месте и вход выполнен — считается локально, без запроса к провайдеру. */
+  /** Executable found and the account signed in — derived locally, never by asking the provider. */
   available?: boolean;
 }
 
@@ -296,6 +298,7 @@ export interface DetectedRuntimes {
   mistralPath: string | null;
   kimiPath: string | null;
   hermesPath: string | null;
+  claudePath?: string | null;
   antigravityAccounts: AntigravityAccountConfig[];
 }
 

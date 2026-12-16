@@ -30,10 +30,29 @@ pub fn openbot_app_data_dir() -> PathBuf {
 }
 
 pub fn app_managed_accounts_dir() -> PathBuf {
-    openbot_app_data_dir()
-        .join("OpenBot")
-        .join("provider-accounts")
+    ai_proxy_data_dir().join("provider-accounts")
 }
+
+pub fn ai_proxy_data_dir() -> PathBuf {
+    openbot_app_data_dir().join("AI-Proxy")
+}
+
+/// Runtimes installed by older builds live under OpenBot's directory. They stay
+/// readable so an upgrade does not force re-downloads; new installs go to ours.
+pub fn legacy_openbot_data_dir() -> PathBuf {
+    openbot_app_data_dir().join("OpenBot")
+}
+
+/// Claude speak through the ACP adapter; when no standalone adapter binary is
+/// present the npx package is the command.
+pub fn resolve_claude_acp_executable(explicit: Option<&str>) -> Option<String> {
+    if let Some(p) = resolve_runtime_executable("claude", &["claude-agent-acp"], explicit) {
+        return Some(p);
+    }
+    crate::procenv::resolve_executable("npx").map(|p| p.to_string_lossy().to_string())
+}
+
+pub const CLAUDE_ACP_NPX_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp";
 
 fn openbot_platform_dir() -> &'static str {
     #[cfg(target_os = "windows")]
@@ -76,13 +95,15 @@ pub fn resolve_runtime_executable(
         }
     }
 
-    let runtime_root = openbot_app_data_dir()
-        .join("OpenBot")
-        .join("provider-runtimes")
-        .join(runtime_name)
-        .join(openbot_platform_dir());
-
-    if runtime_root.exists() {
+    let roots = [
+        ai_proxy_data_dir().join("provider-runtimes"),
+        legacy_openbot_data_dir().join("provider-runtimes"),
+    ];
+    for runtime_root_base in roots {
+        let runtime_root = runtime_root_base.join(runtime_name).join(openbot_platform_dir());
+        if !runtime_root.exists() {
+            continue;
+        }
         if let Ok(entries) = fs::read_dir(&runtime_root) {
             let mut versions: Vec<String> = entries
                 .flatten()
@@ -90,7 +111,10 @@ pub fn resolve_runtime_executable(
                 .filter_map(|e| e.file_name().into_string().ok())
                 .filter(|name| !name.starts_with('.'))
                 .collect();
-            versions.sort_by(|a, b| b.cmp(a));
+            // Newest first: a plain string sort puts 1.9.0 above 1.10.0 and
+            // launches an older CLI.
+            versions
+                .sort_by_key(|v| std::cmp::Reverse(crate::updater::parse_semver_tuple(v)));
             for ver in versions {
                 for base in base_exe_names {
                     let candidates: Vec<String> = if cfg!(target_os = "windows") {
@@ -287,6 +311,7 @@ pub fn detect_all_runtimes(settings: &AppSettings) -> DetectedRuntimes {
         mistral_path: resolve_runtime_executable("mistral", &["vibe-acp", "vibe"], settings.mistral_path.as_deref()),
         kimi_path: resolve_runtime_executable("kimi", &["kimi"], settings.kimi_path.as_deref()),
         hermes_path: resolve_runtime_executable("hermes", &["hermes"], settings.hermes_path.as_deref()),
+        claude_path: resolve_claude_acp_executable(settings.claude_path.as_deref()),
         antigravity_accounts: merge_antigravity_accounts(&settings.antigravity_accounts),
     }
 }

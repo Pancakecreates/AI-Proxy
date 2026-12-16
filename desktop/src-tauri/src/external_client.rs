@@ -402,8 +402,9 @@ fn reconstruct_window(chain: &[Value], incoming: Vec<Value>) -> (Vec<Value>, boo
     (out, true)
 }
 
-/// Backend for a third-party OpenAI-compatible API: model list from /models,
-/// generation via /chat/completions in streaming mode.
+/// Backend for a third-party compatible API: model list from /models, and
+/// generation through whichever protocol `api_format` selects — Chat Completions
+/// or the Anthropic Messages API.
 pub struct ExternalBackend {
     pub key: String,
     pub cfg: ExternalProviderConfig,
@@ -1785,7 +1786,7 @@ mod tests {
     fn pricing_bills_cache_read_at_reduced_rate() {
         let settings = AppSettings::default();
         // qwen → 0.50 USD per 1M input. 1M non-cached input = 0.50;
-        // 1M cache read = 0.05 (0.1x). Previously cache was charged at full input rate.
+        // 1M cache read = 0.05 (0.1x).
         let (cost, eq) = crate::pricing::calculate_costs(
             &settings,
             BackendKind::External,

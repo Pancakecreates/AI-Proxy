@@ -41,7 +41,177 @@ fn spawn_hidden_cmd(exe: &str, args: &[String], envs: &[(&str, &str)]) -> Comman
     cmd
 }
 
-pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: Option<&str>, spoof_seed: Option<&str>) -> AccountQuotaReport {
+fn parse_group_models(desc: &str) -> Vec<String> {
+    desc.strip_prefix("Models within this group:")
+        .or_else(|| desc.strip_prefix("models within this group:"))
+        .map(|rest| {
+            rest.trim_end_matches('.')
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn window_minutes_for(window: &str) -> Option<u64> {
+    match window {
+        "5h" => Some(300),
+        "weekly" => Some(10_080),
+        _ => None,
+    }
+}
+
+/// Parses `antigravity usage --json`. The CLI owns token refresh, so calling
+/// it is what makes quota reads survive an expired access token.
+fn parse_antigravity_usage_json(stdout: &str) -> Option<Vec<QuotaWindowInfo>> {
+    let mut candidates: Vec<&str> = vec![stdout.trim()];
+    candidates.extend(stdout.lines().map(str::trim).filter(|l| l.starts_with('{')));
+    for text in candidates {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { continue };
+        let Some(groups) = v
+            .get("command")
+            .and_then(|c| c.get("data"))
+            .and_then(|d| d.get("groups"))
+            .and_then(|g| g.as_array())
+        else {
+            continue;
+        };
+        let mut windows = Vec::new();
+        for group in groups {
+            let group_name = group.get("name").and_then(|n| n.as_str()).unwrap_or("Quota").to_string();
+            let models = parse_group_models(group.get("description").and_then(|d| d.as_str()).unwrap_or(""));
+            let Some(buckets) = group.get("buckets").and_then(|b| b.as_array()) else { continue };
+            for bucket in buckets {
+                if bucket.get("disabled").and_then(|d| d.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                let window = bucket.get("window").and_then(|w| w.as_str()).unwrap_or("");
+                let b_name = bucket
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .or_else(|| bucket.get("window").and_then(|n| n.as_str()))
+                    .or_else(|| bucket.get("id").and_then(|n| n.as_str()))
+                    .unwrap_or("Window");
+                let rem_frac = bucket
+                    .get("remaining_fraction")
+                    .and_then(|f| f.as_f64())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0);
+                windows.push(QuotaWindowInfo {
+                    label: format!("{group_name} · {b_name}"),
+                    used_percent: ((1.0 - rem_frac) * 1000.0).round() / 10.0,
+                    remaining_percent: (rem_frac * 1000.0).round() / 10.0,
+                    resets_at: bucket.get("reset_time").and_then(|t| t.as_str()).map(String::from),
+                    window_minutes: window_minutes_for(window),
+                    models: models.clone(),
+                });
+            }
+        }
+        return Some(windows);
+    }
+    None
+}
+
+async fn fetch_antigravity_usage_via_cli(
+    exe: &str,
+    token_file: &Path,
+    proxy: Option<&str>,
+) -> Result<Vec<QuotaWindowInfo>, String> {
+    // The CLI reads its credentials from `<HOME>/.gemini/antigravity-cli`; a
+    // private temp home keeps the user's real profile untouched. The token is
+    // hard-linked so a refreshed token lands back in the account profile.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let home = std::env::temp_dir().join(format!("ai-proxy-agy-usage-{}-{nanos}", std::process::id()));
+    let state_dir = home.join(".gemini").join("antigravity-cli");
+    let prepare = async {
+        tokio::fs::create_dir_all(&state_dir).await?;
+        let target = state_dir.join("antigravity-oauth-token");
+        if tokio::fs::hard_link(token_file, &target).await.is_err() {
+            tokio::fs::copy(token_file, &target).await?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    if let Err(e) = prepare.await {
+        let _ = tokio::fs::remove_dir_all(&home).await;
+        return Err(format!("Cannot prepare a token copy: {e}"));
+    }
+
+    let mut cmd = crate::procenv::hidden_tokio_command(exe);
+    cmd.args(["usage", "--json"])
+        .current_dir(&home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let dropped_prefixes = ["AGY_", "ANTIGRAVITY_", "GEMINI_", "GOOGLE_", "GCLOUD_", "CLOUDSDK_", "SSH_"];
+    let dropped_names = [
+        "BROWSER",
+        "ELECTRON_RUN_AS_NODE",
+        "WSL_DISTRO_NAME",
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ];
+    for (key, _) in std::env::vars() {
+        let upper = key.to_uppercase();
+        if dropped_prefixes.iter().any(|p| upper.starts_with(p)) || dropped_names.contains(&upper.as_str()) {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd.env("HOME", &home);
+    cmd.env("USERPROFILE", &home);
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    cmd.env("ANTIGRAVITY_CLI_NO_AUTO_UPDATE", "1");
+    cmd.env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
+    crate::net::apply_proxy_env(&mut cmd, proxy, &HashMap::new());
+
+    let output = match tokio::time::timeout(std::time::Duration::from_secs(40), cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => {
+            let _ = tokio::fs::remove_dir_all(&home).await;
+            return Err(e.to_string());
+        }
+        Err(_) => {
+            let _ = tokio::fs::remove_dir_all(&home).await;
+            return Err("usage command timed out".to_string());
+        }
+    };
+    let _ = tokio::fs::remove_dir_all(&home).await;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(windows) = parse_antigravity_usage_json(&stdout) {
+        return Ok(windows);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail: String = stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    Err(if detail.is_empty() {
+        format!("usage command gave no data (exit {})", output.status)
+    } else {
+        format!("usage command failed: {detail}")
+    })
+}
+
+pub async fn fetch_antigravity_quota(
+    account: &AntigravityAccountConfig,
+    exe: Option<&str>,
+    proxy: Option<&str>,
+    spoof_seed: Option<&str>,
+) -> AccountQuotaReport {
     let now = Utc::now().to_rfc3339();
     let app_data_path = Path::new(&account.gemini_dir).join(&account.app_data_dir);
     let token_file = app_data_path.join("antigravity-oauth-token");
@@ -80,6 +250,18 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
 
     report.signed_in = true;
 
+    let mut cli_error: Option<String> = None;
+    if let Some(exe) = exe {
+        match fetch_antigravity_usage_via_cli(exe, &token_file, proxy).await {
+            Ok(windows) if !windows.is_empty() => {
+                report.windows = windows;
+                return report;
+            }
+            Ok(_) => cli_error = Some("usage command returned no quota windows".to_string()),
+            Err(e) => cli_error = Some(e),
+        }
+    }
+
     let client = match crate::net::build_client(
         proxy.as_deref(),
         Some(std::time::Duration::from_secs(10)),
@@ -104,11 +286,13 @@ pub async fn fetch_antigravity_quota(account: &AntigravityAccountConfig, proxy: 
     let load_json: Value = match load_res {
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
         Ok(r) => {
-            report.error = Some(format!("HTTP {} from Code Assist (token may require refresh via chat)", r.status()));
+            report.error = Some(cli_error.unwrap_or_else(|| {
+                format!("HTTP {} from Code Assist (token may require refresh via chat)", r.status())
+            }));
             return report;
         }
         Err(e) => {
-            report.error = Some(e.to_string());
+            report.error = Some(cli_error.unwrap_or_else(|| e.to_string()));
             return report;
         }
     };
@@ -249,6 +433,8 @@ pub async fn fetch_devin_plan(settings: &AppSettings) -> AccountQuotaReport {
 
     let args = vec!["auth".to_string(), "status".to_string()];
     let mut cmd = spawn_hidden_cmd(&exe, &args, &[]);
+    // Without this a timeout drops the future and leaves the CLI running.
+    cmd.kill_on_drop(true);
     let proxy = crate::net::resolve_provider_proxy(
         "devin",
         &settings.provider_proxies,
@@ -847,6 +1033,32 @@ pub fn check_simple_auth_status(settings: &AppSettings) -> HashMap<String, bool>
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_usage_json_maps_groups_and_skips_disabled() {
+        let raw = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon","buckets":[
+                {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-21T21:58:19Z"},
+                {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-12-16T20:37:00Z"}
+            ]},
+            {"name":"Claude and GPT models","buckets":[
+                {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-21T22:35:51Z"},
+                {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","disabled":true,"remaining_fraction":1}
+            ]}
+        ]}}}"#;
+        let windows = parse_antigravity_usage_json(raw).expect("parsed usage");
+        assert_eq!(windows.len(), 3, "disabled bucket must be skipped");
+        let weekly = &windows[0];
+        assert_eq!(weekly.label, "Gemini Models · Weekly Limit Remaining");
+        assert_eq!(weekly.remaining_percent, 50.0);
+        assert_eq!(weekly.used_percent, 50.0);
+        assert_eq!(weekly.window_minutes, Some(10_080));
+        assert_eq!(weekly.resets_at.as_deref(), Some("2026-12-21T21:58:19Z"));
+        assert_eq!(weekly.models, vec!["Gemini 4 Neon".to_string(), "Gemini 4 Carbon".to_string()]);
+        assert_eq!(windows[1].window_minutes, Some(300));
+        assert_eq!(windows[2].remaining_percent, 0.0);
+        assert!(parse_antigravity_usage_json("not json").is_none());
+    }
 
     #[test]
     fn interactive_login_tail_keeps_start_title_and_command_quoted() {

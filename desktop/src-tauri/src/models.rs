@@ -1122,17 +1122,16 @@ fn codex_reasoning_description(level: ThoughtLevel) -> &'static str {
     }
 }
 
-/// Codex-native model catalog (model_catalog_url of a custom provider).
-/// Codex takes instructions, context windows, modalities and reasoning
-/// levels from it — without it, for unfamiliar slugs it runs on generic
-/// settings, and a stream without done events is not assembled into a response. Previously this
-    /// the catalog was assembled externally by a python shim; here it is built from the live list
-    /// of router models.
+/// Codex-native model catalog (the `model_catalog_url` of a custom provider).
+/// Codex takes instructions, context windows, modalities and reasoning levels
+/// from it; without it, unfamiliar slugs run on generic settings and a stream
+/// with no done events is never assembled into a response. The catalog is built
+/// from the live router model list.
 ///
-    /// instructions_template — the agent instructions for Codex, extracted from its own
-    /// local cache of the OpenAI catalog (see http_server). If there is no cache, the
-    /// model_messages field isn't set at all — then Codex uses its built-in
-    /// default instructions.
+/// instructions_template — the Codex agent instructions, extracted from Codex's
+/// own cache of the OpenAI catalog (see http_server). When there is no cache the
+/// model_messages field is left out, and Codex falls back to its built-in
+/// default instructions.
 pub fn format_codex_catalog(
     models: &[BackendModelEntry],
     instructions_template: Option<&str>,
@@ -1591,8 +1590,8 @@ mod tests {
 
     #[test]
     fn external_model_ids_stay_readable_instead_of_hex() {
-        // Slugs with `/` and `:` used to fall back to hex (`…-h-657874…`) —
-        // in the model catalog that looked like an unreadable string.
+        // Slugs with `/` and `:` must not fall back to hex (`…-h-657874…`):
+        // in the model catalog that reads as noise.
         for native in [
             "deepseek/deepseek-v4.1-flash-1017-free",
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",

@@ -104,24 +104,28 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadState | null>(null);
   const updateStartedFor = useRef<string | null>(null);
   const [appVersion, setAppVersion] = useState<string>("");
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadAll = async (usageDays = 30) => {
-    try {
-      const [s, st, m, rt, u] = await Promise.all([
-        invoke<AppSettings>("get_settings"),
-        invoke<ProxyRuntimeStatus>("get_proxy_status"),
-        invoke<BackendModelEntry[]>("list_models"),
-        invoke<DetectedRuntimes>("detect_runtimes"),
-        invoke<UsageSummary>("get_usage_summary", { days: usageDays }),
-      ]);
-      setSettings(s);
-      setStatus(st);
-      setModels(m);
-      setRuntimes(rt);
-      setUsage(u);
-    } catch (e) {
-      console.error(e);
+    const [s, st, m, rt, u] = await Promise.allSettled([
+      invoke<AppSettings>("get_settings"),
+      invoke<ProxyRuntimeStatus>("get_proxy_status"),
+      invoke<BackendModelEntry[]>("list_models"),
+      invoke<DetectedRuntimes>("detect_runtimes"),
+      invoke<UsageSummary>("get_usage_summary", { days: usageDays }),
+    ]);
+    // Settings gate the whole UI: without them the app would sit on the splash
+    // forever, so a failure here is surfaced instead of swallowed.
+    if (s.status === "fulfilled") {
+      setSettings(s.value);
+      setLoadError(null);
+    } else {
+      setLoadError(String(s.reason ?? s.status));
     }
+    if (st.status === "fulfilled") setStatus(st.value);
+    if (m.status === "fulfilled") setModels(m.value);
+    if (rt.status === "fulfilled") setRuntimes(rt.value);
+    if (u.status === "fulfilled") setUsage(u.value);
   };
 
   const autostartRepaired = useRef(false);
@@ -352,6 +356,23 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
         <span className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--fg-muted)]">
           AI Proxy
         </span>
+        {loadError && (
+          <div className="max-w-[420px] space-y-2 px-6 text-center">
+            <div className="text-[12px] text-[var(--danger,var(--fg))]">
+              {t("Не удалось загрузить настройки")}
+            </div>
+            <div className="break-words font-mono text-[10px] leading-relaxed text-[var(--fg-subtle)]">
+              {loadError}
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="rounded-[5px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg)]"
+            >
+              {t("Повторить")}
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -451,6 +472,7 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
               status={status}
               settings={settings}
               usage={usage}
+              models={models}
               onWarmUp={handleWarmUp}
               warmingUp={warmingUp}
               onWarmUpBackend={handleWarmUpBackend}

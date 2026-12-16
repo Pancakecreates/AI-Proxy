@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, KeyRound } from "lucide-react";
-import type { AppSettings, ProxyRuntimeStatus, UsageSummary } from "./types";
+import type { AppSettings, BackendModelEntry, ProxyRuntimeStatus, UsageSummary } from "./types";
 import { BrandIcon, resolveBackendBrand } from "./BrandIcon";
 import { Button, CopyButton, PageHeader, Panel, PanelHeader, PanelTitle, Stat, StatGrid } from "./components/ui";
 import { formatDuration, formatTokens, ruNumber } from "./format";
@@ -11,6 +11,7 @@ interface OverviewViewProps {
   status: ProxyRuntimeStatus | null;
   settings: AppSettings;
   usage: UsageSummary | null;
+  models: BackendModelEntry[];
   onWarmUp: () => void;
   warmingUp: boolean;
   onWarmUpBackend: (backendKey: string) => void;
@@ -89,8 +90,11 @@ interface GatewayColumnProps {
   active: boolean;
   url: string;
   token: string;
-  configLines: [string, string];
+  gateway: "claude" | "codex";
+  fileLabel: string;
+  configPreview: string;
   configCopy: string;
+  codexModel: string | null;
 }
 
 const GatewayColumn: React.FC<GatewayColumnProps> = ({
@@ -100,10 +104,43 @@ const GatewayColumn: React.FC<GatewayColumnProps> = ({
   active,
   url,
   token,
-  configLines,
+  gateway,
+  fileLabel,
+  configPreview,
   configCopy,
+  codexModel,
 }) => {
   const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const timer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const handleCreate = async () => {
+    if (busy) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      const path = await invoke<string>("write_gateway_config", {
+        gateway,
+        model: gateway === "codex" ? codexModel : null,
+      });
+      setResult({ ok: true, text: t("Файл создан: {path}", { path }) });
+    } catch (e) {
+      setResult({ ok: false, text: t("Не удалось создать файл: {error}", { error: String(e) }) });
+    } finally {
+      setBusy(false);
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setResult(null), 6000);
+    }
+  };
+
   return (
     <div className="flex min-w-0 flex-col">
       <div className="flex items-start justify-between gap-3 px-4 py-3.5">
@@ -128,24 +165,33 @@ const GatewayColumn: React.FC<GatewayColumnProps> = ({
         />
       </div>
 
-      <div className="mt-auto flex items-center justify-between gap-3 border-t bg-[var(--bg-subtle)] px-4 py-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            navigator.clipboard.writeText(configCopy).catch(() => {});
-          }}
-          title={t("Скопировать конфиг")}
-          className="min-w-0 cursor-pointer select-none space-y-0.5 text-left text-[11px] leading-relaxed text-[var(--fg-subtle)] transition-colors hover:text-[var(--fg)]"
-        >
-          <div className="truncate">{configLines[0]}</div>
-          <div className="truncate">{configLines[1]}</div>
-        </button>
-        <CopyButton
-          text={configCopy}
-          label={t("Конфиг")}
-          copiedLabel={t("Готово")}
-          title={t("Скопировать конфиг")}
-        />
+      <div className="mt-auto space-y-2 border-t bg-[var(--bg-subtle)] px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate font-mono text-[10.5px] text-[var(--fg-subtle)]" title={fileLabel}>
+            {fileLabel}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <CopyButton
+              text={configCopy}
+              label={t("Копировать")}
+              copiedLabel={t("Готово")}
+              title={t("Скопировать конфиг вместе с токеном")}
+            />
+            <Button variant="secondary" size="xs" onClick={handleCreate} disabled={busy}>
+              {busy ? t("Создание…") : t("Создать файл")}
+            </Button>
+          </div>
+        </div>
+        <pre className="max-h-44 overflow-auto whitespace-pre rounded-[5px] bg-[var(--bg-inset,var(--bg))] px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-[var(--fg-muted)]">
+          {configPreview}
+        </pre>
+        {result && (
+          <div
+            className={`break-all text-[11px] ${result.ok ? "text-[var(--success)]" : "text-[var(--danger)]"}`}
+          >
+            {result.text}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -210,6 +256,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   status,
   settings,
   usage,
+  models,
   onWarmUp,
   warmingUp,
   onWarmUpBackend,
@@ -221,6 +268,45 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const anthropicUrl = status?.anthropicUrl ?? `http://${settings.host}:${settings.anthropicPort}`;
   const openaiUrl = status?.openaiUrl ?? `http://${settings.host}:${settings.openaiPort}/v1`;
   const apiToken = settings.apiKey || "local-proxy";
+  const maskedToken = apiToken.length > 10 ? `${apiToken.slice(0, 5)}…${apiToken.slice(-4)}` : "••••••••";
+
+  // Config snippets include the real token when copied or written to disk;
+  // the on-screen preview masks it.
+  const claudeSnippet = (tok: string) =>
+    JSON.stringify(
+      {
+        env: {
+          ANTHROPIC_BASE_URL: anthropicUrl,
+          ANTHROPIC_AUTH_TOKEN: tok,
+        },
+      },
+      null,
+      2,
+    );
+  const codexTarget = (() => {
+    const want = settings.defaultModel;
+    const found =
+      models.find((m) => m.qualifiedId === want || m.gatewayId === want || m.nativeId === want) ?? models[0];
+    return found?.gatewayId ?? null;
+  })();
+  const openaiRoot = openaiUrl.replace(/\/v1\/?$/, "");
+  const codexSnippet = (tok: string, model: string | null) => {
+    const lines = [`model_provider = "aiproxy"`];
+    if (model) lines.push(`model = ${JSON.stringify(model)}`);
+    lines.push(
+      "",
+      "[model_providers.aiproxy]",
+      'name = "AI Proxy"',
+      `base_url = ${JSON.stringify(openaiUrl)}`,
+      'wire_api = "responses"',
+      `model_catalog_url = ${JSON.stringify(`${openaiRoot}/codex-catalog.json`)}`,
+      "",
+      "[model_providers.aiproxy.auth]",
+      'command = "cmd.exe"',
+      `args = ["/c", ${JSON.stringify(`echo ${tok}`)}]`,
+    );
+    return lines.join("\n");
+  };
 
   const inputTokens = usage?.totalInputTokens ?? 0;
   const outputTokens = usage?.totalOutputTokens ?? 0;
@@ -293,11 +379,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               active={Boolean(status?.running && settings.enableAnthropic)}
               url={anthropicUrl}
               token={apiToken}
-              configLines={[
-                `ANTHROPIC_BASE_URL=${anthropicUrl}`,
-                `ANTHROPIC_AUTH_TOKEN=${apiToken}`,
-              ]}
-              configCopy={[`ANTHROPIC_BASE_URL=${anthropicUrl}`, `ANTHROPIC_AUTH_TOKEN=${apiToken}`].join("\n")}
+              gateway="claude"
+              fileLabel={`~/.claude/settings.json · env`}
+              configPreview={claudeSnippet(maskedToken)}
+              configCopy={claudeSnippet(apiToken)}
+              codexModel={null}
             />
             <GatewayColumn
               brand="openai"
@@ -306,11 +392,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               active={Boolean(status?.running && settings.enableOpenai)}
               url={openaiUrl}
               token={apiToken}
-              configLines={[
-                `OPENAI_BASE_URL=${openaiUrl}`,
-                `OPENAI_API_KEY=${apiToken}`,
-              ]}
-              configCopy={[`OPENAI_BASE_URL=${openaiUrl}`, `OPENAI_API_KEY=${apiToken}`].join("\n")}
+              gateway="codex"
+              fileLabel={`~/.codex/config.toml · [model_providers.aiproxy]`}
+              configPreview={codexSnippet(maskedToken, codexTarget)}
+              configCopy={codexSnippet(apiToken, codexTarget)}
+              codexModel={codexTarget}
             />
           </div>
         </Panel>

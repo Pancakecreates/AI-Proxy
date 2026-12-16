@@ -110,7 +110,7 @@ export const RouterProxyPanel: React.FC<RouterProxyPanelProps> = ({
           <Globe className="mt-0.5 size-3.5 shrink-0 text-[var(--fg-muted)]" />
           <div className="min-w-0">
             <div className="text-[12px] font-medium text-[var(--fg)]">
-              {t("Локальный прокси для приложений")}
+              {t("Прокси для обхода блокировок")}
             </div>
             <div className="text-[11px] text-[var(--fg-subtle)]">
               {enabled
@@ -168,12 +168,12 @@ export const RouterProxyPanel: React.FC<RouterProxyPanelProps> = ({
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-[11px] text-[var(--fg-muted)]">{t("Режим маршрутизации")}</span>
+              <span className="mb-1 block text-[11px] text-[var(--fg-muted)]">{t("Что проксировать")}</span>
               <Select
                 value={allTraffic ? "all" : "rules"}
                 onChange={(v) => onChange({ routerProxyAllTraffic: v === "all" })}
-                ariaLabel={t("Режим маршрутизации")}
-                className="w-56"
+                ariaLabel={t("Что проксировать")}
+                className="w-60"
                 options={[
                   { value: "rules", label: t("Только домены из правил") },
                   { value: "all", label: t("Весь трафик через прокси") },
@@ -182,17 +182,24 @@ export const RouterProxyPanel: React.FC<RouterProxyPanelProps> = ({
             </label>
           </div>
 
-          <div>
-            <div className="mb-1 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[var(--fg-muted)]">{t("Правила маршрутизации")}</span>
-              <Button variant="ghost" size="xs" onClick={resetDefaults}>
+          <details className="group">
+            <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[11px] font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]">
+              <span className="transition-transform group-open:rotate-90">›</span>
+              <span>{t("Правила доменов")}</span>
+              <span className="font-normal text-[var(--fg-subtle)]">
+                · {rules.filter((r) => r.enabled).length} {t("через прокси")}
+              </span>
+            </summary>
+            <div className="mt-2 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] leading-relaxed text-[var(--fg-subtle)]">
+                {allTraffic
+                  ? t("Весь трафик идёт через прокси; правила «напрямую» работают как исключения.")
+                  : t("Совпавшие домены идут через прокси (их IP становится вашим), остальное — напрямую. Паттерн *.example.com покрывает и сам домен, и поддомены; при нескольких совпадениях побеждает самое длинное правило.")}
+              </span>
+              <Button variant="ghost" size="xs" onClick={resetDefaults} className="shrink-0">
                 {t("Сбросить к пресетам")}
               </Button>
-            </div>
-            <div className="mb-1.5 text-[11px] leading-relaxed text-[var(--fg-subtle)]">
-              {allTraffic
-                ? t("Весь трафик идёт через прокси; правила «напрямую» работают как исключения.")
-                : t("Совпавшие домены идут через прокси (их IP становится вашим), остальное — напрямую. Паттерн *.example.com покрывает и сам домен, и поддомены; при нескольких совпадениях побеждает самое длинное правило.")}
             </div>
             <div className="space-y-1.5">
               {rules.map((rule, index) => (
@@ -242,7 +249,8 @@ export const RouterProxyPanel: React.FC<RouterProxyPanelProps> = ({
                 </Button>
               </div>
             </div>
-          </div>
+            </div>
+          </details>
 
           <p className="text-[11px] leading-relaxed text-[var(--fg-subtle)]">
             {t("TLS не расшифровывается и сертификаты не устанавливаются: подменяется только маршрут и внешний IP — именно он проверяется региональной блокировкой. Заголовки и machine-id внутри зашифрованного туннеля нечитаемы в принципе, и для снятия блокировки это не нужно.")}

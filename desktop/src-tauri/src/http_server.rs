@@ -214,7 +214,8 @@ fn extract_anthropic_system(val: Option<&Value>) -> String {
 /// tool markers plus structured tool data. For backend executors text is restored
 /// via NormalizedMessage::flattened_text.
 #[derive(Default)]
-struct AnthropicContent {    text: String,
+struct AnthropicContent {
+    text: String,
     images: Vec<ImageAttachment>,
     thinking_blocks: Vec<NormalizedThinkingBlock>,
     tool_calls: Vec<NormalizedToolCall>,
@@ -440,9 +441,12 @@ fn parse_openai_tool_choice(val: Option<&Value>) -> Option<NormalizedToolChoice>
             _ => None,
         };
     }
+    // Chat Completions nests the name under "function"; the Responses API puts
+    // it at the top level.
     v.get("function")
         .and_then(|f| f.get("name"))
         .and_then(|n| n.as_str())
+        .or_else(|| v.get("name").and_then(|n| n.as_str()))
         .map(|n| NormalizedToolChoice::Tool(n.to_string()))
 }
 
@@ -2508,10 +2512,9 @@ async fn openai_responses_handler(
                     let out_tok = if res.usage.output_tokens > 0 { res.usage.output_tokens } else if latest_out > 0 { latest_out } else { estimate_tokens_from_chars(res.assistant_text.len() + res.thinking_text.len()) };
                     let (cost_usd, eq_usd) = calculate_costs(&settings_bg, bkind, &res.model_id, in_tok, out_tok, res.usage.cache_read_tokens);
 
-                    // Terminal per-item events are a Responses API spec. Without them
-                    // Codex doesn't assemble the answer from the stream: it waits for done events,
-                    // not just the final snapshot in response.completed. Previously
-                    // they were synthesized by an external python shim between Codex and us.
+                    // Terminal per-item events are a Responses API requirement: Codex
+                    // assembles the answer from them and waits for done events rather
+                    // than for the final snapshot in response.completed.
                     asm.finish(&res.assistant_text, &emit);
                     asm.flush_late_reasoning(&emit);
                     let output_items = asm.into_output_items();
@@ -2621,6 +2624,23 @@ mod tests {
     use super::*;
     use crate::acp_client::LogFn;
     use crate::types::AppSettings;
+
+    #[test]
+    fn openai_tool_choice_accepts_both_shapes() {
+        // Chat Completions nests the name; the Responses API puts it on the object.
+        let nested = json!({ "type": "function", "function": { "name": "read_file" } });
+        let flat = json!({ "type": "function", "name": "read_file" });
+        for shape in [&nested, &flat] {
+            match parse_openai_tool_choice(Some(shape)) {
+                Some(NormalizedToolChoice::Tool(name)) => assert_eq!(name, "read_file"),
+                _ => panic!("expected a named tool choice"),
+            }
+        }
+        assert!(matches!(
+            parse_openai_tool_choice(Some(&json!("required"))),
+            Some(NormalizedToolChoice::Any)
+        ));
+    }
 
     #[test]
     fn empty_turn_is_detected_but_real_short_replies_pass() {

@@ -86,6 +86,7 @@ impl AppState {
         {
             let mut st = self.starting.lock().await;
             if *st {
+                drop(st);
                 return Ok(self.runtime_status().await);
             }
             *st = true;
@@ -396,6 +397,116 @@ pub async fn regenerate_api_key(
     Ok(settings)
 }
 
+fn gateway_host(host: &str) -> &str {
+    match host.trim() {
+        "" | "0.0.0.0" | "::" | "[::]" => "127.0.0.1",
+        other => other,
+    }
+}
+
+/// Writes the client config for one of the local gateways, merging into an
+/// existing file instead of overwriting it. Supported: "claude" (~/.claude/settings.json)
+/// and "codex" (~/.codex/config.toml).
+#[tauri::command]
+pub async fn write_gateway_config(
+    state: State<'_, Arc<AppState>>,
+    gateway: String,
+    model: Option<String>,
+) -> Result<String, String> {
+    let s = state.settings.read().await.clone();
+    let host = gateway_host(&s.host).to_string();
+    let token = s
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or("local-proxy")
+        .to_string();
+    let home = dirs::home_dir().ok_or("Home directory not found")?;
+
+    match gateway.as_str() {
+        "claude" => {
+            let path = home.join(".claude").join("settings.json");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut doc: serde_json::Value = match std::fs::read_to_string(&path) {
+                Ok(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
+                    .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
+                _ => serde_json::json!({}),
+            };
+            let root = doc
+                .as_object_mut()
+                .ok_or_else(|| format!("{} must contain a JSON object", path.display()))?;
+            let env = root.entry("env").or_insert_with(|| serde_json::json!({}));
+            let env_obj = env
+                .as_object_mut()
+                .ok_or_else(|| "The \"env\" key in settings.json must be an object".to_string())?;
+            env_obj.insert(
+                "ANTHROPIC_BASE_URL".to_string(),
+                serde_json::json!(format!("http://{host}:{}", s.anthropic_port)),
+            );
+            env_obj.insert("ANTHROPIC_AUTH_TOKEN".to_string(), serde_json::json!(token));
+            let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+            std::fs::write(&path, format!("{text}\n")).map_err(|e| e.to_string())?;
+            Ok(path.to_string_lossy().to_string())
+        }
+        "codex" => {
+            let path = home.join(".codex").join("config.toml");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            let mut doc: toml_edit::DocumentMut = if existing.trim().is_empty() {
+                toml_edit::DocumentMut::new()
+            } else {
+                existing
+                    .parse()
+                    .map_err(|e| format!("{} is not valid TOML: {e}", path.display()))?
+            };
+            let port = if s.openai_port != s.anthropic_port {
+                s.openai_port
+            } else {
+                s.anthropic_port
+            };
+            let base_url = format!("http://{host}:{port}/v1");
+            let catalog_url = format!("http://{host}:{port}/codex-catalog.json");
+            doc["model_provider"] = toml_edit::value("aiproxy");
+            if let Some(m) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                doc["model"] = toml_edit::value(m);
+            }
+            if !doc.contains_key("model_providers") {
+                doc["model_providers"] = toml_edit::Item::Table(toml_edit::Table::new());
+            }
+            let providers = doc["model_providers"]
+                .as_table_mut()
+                .ok_or("model_providers in config.toml must be a table")?;
+            let mut provider = toml_edit::Table::new();
+            provider["name"] = toml_edit::value("AI Proxy");
+            provider["base_url"] = toml_edit::value(base_url);
+            provider["wire_api"] = toml_edit::value("responses");
+            provider["model_catalog_url"] = toml_edit::value(catalog_url);
+            let mut auth = toml_edit::Table::new();
+            let mut args = toml_edit::Array::new();
+            if cfg!(target_os = "windows") {
+                auth["command"] = toml_edit::value("cmd.exe");
+                args.push("/c");
+                args.push(format!("echo {token}"));
+            } else {
+                auth["command"] = toml_edit::value("sh");
+                args.push("-c");
+                args.push(format!("echo {token}"));
+            }
+            auth["args"] = toml_edit::value(args);
+            provider["auth"] = toml_edit::Item::Table(auth);
+            providers.insert("aiproxy", toml_edit::Item::Table(provider));
+            std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())?;
+            Ok(path.to_string_lossy().to_string())
+        }
+        other => Err(format!("Unknown gateway «{other}»")),
+    }
+}
+
 #[tauri::command]
 pub async fn detect_runtimes(state: State<'_, Arc<AppState>>) -> Result<DetectedRuntimes, String> {
     let s = state.settings.read().await.clone();
@@ -435,7 +546,7 @@ pub async fn install_acp_registry_binary(
 
 
 pub const ACCOUNT_PROVIDERS: &[&str] = &[
-    "devin", "antigravity", "opencode", "grok", "codex", "copilot", "cursor", "cline", "mistral", "kimi", "hermes",
+    "devin", "antigravity", "opencode", "grok", "codex", "copilot", "cursor", "cline", "mistral", "kimi", "hermes", "claude",
 ];
 
 fn resolve_provider_exe(s: &AppSettings, provider: &str) -> Option<String> {
@@ -451,6 +562,7 @@ fn resolve_provider_exe(s: &AppSettings, provider: &str) -> Option<String> {
         "mistral" => resolve_runtime_executable("mistral", &["vibe-acp", "vibe"], s.mistral_path.as_deref()),
         "kimi" => resolve_runtime_executable("kimi", &["kimi"], s.kimi_path.as_deref()),
         "hermes" => resolve_runtime_executable("hermes", &["hermes"], s.hermes_path.as_deref()),
+        "claude" => crate::discovery::resolve_claude_acp_executable(s.claude_path.as_deref()),
         _ => None,
     }
 }
@@ -638,6 +750,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
     let simple_auth = check_simple_auth_status(&s);
 
     let mut reports = Vec::new();
+    let agy_exe = resolve_provider_exe(&s, "antigravity");
     let agy_futures: Vec<_> = rt
         .antigravity_accounts
         .iter()
@@ -650,13 +763,14 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
             )
             .map(str::to_string);
             let seed = usage_spoof_seed(&s, &key);
-            async move { fetch_antigravity_quota(acc, proxy.as_deref(), seed.as_deref()).await }
+            let exe = agy_exe.clone();
+            async move { fetch_antigravity_quota(acc, exe.as_deref(), proxy.as_deref(), seed.as_deref()).await }
         })
         .collect();
     let agy_results = futures::future::join_all(agy_futures).await;
     reports.extend(agy_results);
 
-    // --- Codex: direct usage API read; app-server RPC as fallback ---
+// Codex: direct usage API read; app-server RPC as fallback
     let codex_default_home = std::env::var("CODEX_HOME")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -681,7 +795,7 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
         reports.push(fetch_codex_quota(&s).await);
     }
 
-    // --- Claude (subscription): direct oauth usage API read, only if login exists ---
+// Claude (subscription): direct oauth usage API read, only if login exists
     if let Some(claude_dir) = crate::usage_api::find_claude_config_dir() {
         if crate::usage_api::claude_oauth_present(&claude_dir) {
             let proxy = crate::net::resolve_provider_proxy("claude", &s.provider_proxies, s.proxy_url.as_deref())
@@ -699,16 +813,22 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
     }
 
     reports.push(fetch_devin_plan(&s).await);
-    // --- Direct usage API read: grok / copilot / kimi (default profiles) ---
+// Direct usage API read: grok / copilot / kimi (default profiles)
     {
         let home = dirs::home_dir();
         let grok_home = std::env::var("GROK_HOME").ok().filter(|v| !v.trim().is_empty()).map(std::path::PathBuf::from)
             .or_else(|| home.clone().map(|h| h.join(".grok")));
-        let kimi_home = std::env::var("KIMI_CODE_HOME").ok().filter(|v| !v.trim().is_empty()).map(std::path::PathBuf::from)
-            .or_else(|| home.clone().map(|h| h.join(".kimi")));
+        // Pick the directory the token can actually be read from: ~/.kimi is the
+        // legacy layout, ~/.kimi-code what the current CLI writes.
+        let kimi_token = std::env::var("KIMI_CODE_HOME")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .and_then(|h| crate::usage_api::read_kimi_token(&h))
+            .or_else(|| home.as_ref().and_then(|h| crate::usage_api::read_kimi_token(&h.join(".kimi-code"))))
+            .or_else(|| home.as_ref().and_then(|h| crate::usage_api::read_kimi_token(&h.join(".kimi"))));
 
         let grok_cred = grok_home.as_ref().and_then(|h| crate::usage_api::read_grok_cred(h));
-        let kimi_token = kimi_home.as_ref().and_then(|h| crate::usage_api::read_kimi_token(h));
         let copilot_token = crate::usage_api::resolve_copilot_token(None);
 
         let grok_proxy = crate::net::resolve_provider_proxy("grok", &s.provider_proxies, s.proxy_url.as_deref()).map(str::to_string);
@@ -768,12 +888,11 @@ pub async fn collect_quota_reports(s: &AppSettings) -> Vec<AccountQuotaReport> {
                 checked_at: Utc::now().to_rfc3339(),
             };
             if r.windows.is_empty() && r.error.is_none() {
-                // Free plan: login is valid, but billing returns no windows at all.
-                // Previously this looked like "token expired" and was misleading.
+                // A free plan logs in fine; billing simply reports no paid windows.
                 r.error = Some(if tier.as_deref().map(|t| t.eq_ignore_ascii_case("free")).unwrap_or(false) {
                     "Вход выполнен (тариф Free) — у бесплатного тарифа нет окон платных лимитов.".to_string()
                 } else if signed {
-                    "No SuperGrok OAuth session found (API key is used or token is missing)".to_string()
+                    "OAuth-сессия SuperGrok не найдена — используется API-ключ или отсутствует токен.".to_string()
                 } else {
                     "Вход не выполнен.".to_string()
                 });
@@ -1028,9 +1147,8 @@ pub async fn add_provider_account(
 
 /// Builds the sign-in verification closure for interactive terminal logins.
 /// Account logins must check the account profile dir — the CLI writes auth
-/// files where its `*_HOME` env points, not into the default home, so checking
-/// the default location here used to wait the full 3 minutes and then report
-/// failure even when the login had actually succeeded.
+/// files where its `*_HOME` env points, not into the default home — otherwise a
+/// successful login is reported as a 3-minute timeout.
 fn login_verify<'a>(
     s: &'a AppSettings,
     provider: &'a str,
@@ -1152,7 +1270,7 @@ pub async fn login_provider_account(
     Ok(msg)
 }
 
-// ---------- Custom ACP agent login ----------
+// Custom ACP agent login
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1427,6 +1545,10 @@ pub async fn remove_or_logout_account(
             let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
             return Ok(());
         }
+        // Reaching this point means the id is stale. Falling through to the
+        // default-profile branch below would log the user out of their main CLI
+        // account instead of removing the one they picked.
+        return Err(format!("Аккаунт не найден: {aid}"));
     }
 
     match provider.as_str() {
@@ -1843,7 +1965,7 @@ fn repair_windows_autostart(app: &AppHandle) -> Result<(), String> {
     }
     // Nothing to do on the normal path: rewriting the Run key on every launch is
     // both pointless and extra registry churn for behavioural heuristics.
-    if stale.is_empty() && current.as_deref() == Some("ai proxy") {
+    if stale.is_empty() && current.is_some() {
         return Ok(());
     }
     for name in &stale {
