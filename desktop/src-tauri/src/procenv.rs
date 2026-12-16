@@ -185,6 +185,7 @@ pub fn hidden_tokio_command(exe: &str) -> tokio::process::Command {
     let resolved = resolve_executable(exe)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| exe.to_string());
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = tokio::process::Command::new(resolved);
     #[cfg(target_os = "windows")]
     {
@@ -198,6 +199,7 @@ pub fn hidden_std_command(exe: &str) -> std::process::Command {
     let resolved = resolve_executable(exe)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| exe.to_string());
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = std::process::Command::new(resolved);
     #[cfg(target_os = "windows")]
     {

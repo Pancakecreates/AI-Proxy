@@ -1,6 +1,8 @@
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
+#[cfg(target_os = "windows")]
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -53,6 +55,7 @@ struct DownloadedUpdate {
     version: String,
     path: PathBuf,
     asset_name: String,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     direct_exe: bool,
 }
 
@@ -319,6 +322,7 @@ fn wait_for_pid_exit(pid: u32, timeout: std::time::Duration) -> bool {
     !pid_alive(pid)
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn is_version_dir_name(raw: &str) -> bool {
     let cleaned = raw.trim().trim_start_matches(['v', 'V']);
     let core = cleaned.split('-').next().unwrap_or(cleaned);

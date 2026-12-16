@@ -911,6 +911,7 @@ pub async fn run_acp_authenticate(
     }
 }
 
+#[cfg(target_os = "windows")]
 fn quoted_args(exe: &str, args: &[String]) -> String {
     std::iter::once(exe.to_string())
         .chain(args.iter().cloned())

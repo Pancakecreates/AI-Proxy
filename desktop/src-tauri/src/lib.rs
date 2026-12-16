@@ -36,17 +36,18 @@ use std::sync::{Arc, RwLock as StdRwLock};
 #[cfg(not(target_os = "windows"))]
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
+#[cfg(target_os = "windows")]
+use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::{Mutex, RwLock};
 
 // WebView2 does not composite per-pixel transparency: the "transparent"
 // padding around the popup renders as opaque black. The window is therefore
 // sized to the exact popup content and the OS rounds the corners instead.
+#[cfg(target_os = "windows")]
 const TRAY_WIDTH: f64 = 264.0;
+#[cfg(target_os = "windows")]
 const TRAY_HEIGHT: f64 = 236.0;
 
 // Last content size reported by the tray webview, in logical pixels. The
