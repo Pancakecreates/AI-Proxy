@@ -262,5 +262,29 @@
     "url": "https://github.com/gilbarbara/logos",
     "trademark": true,
     "markUrl": "https://vercel.com/"
+  },
+  {
+    "file": "vscode.svg",
+    "icon": "logos:visual-studio-code",
+    "name": "Visual Studio Code",
+    "kind": "colour",
+    "source": "gilbarbara/logos@main",
+    "author": "Gil Barbara",
+    "licence": "CC0-1.0",
+    "url": "https://github.com/gilbarbara/logos",
+    "trademark": true,
+    "markUrl": "https://code.visualstudio.com/"
+  },
+  {
+    "file": "windsurf.svg",
+    "icon": "simple-icons:windsurf",
+    "name": "Windsurf",
+    "kind": "mono",
+    "source": "simple-icons/simple-icons@latest",
+    "author": "Simple Icons Contributors",
+    "licence": "CC0-1.0",
+    "url": "https://github.com/simple-icons/simple-icons",
+    "trademark": true,
+    "markUrl": "https://windsurf.com/"
   }
 ]

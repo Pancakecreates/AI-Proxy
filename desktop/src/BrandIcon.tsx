@@ -39,6 +39,8 @@ const BRAND_FILES: Record<string, { src: string; ink?: boolean }> = {
   hermes: { src: "/brands/hermes.svg" },
   server: { src: "/brands/server.svg" },
   agent: { src: "/brands/agent.svg" },
+  vscode: { src: "/brands/vscode.svg" },
+  windsurf: { src: "/brands/windsurf.svg", ink: true },
 };
 
 const FALLBACK_TINTS: Record<string, { bg: string; fg: string }> = {

@@ -507,6 +507,107 @@ pub async fn write_gateway_config(
     }
 }
 
+fn hardlink_or_copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            hardlink_or_copy_tree(&from, &to)?;
+        } else if ty.is_file() && !to.exists() {
+            // Hard links keep the migration instant and cost no extra disk
+            // space on the same volume; anything else falls back to a copy.
+            if std::fs::hard_link(&from, &to).is_err() {
+                std::fs::copy(&from, &to)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Older builds kept runtimes, ACP agents and isolated accounts under
+/// %APPDATA%/OpenBot. Copy the installed tree into our own directory
+/// (%APPDATA%/AI-Proxy) once and rewrite the saved paths to match.
+pub async fn migrate_legacy_openbot_data(
+    state: &Arc<AppState>,
+    app: &AppHandle,
+) -> Result<(), String> {
+    let legacy = crate::discovery::legacy_openbot_data_dir();
+    let dest = crate::discovery::ai_proxy_data_dir();
+    if !legacy.is_dir() {
+        return Ok(());
+    }
+    let marker = dest.join(".legacy-openbot-migrated");
+    if marker.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+
+    let legacy_copy = legacy.clone();
+    let dest_copy = dest.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        for sub in ["provider-runtimes", "acp-agents", "provider-accounts"] {
+            let from = legacy_copy.join(sub);
+            let to = dest_copy.join(sub);
+            if from.is_dir() {
+                hardlink_or_copy_tree(&from, &to).map_err(|e| format!("copy {sub}: {e}"))?;
+            }
+        }
+        for file in ["acp-registry-cache.json", "model-cache.json"] {
+            let from = legacy_copy.join(file);
+            let to = dest_copy.join(file);
+            if from.is_file() && !to.exists() {
+                let _ = std::fs::copy(&from, &to);
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let mut s = state.settings.read().await.clone();
+    let legacy_str = legacy.to_string_lossy().to_string();
+    let legacy_lower = legacy_str.to_lowercase();
+    let dest_str = dest.to_string_lossy().to_string();
+    let mut changed = false;
+    {
+        let mut rewrite = |p: &mut String| {
+            if p.to_lowercase().starts_with(&legacy_lower) {
+                *p = format!("{dest_str}{}", &p[legacy_str.len()..]);
+                changed = true;
+            }
+        };
+        for acc in s.antigravity_accounts.iter_mut() {
+            rewrite(&mut acc.gemini_dir);
+        }
+        for list in s.provider_accounts.values_mut() {
+            for acc in list.iter_mut() {
+                rewrite(&mut acc.profile_dir);
+            }
+        }
+        for agent in s.custom_acp_agents.iter_mut() {
+            rewrite(&mut agent.command);
+        }
+    }
+
+    let _ = std::fs::write(&marker, "Migrated from %APPDATA%/OpenBot\n");
+    (state.log)(
+        "info",
+        "migration",
+        &format!("Installed data copied from OpenBot into {}", dest.display()),
+    );
+    if changed {
+        state.db.save_settings(&s)?;
+        *state.settings.write().await = s.clone();
+        state.router.rebuild_backends().await;
+        let _ = app.emit("settings-updated", &s);
+        let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn detect_runtimes(state: State<'_, Arc<AppState>>) -> Result<DetectedRuntimes, String> {
     let s = state.settings.read().await.clone();

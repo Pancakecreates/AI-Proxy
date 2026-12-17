@@ -558,7 +558,7 @@ export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, o
       <div className="flex items-end gap-2">
         <label className="flex-1 block">
           <span className="mb-1 block text-xs text-[var(--fg-muted)]">
-            {t("Прокси-сервер")} <span className="text-[var(--fg-subtle)]">{t("(пусто — напрямую)")}</span>
+            {t("Свой HTTP-прокси")} <span className="text-[var(--fg-subtle)]">{t("(пусто — напрямую)")}</span>
           </span>
           <Input
             value={value}
@@ -576,7 +576,7 @@ export const ProxySettingsPanel: React.FC<ProxySettingsPanelProps> = ({ value, o
         </Button>
       </div>
       <p className="mt-1.5 text-[11px] text-[var(--fg-subtle)]">
-        {t("HTTP, HTTPS или SOCKS5 для запросов к провайдерам. Локальные адреса всегда идут напрямую.")}
+        {t("HTTP, HTTPS или SOCKS5: используется для запросов AI-Proxy к провайдерам и для обхода блокировок приложениями. Локальные адреса всегда идут напрямую.")}
       </p>
       {result && (
         <div className="mt-2 flex items-start gap-2 rounded-md border border-[var(--success)]/30 bg-[var(--success-soft)] px-3 py-2 text-xs text-[var(--success)]">

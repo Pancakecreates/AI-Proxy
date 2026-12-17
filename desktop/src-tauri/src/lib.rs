@@ -353,6 +353,18 @@ pub fn run() {
                 });
             }
 
+            // One-time move of installed CLIs, ACP agents and accounts from
+            // the legacy OpenBot directory into %APPDATA%/AI-Proxy.
+            {
+                let st = state.clone();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = crate::commands::migrate_legacy_openbot_data(&st, &handle).await {
+                        (st.log)("warn", "migration", &format!("Legacy OpenBot data migration failed: {e}"));
+                    }
+                });
+            }
+
             // Background quota refresh: the UI polls them only while open,
             // and Flex reads snapshots on every routing. Quota windows are
             // hours/days, so ten minutes is plenty, and the load is

@@ -206,8 +206,12 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
         };
       });
     });
+    const unlistenChecked = listen<AppUpdateInfo>("app-update-checked", (ev) => {
+      if (ev.payload) setUpdateInfo(ev.payload);
+    });
     return () => {
       unlisten.then((fn) => fn()).catch(() => {});
+      unlistenChecked.then((fn) => fn()).catch(() => {});
     };
   }, []);
 

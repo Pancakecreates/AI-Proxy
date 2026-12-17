@@ -137,8 +137,19 @@ pub struct AcpBackend {
     /// RPC, the real cause is usually written exactly there; without this buffer
     /// The UI only showed «ACP stdout closed» or initialize timeout.
     stderr_tail: Arc<Mutex<Option<String>>>,
+    /// Most recent error-looking stderr line. Agents keep logging info lines
+    /// after a failure (GitLab Duo does), so the very last line is often not
+    /// the cause; this slot keeps the actual error until the next one.
+    stderr_error: Arc<Mutex<Option<String>>>,
     /// The agent advertised `session/close` in its initialize response.
     advertised_close: AtomicBool,
+}
+
+fn looks_like_cli_error(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    ["error", "failed", "failure", "denied", "required", "unauthorized", "refused", "not found", "missing"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn now_ms() -> u64 {
@@ -335,6 +346,7 @@ impl AcpBackend {
             tools_in_flight: Arc::new(AtomicUsize::new(0)),
             running_tools: Arc::new(Mutex::new(HashMap::new())),
             stderr_tail: Arc::new(Mutex::new(None)),
+            stderr_error: Arc::new(Mutex::new(None)),
             advertised_close: AtomicBool::new(false),
         })
     }
@@ -470,7 +482,9 @@ impl AcpBackend {
             let src = format!("acp:{}", self.cfg.key);
             let settings = self.settings.clone();
             let tail = self.stderr_tail.clone();
+            let err_slot = self.stderr_error.clone();
             *tail.lock().await = None;
+            *err_slot.lock().await = None;
             tokio::spawn(async move {
                 let mut lines = BufReader::new(err_stream).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -480,7 +494,11 @@ impl AcpBackend {
                     }
                     // The stderr tail outlives the process: it lets
                     // handle_process_exit report the real cause.
-                    *tail.lock().await = Some(trimmed.chars().take(400).collect());
+                    let clipped: String = trimmed.chars().take(400).collect();
+                    *tail.lock().await = Some(clipped.clone());
+                    if looks_like_cli_error(&clipped) {
+                        *err_slot.lock().await = Some(clipped);
+                    }
                     if settings.read().await.debug || trimmed.to_lowercase().contains("error") {
                         log("debug", &src, trimmed);
                     }
@@ -658,6 +676,10 @@ impl AcpBackend {
     }
 
     async fn stderr_detail(&self) -> Option<String> {
+        let error = self.stderr_error.lock().await.clone();
+        if error.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            return error;
+        }
         self.stderr_tail.lock().await.clone().filter(|t| !t.trim().is_empty())
     }
 
@@ -698,7 +720,7 @@ impl AcpBackend {
     async fn handle_process_exit(&self, reason: &str) {
         // The real cause of CLI death is usually in stderr («failed to load …»,
         // 401, «permission denied»); without it the UI only showed «stdout closed».
-        let tail = self.stderr_tail.lock().await.clone();
+        let tail = self.stderr_detail().await;
         let detail = tail
             .filter(|t| !t.trim().is_empty())
             .map(|t| format!("{reason}: {t}"))

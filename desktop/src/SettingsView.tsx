@@ -71,7 +71,7 @@ const CLI_PROXY_PROVIDERS: { key: string; label: string; brand: string }[] = [
   { key: "kimi", label: "Kimi", brand: "kimi" },
   { key: "hermes", label: "Hermes", brand: "hermes" },
   { key: "claude", label: "Claude Code", brand: "claude" },
-  { key: "custom", label: "Custom ACP", brand: "custom" },
+  { key: "custom", label: "Custom ACP", brand: "agent" },
 ];
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -611,7 +611,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="space-y-1">
               <PanelTitle>{t("Сеть и прокси")}</PanelTitle>
               <PanelDescription>
-                {t("Глобальный прокси применяется к запросам AI-Proxy и к запускаемым ACP-приложениям. Переопределение провайдера важнее глобального. Системный прокси ниже охватывает любые программы Windows.")}
+                {t("Свой прокси используется для запросов AI-Proxy к провайдерам и для обхода блокировок приложениями. Для отдельного провайдера можно задать свой адрес ниже. Системный прокси Windows охватывает любые программы.")}
               </PanelDescription>
             </div>
           </PanelHeader>

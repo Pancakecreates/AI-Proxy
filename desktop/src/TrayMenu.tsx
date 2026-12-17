@@ -1,11 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ExternalLink, Power, RotateCw } from "lucide-react";
+import { ExternalLink, Power, RefreshCw, RotateCw } from "lucide-react";
 import { Switch } from "./components/ui/Switch";
 import { I18nProvider, useI18n } from "./i18n";
-import type { AppSettings, ProxyRuntimeStatus } from "./types";
+import type { AppSettings, AppUpdateInfo, ProxyRuntimeStatus } from "./types";
 
 function applyThemeAttrs(s: AppSettings) {
   const html = document.documentElement;
@@ -24,6 +24,7 @@ const TrayMenuInner: React.FC = () => {
   const [status, setStatus] = useState<ProxyRuntimeStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<"idle" | "checking" | "none" | "error">("idle");
   const rootRef = useRef<HTMLDivElement>(null);
 
   // The window starts hidden, and hidden WebView2 windows throttle both
@@ -146,6 +147,24 @@ const TrayMenuInner: React.FC = () => {
     await invoke("quit_app").catch(() => {});
   };
 
+  const handleCheckUpdates = async () => {
+    if (updateCheck === "checking") return;
+    setUpdateCheck("checking");
+    try {
+      const info = await invoke<AppUpdateInfo>("check_app_update");
+      if (info.hasUpdate && info.assetUrl) {
+        await emit("app-update-checked", info);
+        await invoke("show_main_window").catch(() => {});
+        hideTray();
+        setUpdateCheck("idle");
+      } else {
+        setUpdateCheck("none");
+      }
+    } catch {
+      setUpdateCheck("error");
+    }
+  };
+
   return (
     <div
       ref={rootRef}
@@ -218,6 +237,26 @@ const TrayMenuInner: React.FC = () => {
               <ExternalLink className="size-3.5 text-[var(--fg-muted)] shrink-0" />
               <span>{t("Открыть окно")}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={handleCheckUpdates}
+              disabled={updateCheck === "checking"}
+              className="w-full flex items-center gap-2.5 rounded-[4px] px-2.5 py-[7px] text-[12px] font-medium text-[var(--fg)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 transition-colors text-left"
+            >
+              <RefreshCw
+                className={`size-3.5 text-[var(--fg-muted)] shrink-0 ${updateCheck === "checking" ? "animate-spin" : ""}`}
+              />
+              <span>
+                {updateCheck === "checking" ? t("Проверяем обновления…") : t("Проверить обновления")}
+              </span>
+            </button>
+            {updateCheck === "none" && (
+              <div className="px-2.5 pb-1 text-[11px] text-[var(--success)]">{t("У вас последняя версия")}</div>
+            )}
+            {updateCheck === "error" && (
+              <div className="px-2.5 pb-1 text-[11px] text-[var(--danger)]">{t("Не удалось проверить обновления")}</div>
+            )}
 
             <div className="flex items-center justify-between gap-2 rounded-[4px] px-2.5 py-[7px]">
               <span className="text-[12px] font-medium text-[var(--fg)]">{t("Прокси")}</span>
