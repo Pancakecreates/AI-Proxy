@@ -1,11 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ExternalLink, Power, RefreshCw, RotateCw } from "lucide-react";
+import { ExternalLink, Power, RefreshCw, RotateCcw, RotateCw } from "lucide-react";
 import { Switch } from "./components/ui/Switch";
 import { I18nProvider, useI18n } from "./i18n";
-import type { AppSettings, AppUpdateInfo, ProxyRuntimeStatus } from "./types";
+import type { AppSettings, AppUpdateInfo, ProxyRuntimeStatus, UpdateDownloadState } from "./types";
 
 function applyThemeAttrs(s: AppSettings) {
   const html = document.documentElement;
@@ -24,7 +24,10 @@ const TrayMenuInner: React.FC = () => {
   const [status, setStatus] = useState<ProxyRuntimeStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(false);
-  const [updateCheck, setUpdateCheck] = useState<"idle" | "checking" | "none" | "error">("idle");
+  const [updatePhase, setUpdatePhase] = useState<"idle" | "checking" | "downloading" | "ready" | "none" | "error">("idle");
+  const [updatePercent, setUpdatePercent] = useState(0);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   // The window starts hidden, and hidden WebView2 windows throttle both
@@ -60,10 +63,20 @@ const TrayMenuInner: React.FC = () => {
     const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (focused) {
         reportSize();
+        // A download may have finished while the popup was closed.
+        invoke<UpdateDownloadState | null>("get_update_download_state")
+          .then((st) => {
+            if (st?.ready) {
+              setUpdateVersion(st.version);
+              setUpdatePhase("ready");
+            }
+          })
+          .catch(() => {});
       } else {
         // The tray window stays mounted between openings; drop the transient
-        // "already up to date" result so it is not shown on the next open.
-        setUpdateCheck("idle");
+        // "already up to date" / error result so it is not shown on the next
+        // open. A pending download or a ready-to-install update stays visible.
+        setUpdatePhase((p) => (p === "none" || p === "error" ? "idle" : p));
       }
     });
     return () => {
@@ -97,6 +110,32 @@ const TrayMenuInner: React.FC = () => {
         applyThemeAttrs(ev.payload);
       }
     });
+    invoke<UpdateDownloadState | null>("get_update_download_state")
+      .then((st) => {
+        if (!st) return;
+        if (st.ready) {
+          setUpdateVersion(st.version);
+          setUpdatePhase("ready");
+        }
+      })
+      .catch(() => {});
+    const u3 = listen<{ phase: string; percent: number; message: string }>("app-update-progress", (ev) => {
+      const { phase, percent, message } = ev.payload;
+      if (phase === "ready") {
+        setUpdatePercent(100);
+        setUpdatePhase("ready");
+        invoke<UpdateDownloadState | null>("get_update_download_state")
+          .then((st) => {
+            if (st) setUpdateVersion(st.version);
+          })
+          .catch(() => {});
+      } else if (phase === "error") {
+        setUpdateError(message || null);
+        setUpdatePhase((p) => (p === "downloading" ? "error" : p));
+      } else {
+        setUpdatePercent(Math.max(0, Math.min(100, percent)));
+      }
+    });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         getCurrentWindow().hide().catch(() => {});
@@ -107,6 +146,7 @@ const TrayMenuInner: React.FC = () => {
       window.removeEventListener("keydown", onKeyDown);
       u1.then((f) => f()).catch(() => {});
       u2.then((f) => f()).catch(() => {});
+      u3.then((f) => f()).catch(() => {});
     };
   }, []);
 
@@ -114,7 +154,7 @@ const TrayMenuInner: React.FC = () => {
   const starting = status?.starting ?? false;
 
   const hideTray = () => {
-    setUpdateCheck("idle");
+    setUpdatePhase((p) => (p === "none" || p === "error" ? "idle" : p));
     getCurrentWindow().hide().catch(() => {});
   };
 
@@ -154,21 +194,55 @@ const TrayMenuInner: React.FC = () => {
     await invoke("quit_app").catch(() => {});
   };
 
+  const updateBusy = updatePhase === "checking" || updatePhase === "downloading";
+
   const handleCheckUpdates = async () => {
-    if (updateCheck === "checking") return;
-    setUpdateCheck("checking");
+    if (updateBusy) return;
+    setUpdatePhase("checking");
+    setUpdateError(null);
     try {
       const info = await invoke<AppUpdateInfo>("check_app_update");
       if (info.hasUpdate && info.assetUrl) {
-        await emit("app-update-checked", info);
-        await invoke("show_main_window").catch(() => {});
-        hideTray();
-        setUpdateCheck("idle");
+        setUpdateVersion(info.latestVersion);
+        setUpdatePercent(0);
+        setUpdatePhase("downloading");
+        try {
+          const st = await invoke<UpdateDownloadState>("download_app_update", {
+            assetUrl: info.assetUrl,
+            assetName: info.assetName,
+            assetSha256Url: info.assetSha256Url,
+            releaseUrl: info.releaseUrl,
+            version: info.latestVersion,
+          });
+          setUpdateVersion(st.version || info.latestVersion);
+          if (st.ready) {
+            setUpdatePercent(100);
+            setUpdatePhase("ready");
+          } else if (st.error) {
+            setUpdateError(st.error);
+            setUpdatePhase("error");
+          } else {
+            setUpdatePhase("none");
+          }
+        } catch (e) {
+          setUpdateError(String(e));
+          setUpdatePhase("error");
+        }
       } else {
-        setUpdateCheck("none");
+        setUpdatePhase("none");
       }
     } catch {
-      setUpdateCheck("error");
+      setUpdateError(null);
+      setUpdatePhase("error");
+    }
+  };
+
+  const handleRestartToUpdate = async () => {
+    try {
+      await invoke("install_downloaded_update");
+    } catch (e) {
+      setUpdateError(String(e));
+      setUpdatePhase("error");
     }
   };
 
@@ -248,21 +322,39 @@ const TrayMenuInner: React.FC = () => {
             <button
               type="button"
               onClick={handleCheckUpdates}
-              disabled={updateCheck === "checking"}
-              className="w-full flex items-center gap-2.5 rounded-[4px] px-2.5 py-[7px] text-[12px] font-medium text-[var(--fg)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 transition-colors text-left"
+              disabled={updateBusy}
+              className="w-full flex items-center gap-2.5 rounded-[4px] px-2.5 py-[7px] text-[12px] font-medium text-[var(--fg)] hover:bg-[var(--bg-subtle)] disabled:opacity-60 disabled:hover:bg-transparent transition-colors text-left"
             >
               <RefreshCw
-                className={`size-3.5 text-[var(--fg-muted)] shrink-0 ${updateCheck === "checking" ? "animate-spin" : ""}`}
+                className={`size-3.5 text-[var(--fg-muted)] shrink-0 ${updateBusy ? "animate-spin" : ""}`}
               />
               <span>
-                {updateCheck === "checking" ? t("Проверяем обновления…") : t("Проверить обновления")}
+                {updatePhase === "checking"
+                  ? t("Проверяем обновления…")
+                  : updatePhase === "downloading"
+                    ? t("Скачивание… {percent}%", { percent: Math.round(updatePercent) })
+                    : t("Проверить обновления")}
               </span>
             </button>
-            {updateCheck === "none" && (
+            {updatePhase === "none" && (
               <div className="px-2.5 pb-1 text-[11px] text-[var(--success)]">{t("У вас последняя версия")}</div>
             )}
-            {updateCheck === "error" && (
-              <div className="px-2.5 pb-1 text-[11px] text-[var(--danger)]">{t("Не удалось проверить обновления")}</div>
+            {updatePhase === "error" && (
+              <div className="px-2.5 pb-1 break-all text-[11px] text-[var(--danger)]">
+                {updateError ?? t("Не удалось проверить обновления")}
+              </div>
+            )}
+            {updatePhase === "ready" && (
+              <button
+                type="button"
+                onClick={handleRestartToUpdate}
+                className="w-full flex items-center gap-2.5 rounded-[4px] px-2.5 py-[7px] text-[12px] font-medium text-[var(--accent)] hover:bg-[var(--bg-subtle)] transition-colors text-left"
+              >
+                <RotateCcw className="size-3.5 shrink-0" />
+                <span>
+                  {updateVersion ? t("Обновить до v{v}", { v: updateVersion }) : t("Установить обновление")}
+                </span>
+              </button>
             )}
 
             <div className="flex items-center justify-between gap-2 rounded-[4px] px-2.5 py-[7px]">

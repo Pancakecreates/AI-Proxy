@@ -31,6 +31,7 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 dirs = "6"
+json5 = "0.4"
 toml_edit = "0.22"
 regex = "1"
 flate2 = "1"

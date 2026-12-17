@@ -186,9 +186,21 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
       message: string;
     }>("app-update-progress", (ev) => {
       const { phase, percent, message } = ev.payload;
+      if (phase === "ready") {
+        // A download started from the tray (or another window) must still
+        // light up the restart button here, even when this window never saw
+        // the download start itself.
+        invoke<UpdateDownloadState | null>("get_update_download_state")
+          .then((st) => {
+            if (st) setUpdateDownload(st);
+          })
+          .catch(() => {});
+      }
       setUpdateDownload((prev) => {
         if (phase === "ready") {
-          return prev ? { ...prev, downloading: false, ready: true, percent: 100, message } : prev;
+          return prev
+            ? { ...prev, downloading: false, ready: true, percent: 100, message }
+            : { version: "", ready: true, downloading: false, percent: 100, message, path: null, error: null };
         }
         if (phase === "error") {
           return prev

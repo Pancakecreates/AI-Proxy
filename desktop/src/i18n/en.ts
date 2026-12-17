@@ -453,4 +453,8 @@ export const en: Record<string, string> = {
   "Не удалось проверить обновления": "Could not check for updates",
   "Проще всего: укажите «Свой HTTP-прокси» и включите «Системный прокси Windows» выше — тогда обход заработает во всех приложениях сразу, без ручной настройки.": "Simplest way: set «Your HTTP proxy» and enable «Windows system proxy» above — the bypass will then work in all apps at once with no manual setup.",
   "Либо выберите приложение и нажмите «Скопировать» — получите готовые переменные окружения или флаг. Тумблер переключает режим: «Только API» — приложение ходит к моделям через шлюз AI-Proxy; «Весь трафик» — приложение целиком идёт через прокси-маршрутизатор (порт {port}). Для IDE доступен только второй режим.": "Or pick an app and press Copy to get ready-made environment variables or a launch flag. The toggle switches the mode: «API only» — the app talks to models through the AI-Proxy gateway; «All traffic» — the whole app goes through the proxy router (port {port}). IDEs only support the second mode.",
+  "Скачивание… {percent}%": "Downloading… {percent}%",
+  "Обновить до v{v}": "Update to v{v}",
+  "Установить обновление": "Install update",
+  "OpenCode через OpenAI API": "OpenCode via the OpenAI API",
 };

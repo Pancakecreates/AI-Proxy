@@ -397,6 +397,52 @@ pub async fn regenerate_api_key(
     Ok(settings)
 }
 
+/// Merges the AI Proxy provider block into an OpenCode config (JSONC).
+/// Existing providers, models and unrelated settings are preserved.
+fn merge_opencode_jsonc(existing: &str, base_url: &str, token: &str) -> Result<String, String> {
+    let mut doc: serde_json::Value = if existing.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        json5::from_str(existing).map_err(|e| format!("opencode.jsonc could not be parsed: {e}"))?
+    };
+    let root = doc
+        .as_object_mut()
+        .ok_or("opencode.jsonc must contain a JSON object")?;
+    if !root.contains_key("providers") {
+        root.insert("providers".to_string(), serde_json::json!({}));
+    }
+    let providers = root
+        .get_mut("providers")
+        .and_then(|v| v.as_object_mut())
+        .ok_or("The providers key in opencode.jsonc must be an object")?;
+    let provider = providers
+        .entry("aiproxy".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let provider = provider
+        .as_object_mut()
+        .ok_or("providers.aiproxy in opencode.jsonc must be an object")?;
+    provider
+        .entry("name".to_string())
+        .or_insert_with(|| serde_json::json!("AI Proxy (local)"));
+    provider.insert(
+        "package".to_string(),
+        serde_json::json!("@opencode/ai/providers/openai-compatible"),
+    );
+    let settings = provider
+        .entry("settings".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let settings = settings
+        .as_object_mut()
+        .ok_or("providers.aiproxy.settings must be an object")?;
+    settings.insert("baseURL".to_string(), serde_json::json!(base_url));
+    settings.insert("apiKey".to_string(), serde_json::json!(token));
+    provider.insert(
+        "discovery".to_string(),
+        serde_json::json!({ "format": "openrouter" }),
+    );
+    serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
+}
+
 fn gateway_host(host: &str) -> &str {
     match host.trim() {
         "" | "0.0.0.0" | "::" | "[::]" => "127.0.0.1",
@@ -501,6 +547,28 @@ pub async fn write_gateway_config(
             provider["auth"] = toml_edit::Item::Table(auth);
             providers.insert("aiproxy", toml_edit::Item::Table(provider));
             std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())?;
+            Ok(path.to_string_lossy().to_string())
+        }
+        "opencode" => {
+            let dir = home.join(".config").join("opencode");
+            let path = dir.join("opencode.jsonc");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            let port = if s.openai_port != s.anthropic_port {
+                s.openai_port
+            } else {
+                s.anthropic_port
+            };
+            let text = merge_opencode_jsonc(&existing, &format!("http://{host}:{port}/v1"), &token)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if path.exists() {
+                let backup = dir.join(format!(
+                    "opencode.jsonc.bak-aiproxy-{}",
+                    chrono::Local::now().format("%Y%m%d-%H%M%S")
+                ));
+                let _ = std::fs::copy(&path, backup);
+            }
+            std::fs::write(&path, format!("{text}\n")).map_err(|e| e.to_string())?;
             Ok(path.to_string_lossy().to_string())
         }
         other => Err(format!("Unknown gateway «{other}»")),
@@ -2427,5 +2495,36 @@ mod tests {
         std::fs::write(nested.join("state.json"), "{}").unwrap();
         assert!(provider_signed_in_at("cline", &dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_config_merge_keeps_existing_entries_and_sets_discovery() {
+        let existing = r#"{
+  // user comment
+  "provider": { "ollama": { "name": "Ollama Local", } },
+  "providers": {
+    "aiproxy": {
+      "name": "My Proxy",
+      "settings": { "apiKey": "old", "headerTimeout": 600000 },
+      "models": { "flex": { "name": "AI Proxy Flex" } },
+    },
+  },
+}"#;
+        let merged = merge_opencode_jsonc(existing, "http://127.0.0.1:8788/v1", "aipx_test").unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(doc["provider"]["ollama"]["name"], "Ollama Local");
+        let proxy = &doc["providers"]["aiproxy"];
+        assert_eq!(proxy["name"], "My Proxy", "existing name is kept");
+        assert_eq!(proxy["package"], "@opencode/ai/providers/openai-compatible");
+        assert_eq!(proxy["discovery"]["format"], "openrouter");
+        assert_eq!(proxy["settings"]["apiKey"], "aipx_test");
+        assert_eq!(proxy["settings"]["baseURL"], "http://127.0.0.1:8788/v1");
+        assert_eq!(proxy["settings"]["headerTimeout"], 600000);
+        assert_eq!(proxy["models"]["flex"]["name"], "AI Proxy Flex");
+        // Empty existing config yields a fresh provider block.
+        let fresh = merge_opencode_jsonc("", "http://127.0.0.1:8788/v1", "aipx_x").unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&fresh).unwrap();
+        assert_eq!(doc["providers"]["aiproxy"]["settings"]["apiKey"], "aipx_x");
+        assert!(merge_opencode_jsonc("[1,2]", "u", "t").is_err());
     }
 }

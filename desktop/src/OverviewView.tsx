@@ -90,7 +90,7 @@ interface GatewayColumnProps {
   active: boolean;
   url: string;
   token: string;
-  gateway: "claude" | "codex";
+  gateway: "claude" | "codex" | "opencode";
   fileLabel: string;
   configPreview: string;
   configCopy: string;
@@ -307,6 +307,24 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     );
     return lines.join("\n");
   };
+  const opencodeSnippet = (tok: string) =>
+    JSON.stringify(
+      {
+        providers: {
+          aiproxy: {
+            name: "AI Proxy (local)",
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: {
+              baseURL: openaiUrl,
+              apiKey: tok,
+            },
+            discovery: { format: "openrouter" },
+          },
+        },
+      },
+      null,
+      2,
+    );
 
   const inputTokens = usage?.totalInputTokens ?? 0;
   const outputTokens = usage?.totalOutputTokens ?? 0;
@@ -371,7 +389,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </StatGrid>
 
         <Panel className="overflow-hidden">
-          <div className="grid grid-cols-1 divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+          <div className="grid grid-cols-1 divide-y lg:grid-cols-3 lg:divide-x lg:divide-y-0">
             <GatewayColumn
               brand="claude"
               title="Anthropic Gateway"
@@ -397,6 +415,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               configPreview={codexSnippet(maskedToken, codexTarget)}
               configCopy={codexSnippet(apiToken, codexTarget)}
               codexModel={codexTarget}
+            />
+            <GatewayColumn
+              brand="opencode"
+              title="OpenCode"
+              subtitle={t("OpenCode через OpenAI API")}
+              active={Boolean(status?.running && settings.enableOpenai)}
+              url={openaiUrl}
+              token={apiToken}
+              gateway="opencode"
+              fileLabel={`~/.config/opencode/opencode.jsonc · providers.aiproxy`}
+              configPreview={opencodeSnippet(maskedToken)}
+              configCopy={opencodeSnippet(apiToken)}
+              codexModel={null}
             />
           </div>
         </Panel>
