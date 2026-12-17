@@ -106,10 +106,13 @@ impl BackendInstance {
 /// whole context along just to produce one short line, so they can be routed to
 /// a free model.
 pub fn is_title_generation_request(req: &UnifiedTurnRequest) -> bool {
-    const MARKERS: [&str; 3] = [
+    const MARKERS: [&str; 5] = [
         "short title for a task that will be created",
         "Generate a concise, single-line task title",
         "job is to provide a short title",
+        // OpenCode title agent.
+        "You name conversations so the user can find them later",
+        "Reply with only a different title.",
     ];
     let mut texts: Vec<&str> = Vec::new();
     if !req.system.is_empty() {
@@ -2514,6 +2517,10 @@ mod tests {
         assert!(is_title_generation_request(&mk(
             "You are a helpful assistant. You will be presented with a user prompt, and your job is to provide a short title for a task that will be created from that prompt."
         )));
+        // OpenCode title agent: the instruction sits in the system prompt.
+        let mut opencode = mk("Here is the first message of the conversation: <message>hello</message>");
+        opencode.system = "You name conversations so the user can find them later in a list of past sessions.".into();
+        assert!(is_title_generation_request(&opencode));
         // A regular turn must not be intercepted, otherwise the user would
         // silently lose the model they picked.
         assert!(!is_title_generation_request(&mk("почини роутер и сделай релиз")));

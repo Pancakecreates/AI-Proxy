@@ -58,7 +58,13 @@ const TrayMenuInner: React.FC = () => {
     observer.observe(el);
     document.fonts?.ready.then(() => reportSize()).catch(() => {});
     const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (focused) reportSize();
+      if (focused) {
+        reportSize();
+      } else {
+        // The tray window stays mounted between openings; drop the transient
+        // "already up to date" result so it is not shown on the next open.
+        setUpdateCheck("idle");
+      }
     });
     return () => {
       observer.disconnect();
@@ -108,6 +114,7 @@ const TrayMenuInner: React.FC = () => {
   const starting = status?.starting ?? false;
 
   const hideTray = () => {
+    setUpdateCheck("idle");
     getCurrentWindow().hide().catch(() => {});
   };
 
