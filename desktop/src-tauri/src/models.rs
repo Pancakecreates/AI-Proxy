@@ -1089,15 +1089,72 @@ pub fn format_openai_models_list(models: &[BackendModelEntry]) -> Value {
     let data: Vec<Value> = models
         .iter()
         .map(|m| {
+            let input_modalities: Vec<&str> = if m.supports_images {
+                vec!["text", "image"]
+            } else {
+                vec!["text"]
+            };
+            let modality = if m.supports_images { "text+image->text" } else { "text->text" };
+            let efforts: Vec<&str> = m.supported_efforts.iter().map(|e| e.as_str()).collect();
+            let speeds: Vec<&str> = m.supported_speeds.iter().map(|s| s.as_str()).collect();
+            let mut supported_parameters: Vec<&str> = vec![
+                "max_tokens",
+                "temperature",
+                "top_p",
+                "stop",
+                "stream",
+                "tools",
+                "tool_choice",
+            ];
+            if !efforts.is_empty() {
+                supported_parameters.extend(["reasoning", "reasoning_effort", "include_reasoning"]);
+            }
+            let reasoning = if efforts.is_empty() {
+                json!({ "supported": false })
+            } else {
+                json!({ "supported": true, "effort": &efforts })
+            };
+            let supported_features: Vec<&str> = vec!["tools"];
             json!({
                 "id": m.qualified_id,
                 "object": "model",
                 "created": 1767225600u64,
                 "owned_by": m.backend_kind.as_str(),
+                "name": m.display_name,
                 "display_name": m.display_name,
                 "description": m.description,
                 "max_input_tokens": m.max_input_tokens,
-                "max_tokens": m.max_tokens
+                "max_tokens": m.max_tokens,
+                "context_window": m.max_input_tokens,
+                "max_output_tokens": m.max_tokens,
+                "context_length": m.max_input_tokens,
+                "max_output_length": m.max_tokens,
+                "architecture": {
+                    "modality": modality,
+                    "input_modalities": &input_modalities,
+                    "output_modalities": ["text"]
+                },
+                "input_modalities": &input_modalities,
+                "output_modalities": ["text"],
+                "top_provider": {
+                    "context_length": m.max_input_tokens,
+                    "max_completion_tokens": m.max_tokens,
+                    "is_moderated": false
+                },
+                "supported_parameters": supported_parameters,
+                "supported_features": supported_features,
+                "supported_sampling_parameters": ["temperature", "top_p", "max_tokens", "stop"],
+                "reasoning": reasoning,
+                "supported_efforts": &efforts,
+                "supported_speeds": &speeds,
+                "is_free": m.is_free,
+                "brand": m.brand,
+                "backend": m.backend_key,
+                "backend_kind": m.backend_kind.as_str(),
+                "backend_label": m.backend_label,
+                "native_id": m.native_id,
+                "gateway_id": m.gateway_id,
+                "context_inferred": m.context_inferred
             })
         })
         .collect();
@@ -1691,6 +1748,56 @@ mod tests {
             Some(("deepseek-v4-1-flash-1017".to_string(), ThoughtLevel::Xhigh))
         );
     }
+
+    #[test]
+    fn openai_models_list_reports_capabilities_and_efforts() {
+        let entry = |qualified: &str, efforts: Vec<ThoughtLevel>, images: bool, free: bool| BackendModelEntry {
+            id: qualified.to_string(),
+            name: qualified.to_string(),
+            display_name: format!("Display {qualified}"),
+            gateway_id: format!("gw-{qualified}"),
+            supports_images: images,
+            description: format!("Desc {qualified}"),
+            backend_key: "ext:tokenrouter".to_string(),
+            backend_kind: BackendKind::External,
+            backend_label: "TokenRouter".to_string(),
+            native_id: qualified.to_string(),
+            qualified_id: qualified.to_string(),
+            brand: "deepseek".to_string(),
+            max_input_tokens: 1_000_000,
+            max_tokens: 8_192,
+            supported_efforts: efforts,
+            supported_speeds: vec![SpeedMode::Standard, SpeedMode::Fast],
+            is_free: free,
+            context_inferred: false,
+        };
+        let models = vec![
+            entry("ext:tokenrouter/deepseek-v4.1-flash-1214-free", vec![ThoughtLevel::Low, ThoughtLevel::High], true, true),
+            entry("oc-free.text-only", vec![], false, false),
+        ];
+        let list = format_openai_models_list(&models);
+        let data = list["data"].as_array().unwrap();
+        assert_eq!(data.len(), 2);
+
+        let vision = &data[0];
+        assert_eq!(vision["input_modalities"], json!(["text", "image"]));
+        assert_eq!(vision["architecture"]["modality"], "text+image->text");
+        assert_eq!(vision["architecture"]["input_modalities"], json!(["text", "image"]));
+        assert_eq!(vision["context_length"], 1_000_000);
+        assert_eq!(vision["top_provider"]["max_completion_tokens"], 8_192);
+        assert_eq!(vision["max_output_length"], 8_192);
+        assert_eq!(vision["reasoning"]["supported"], true);
+        assert_eq!(vision["reasoning"]["effort"], json!(["low", "high"]));
+        assert_eq!(vision["supported_efforts"], json!(["low", "high"]));
+        assert_eq!(vision["supported_speeds"], json!(["standard", "fast"]));
+        assert!(vision["supported_parameters"].as_array().unwrap().contains(&json!("reasoning_effort")));
+        assert_eq!(vision["is_free"], true);
+        assert_eq!(vision["backend_kind"], "external");
+
+        let text_only = &data[1];
+        assert_eq!(text_only["input_modalities"], json!(["text"]));
+        assert_eq!(text_only["architecture"]["modality"], "text->text");
+        assert_eq!(text_only["reasoning"]["supported"], false);
+        assert!(!text_only["supported_parameters"].as_array().unwrap().contains(&json!("reasoning")));
+    }
 }
-
-
