@@ -8,44 +8,47 @@ web
 
 ## Users
 
-Разработчик (русскоязычный интерфейс), который ежедневно работает в Windows и запускает несколько AI-кодинговых CLI одновременно: Claude Code, Codex, OpenCode, Gemini CLI, Grok CLI, Copilot, Devin и др. Его задача — чтобы все агенты ходили через одну точку, видеть куда уходят запросы и сколько это стоит, и входить в аккаунты провайдеров без ручной возни.
+A developer (Russian- and English-speaking interface) who works primarily on Windows and runs several AI coding CLIs at once: Claude Code, Codex, OpenCode, Antigravity/Gemini, Grok Build, Copilot, Devin, and others. Their job is to route every agent through one endpoint, see where requests go and what they cost, and sign in to provider accounts without manual setup.
 
 ## Product Purpose
 
-Локальный прокси-шлюз и панель управления: принимает API-запросы от AI CLI по нескольким протоколам (anthropic, openai, sandbox-*), маршрутизирует их на выбранную модель/аккаунт, логирует каждый запрос (модель, усилие, токены, задержка, статус) и считает траты — реальные списания и расчётный эквивалент API отдельно. Управляет установкой и входом в аккаунты CLI.
+A local proxy gateway and control panel: it accepts API requests from AI CLIs and compatible clients over the Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses protocols, routes them to the selected model/account (including Flex auto-routing and third-party APIs), logs every request (model, effort, tokens, latency, status), and calculates spend — actual charges and the estimated API equivalent separately. It also manages CLI installation, account sign-in, and provider quotas.
 
 ## Positioning
 
-Один локальный шлюз для всех агентских CLI сразу — с журналом, квотами и тратами в одном месте; соседние продукты либо только проксируют, либо только показывают статистику.
+One local gateway for every agent CLI at once — with logs, quotas, and spend in one place; neighboring products either only proxy or only show statistics.
 
 ## Operating Context
 
-- Десктопное приложение Tauri 2 (Rust + React 19 + Tailwind 4) под Windows; фронт рендерится в webview.
-- Работает постоянно в фоне рядом с терминалом и IDE; пользователь смотрит в него периодами — проверить лог, квоту, траты.
-- Экраны: Обзор, Аккаунты, Чат, Модели, Траты, Логи, Настройки.
-- Вход в аккаунты CLI — через реальное окно терминала с интерактивным логином.
+- Tauri 2 desktop app (Rust + React 19 + Tailwind 4) for Windows, macOS, and Linux; the frontend renders in a webview.
+- Runs in the background next to the terminal and IDE; the user checks logs, quotas, and spend periodically.
+- Screens: Overview, Chat, Models, Accounts & CLI, Usage, Logs, Settings.
+- CLI account sign-in uses a real terminal window with interactive login where required, or an in-app browser/device flow for supported providers.
+- Managed runtimes, ACP agents, account profiles, and caches live under the app data directory (`%APPDATA%/AI-Proxy` on Windows); legacy OpenBot data is migrated once.
 
 ## Capabilities and Constraints
 
-- Светлая и тёмная темы — обе равноправны.
-- Акцентные цвета на выбор: Оранжевый (основной), Зелёный, Синий, Серый — названия только по-русски.
-- Локальные данные: SQLite, конфиг, API-токен `aipx_…` генерируется при первом запуске.
-- Не выдумывать точные траты: расчётные суммы помечаются `~`.
+- Light and dark themes with an Auto option — all treated as equal.
+- Accent colors: Orange (default), Green, Blue, Gray — names localized in Russian and English.
+- Local data: SQLite database, settings, and an `aipx_…` API token generated on first launch.
+- Ready-to-paste gateway configs for Claude Code, Codex CLI, and OpenCode, with a **Create file** action that merges into the existing config.
+- Third-party OpenAI- and Anthropic-compatible APIs can be added by base URL and key alongside local CLI backends.
+- Do not invent exact spend: estimated amounts are marked with `~`.
 
 ## Brand Commitments
 
-- Имя продукта: AI Proxy.
-- Оранжевый — фирменный акцент, сдержанное использование.
-- Без заголовков капсом, без консольного/терминального начертания как основного шрифта UI.
-- Иконки провайдеров — настоящие логотипы, не буквенные заглушки.
+- Product name: AI Proxy.
+- Orange is the signature accent, used with restraint.
+- No all-caps headings, no monospace/terminal type as the primary UI font.
+- Provider icons are real logos, not letter placeholders.
 
 ## Evidence on Hand
 
-- Реальные логотипы провайдеров: `desktop/src/assets/icons/*.svg` (gilbarbara/logos, CC0; кредиты в `icons-credits.json`).
-- NSIS-брендинг установщика: `desktop/src-tauri/icons/nsis-*.bmp`.
+- Real provider logos: `desktop/public/brands/*.svg` (gilbarbara/logos, CC0; credits in `desktop/public/brands/icons-credits.json`).
+- NSIS installer branding: `desktop/src-tauri/icons/nsis-*.bmp`.
 
 ## Product Principles
 
-- Честные числа: фактическая модель и реальные списания отдельно от оценок.
-- Инструмент, а не витрина: плотность и читаемость важнее эффектов.
-- Один взгляд — один ответ: статус, траты и проблемы читаются без скролла.
+- Honest numbers: the actual model and real charges are shown separately from estimates.
+- A tool, not a showcase: density and readability matter more than effects.
+- One glance, one answer: status, spend, and problems are readable without scrolling.
