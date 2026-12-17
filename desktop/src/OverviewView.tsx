@@ -165,7 +165,7 @@ const GatewayColumn: React.FC<GatewayColumnProps> = ({
         />
       </div>
 
-      <div className="mt-3 space-y-2 border-t bg-[var(--bg-subtle)] px-4 py-2.5">
+      <div className="mt-3 space-y-2 border-t px-4 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="truncate font-mono text-[10.5px] text-[var(--fg-subtle)]" title={fileLabel}>
             {fileLabel}

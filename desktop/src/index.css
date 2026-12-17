@@ -322,6 +322,9 @@
   border: 3px solid transparent;
   background-clip: content-box;
 }
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
 
 html[data-theme="dark"] .brand-ink-invert {
   filter: invert(1) brightness(1.06);
