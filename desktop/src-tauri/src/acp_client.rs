@@ -65,6 +65,36 @@ fn starts_status_sentence(text: &str) -> bool {
         .map_or(false, |c| c.is_uppercase() || c.is_ascii_digit() || matches!(c, '«' | '[' | '(' | '`'))
 }
 
+/// Below this size the replay file indirection is not worth it: the agent may
+/// spend a whole tool roundtrip reading the attachment, while a few kilobytes
+/// inline cost nothing.
+const REPLAY_OFFLOAD_MIN_BYTES: usize = 4096;
+
+/// Kinds verified live against their CLIs to resolve file:// resource links in
+/// session/prompt into model context (probe: a token existing only inside the
+/// linked file is echoed back — devin CLI 3000.x, opencode 2.6.x). ACP makes
+/// resource_link a baseline requirement, but unverified backends stay on the
+/// inline replay: a silently dropped history costs more than a large payload.
+fn acp_replay_offload_supported(kind: BackendKind) -> bool {
+    matches!(kind, BackendKind::Devin | BackendKind::Opencode)
+}
+
+/// Local path as a file:// URI: `C:\x\y` → `file:///C:/x/y`, everything outside
+/// the unreserved set (plus `/` and `:`) percent-encoded by UTF-8 byte.
+fn file_uri_for_path(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.trim_start_matches('/');
+    let mut out = String::from("file:///");
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 #[derive(Clone)]
 pub struct AcpEndpointConfig {
     pub key: String,
@@ -1318,26 +1348,29 @@ impl AcpBackend {
         };
 
         let mut blocks: Vec<Value> = Vec::new();
-        let mut text_chunks: Vec<String> = Vec::new();
+        // (text, is_current_user_message): the final user turn of a fresh replay
+        // is marked so it can stay inline when the rest is offloaded to a file.
+        let mut text_chunks: Vec<(String, bool)> = Vec::new();
         let mut images: Vec<Value> = Vec::new();
 
         if is_fresh && !req.system.trim().is_empty() {
-            text_chunks.push(format!("<system_instructions>\n{}\n</system_instructions>", req.system.trim()));
+            text_chunks.push((format!("<system_instructions>\n{}\n</system_instructions>", req.system.trim()), false));
         }
         if delta.len() == 1 && delta[0].role == "user" {
             let flat = delta[0].flattened_text();
             if !flat.is_empty() {
-                text_chunks.push(flat);
+                text_chunks.push((flat, is_fresh));
             }
             for img in &delta[0].images {
                 images.push(json!({ "type": "image", "data": img.data, "mimeType": img.mime_type }));
             }
         } else {
-            for m in delta {
+            let last_idx = delta.len().saturating_sub(1);
+            for (i, m) in delta.iter().enumerate() {
                 let lbl = if m.role == "assistant" { "Assistant" } else { "User" };
                 let flat = m.flattened_text();
                 if !flat.is_empty() {
-                    text_chunks.push(format!("[{lbl}]\n{flat}"));
+                    text_chunks.push((format!("[{lbl}]\n{flat}"), is_fresh && i == last_idx && m.role == "user"));
                 }
                 for img in &m.images {
                     images.push(json!({ "type": "image", "data": img.data, "mimeType": img.mime_type }));
@@ -1345,14 +1378,75 @@ impl AcpBackend {
             }
         }
         if !images.is_empty() && !supports_images {
-            text_chunks.push(format!(
-                "[{} image attachment(s) omitted because selected model does not support images]",
-                images.len()
+            text_chunks.push((
+                format!(
+                    "[{} image attachment(s) omitted because selected model does not support images]",
+                    images.len()
+                ),
+                false,
             ));
             images.clear();
         }
-        if !text_chunks.is_empty() {
-            blocks.push(json!({ "type": "text", "text": text_chunks.join("\n\n") }));
+
+        // Fresh-session replay offload: the bulk — system instructions plus
+        // prior history — goes into a temp file referenced as a resource_link,
+        // keeping only the live user message inline. The wire payload stops
+        // scaling with conversation length (an opencode system prompt alone is
+        // ~170 KB re-sent per fresh session); the agent reads the file itself.
+        // ACP makes resource_link support mandatory for agents, but only the
+        // kinds empirically verified to actually resolve file:// links into
+        // model context are allowed — a silently dropped history costs more
+        // than a large payload. The file is deleted when the turn ends: by the
+        // time session/prompt returns, the content lives in the agent's own
+        // session state.
+        let mut offload_path: Option<std::path::PathBuf> = None;
+        if is_fresh && acp_replay_offload_supported(self.cfg.kind) {
+            let file_body = text_chunks
+                .iter()
+                .filter(|(_, is_user)| !is_user)
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if file_body.len() >= REPLAY_OFFLOAD_MIN_BYTES {
+                let mut hasher = Sha256::new();
+                hasher.update(self.cfg.key.as_bytes());
+                hasher.update(session.id.as_bytes());
+                let digest = hasher.finalize();
+                let fname: String = digest[..10].iter().map(|b| format!("{b:02x}")).collect();
+                let dir = std::env::temp_dir().join("ai-proxy-replay");
+                let path = dir.join(format!("replay-{fname}.txt"));
+                let written = tokio::fs::create_dir_all(&dir).await.is_ok()
+                    && tokio::fs::write(&path, file_body.as_bytes()).await.is_ok();
+                if written {
+                    offload_path = Some(path);
+                }
+            }
+        }
+
+        if let Some(path) = &offload_path {
+            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            blocks.push(json!({
+                "type": "resource_link",
+                "uri": file_uri_for_path(path),
+                "name": "conversation-context.txt",
+                "mimeType": "text/plain",
+                "size": size,
+            }));
+            let user_text = text_chunks
+                .iter()
+                .find(|(_, is_user)| *is_user)
+                .map(|(t, _)| t.strip_prefix("[User]\n").unwrap_or(t.as_str()).to_string());
+            let mut inline = String::from(
+                "The attached file is part of this prompt: it contains the system instructions \
+                 and the earlier conversation history of this session. Read it in full before responding.",
+            );
+            if let Some(user) = user_text {
+                inline.push_str("\n\n");
+                inline.push_str(&user);
+            }
+            blocks.push(json!({ "type": "text", "text": inline }));
+        } else if !text_chunks.is_empty() {
+            blocks.push(json!({ "type": "text", "text": text_chunks.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("\n\n") }));
         }
         blocks.extend(images);
         if blocks.is_empty() {
@@ -1522,6 +1616,9 @@ impl AcpBackend {
             prompt_fut.await
         };
 
+        if let Some(path) = &offload_path {
+            let _ = tokio::fs::remove_file(path).await;
+        }
         self.session_sinks.lock().await.remove(&sid_clone);
         self.clear_tools(Some(&sid_clone)).await;
         let (assistant_text, thinking_text, mut input_tokens, mut output_tokens, mut cache_read_tokens, mut measured, acu_amount) =
@@ -2335,5 +2432,272 @@ mod cancel_integration_tests {
         assert!(antigravity_turbo_enabled(DevinMode::Smart));
         assert!(!antigravity_turbo_enabled(DevinMode::Ask));
         assert!(!antigravity_turbo_enabled(DevinMode::Plan));
+    }
+}
+
+#[cfg(test)]
+mod offload_integration_tests {
+    use super::*;
+    use crate::types::NormalizedMessage;
+    use std::io::{BufRead as StdBufRead, Write as StdWrite};
+
+    fn write_json_line(stdout: &mut impl StdWrite, value: Value) {
+        let mut line = value.to_string();
+        line.push('\n');
+        let _ = stdout.write_all(line.as_bytes());
+        let _ = stdout.flush();
+    }
+
+    fn write_child_response(stdout: &mut impl StdWrite, id: Value, result: Value) {
+        write_json_line(stdout, json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    /// Auxiliary entry point in the test binary: with the env variable set,
+    /// the process acts as a minimal ACP agent that dumps every session/prompt
+    /// params object as one JSON line into the events file and completes the
+    /// turn immediately.
+    #[test]
+    fn fake_acp_dump_child() {
+        if std::env::var("AI_PROXY_FAKE_ACP_DUMP_CHILD").is_err() {
+            return;
+        }
+        let events_path = std::env::var("AI_PROXY_FAKE_ACP_EVENTS").unwrap_or_default();
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout();
+
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            let method = msg.get("method").and_then(|v| v.as_str());
+            let id = msg.get("id").cloned();
+            match method {
+                Some("initialize") => {
+                    if let Some(id) = id {
+                        write_child_response(&mut stdout, id, json!({ "protocolVersion": 1, "authMethods": [] }));
+                    }
+                }
+                Some("session/new") => {
+                    if let Some(id) = id {
+                        write_child_response(&mut stdout, id, json!({
+                            "sessionId": "fake-session",
+                            "configOptions": []
+                        }));
+                    }
+                }
+                Some("session/prompt") => {
+                    if let Some(params) = msg.get("params") {
+                        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&events_path) {
+                            let _ = writeln!(file, "PROMPT {params}");
+                            let _ = file.flush();
+                        }
+                    }
+                    if let Some(sid) = msg
+                        .get("params")
+                        .and_then(|p| p.get("sessionId"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                    {
+                        write_json_line(&mut stdout, json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": "done" }
+                                }
+                            }
+                        }));
+                    }
+                    if let Some(id) = id {
+                        write_child_response(&mut stdout, id, json!({ "stopReason": "end_turn" }));
+                    }
+                }
+                _ => {
+                    if let Some(id) = id {
+                        write_child_response(&mut stdout, id, json!({}));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run_dump_turn(kind: BackendKind) -> String {
+        let mut env = HashMap::new();
+        env.insert("AI_PROXY_FAKE_ACP_DUMP_CHILD".to_string(), Some("1".to_string()));
+        let events_path = std::env::temp_dir()
+            .join(format!("ai-proxy-acp-dump-{}.log", uuid::Uuid::new_v4()))
+            .to_string_lossy()
+            .to_string();
+        env.insert("AI_PROXY_FAKE_ACP_EVENTS".to_string(), Some(events_path.clone()));
+
+        let exe = std::env::current_exe().expect("current test executable");
+        let cfg = AcpEndpointConfig {
+            key: format!("dump-{kind:?}"),
+            kind,
+            label: "Dump ACP".into(),
+            executable: exe.to_string_lossy().to_string(),
+            args: vec![
+                "--nocapture".into(),
+                "--exact".into(),
+                "acp_client::offload_integration_tests::fake_acp_dump_child".into(),
+            ],
+            env_overrides: env,
+            auth_method_ids: Vec::new(),
+            supports_close_session: false,
+            close_force_meta: false,
+            qualified_prefix: "fake.".into(),
+            description_prefix: "Fake".into(),
+            opencode_filter: None,
+            kilo_filter: None,
+            discovery_cwd: None,
+            identity_profile_dir: None,
+        };
+
+        let app_settings = AppSettings {
+            startup_timeout_ms: 5_000,
+            request_timeout_ms: 5_000,
+            ..Default::default()
+        };
+        let settings = Arc::new(RwLock::new(app_settings));
+        let log: LogFn = Arc::new(|_, _, _| {});
+        let backend = AcpBackend::new(cfg, settings, log);
+        backend.models.write().await.push(RawModelEntry {
+            id: "fake-model".into(),
+            name: "Fake Model".into(),
+            supports_images: true,
+            description: None,
+            supported_efforts: Vec::new(),
+            effort_wire_values: HashMap::new(),
+            default_effort: None,
+            supported_speeds: Vec::new(),
+        });
+
+        let big_system = format!("system-rule-{}", "x".repeat(6_000));
+        let req = UnifiedTurnRequest {
+            model: Some("fake-model".into()),
+            system: big_system.clone(),
+            messages: vec![
+                NormalizedMessage {
+                    role: "user".into(),
+                    text: "first question".into(),
+                    images: Vec::new(),
+                    ..Default::default()
+                },
+                NormalizedMessage {
+                    role: "assistant".into(),
+                    text: "first answer".into(),
+                    images: Vec::new(),
+                    ..Default::default()
+                },
+                NormalizedMessage {
+                    role: "user".into(),
+                    text: "second question".into(),
+                    images: Vec::new(),
+                    ..Default::default()
+                },
+            ],
+            requested_effort: None,
+            thinking_disabled: false,
+            thinking_budget: None,
+            requested_speed: None,
+            cwd: Some(std::env::temp_dir().to_string_lossy().to_string()),
+            ..Default::default()
+        };
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            backend.run_turn("fake-model", &req, None, None),
+        )
+        .await
+        .expect("turn did not finish");
+        assert!(outcome.is_ok(), "turn failed: {:?}", outcome.err());
+        backend.shutdown().await;
+
+        std::fs::read_to_string(&events_path).unwrap_or_default()
+    }
+
+    fn prompt_params(events: &str) -> Value {
+        let line = events
+            .lines()
+            .find(|l| l.starts_with("PROMPT "))
+            .expect("session/prompt was never sent");
+        serde_json::from_str(line.trim_start_matches("PROMPT ")).expect("prompt params are not JSON")
+    }
+
+    #[tokio::test]
+    async fn verified_backend_offloads_large_fresh_replay_to_resource_link() {
+        let events = run_dump_turn(BackendKind::Devin).await;
+        let params = prompt_params(&events);
+        let blocks = params
+            .get("prompt")
+            .and_then(|v| v.as_array())
+            .expect("prompt blocks missing");
+
+        let link = blocks
+            .iter()
+            .find(|b| b.get("type").and_then(|t| t.as_str()) == Some("resource_link"))
+            .expect("verified backend must offload the replay into a resource_link");
+        let uri = link.get("uri").and_then(|v| v.as_str()).unwrap_or_default();
+        assert!(uri.starts_with("file:///"), "resource link must be a file uri: {uri}");
+        assert!(uri.ends_with(".txt"), "resource link must point at the txt file: {uri}");
+
+        let text_block = blocks
+            .iter()
+            .find(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+            .expect("inline text block missing");
+        let text = text_block.get("text").and_then(|v| v.as_str()).unwrap_or_default();
+        assert!(text.contains("second question"), "the live user message stays inline: {text}");
+        assert!(
+            text.contains("attached file"),
+            "the inline text must tell the agent to read the attachment: {text}"
+        );
+        assert!(
+            !text.contains("system-rule-"),
+            "the bulky system instructions must not be inlined when offloaded"
+        );
+        assert!(
+            !text.contains("first question"),
+            "the history replay must not be inlined when offloaded"
+        );
+    }
+
+    #[tokio::test]
+    async fn unverified_backend_keeps_replay_inline() {
+        let events = run_dump_turn(BackendKind::Custom).await;
+        let params = prompt_params(&events);
+        let blocks = params
+            .get("prompt")
+            .and_then(|v| v.as_array())
+            .expect("prompt blocks missing");
+        assert!(
+            blocks
+                .iter()
+                .all(|b| b.get("type").and_then(|t| t.as_str()) != Some("resource_link")),
+            "unverified backend must not receive resource links: {blocks:?}"
+        );
+        let text = blocks
+            .iter()
+            .find(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+            .and_then(|b| b.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        assert!(text.contains("system-rule-"), "system instructions stay inline");
+        assert!(text.contains("[User]\nfirst question"), "history stays inline");
+        assert!(text.contains("[Assistant]\nfirst answer"), "assistant turns stay inline");
+        assert!(text.contains("[User]\nsecond question"), "final user message keeps its label inline");
+    }
+
+    #[test]
+    fn file_uri_for_path_encodes_windows_and_unix_paths() {
+        if cfg!(windows) {
+            let p = std::path::Path::new("C:\\Users\\John Smith\\AppData\\Local\\Temp\\ai-proxy-replay\\replay-ab.txt");
+            assert_eq!(
+                file_uri_for_path(p),
+                "file:///C:/Users/John%20Smith/AppData/Local/Temp/ai-proxy-replay/replay-ab.txt"
+            );
+        } else {
+            let p = std::path::Path::new("/tmp/ai-proxy-replay/replay-ab.txt");
+            assert_eq!(file_uri_for_path(p), "file:///tmp/ai-proxy-replay/replay-ab.txt");
+        }
     }
 }
