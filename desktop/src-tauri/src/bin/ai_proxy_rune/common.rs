@@ -1,0 +1,470 @@
+//! Shared Rune building blocks styled with the AI-Proxy tokens.
+
+use rune::tok::{motion, radius, type_};
+use rune::{Color, El, ScrollSpec, TextStyle, col, el, row, text};
+
+use crate::state::{APP_VERSION, State, check_updates, download_update, install_update};
+use crate::theme::{Paint, card_fill};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Btn {
+    Primary,
+    Secondary,
+    Danger,
+    Ghost,
+}
+
+pub(crate) fn panel(p: Paint) -> El {
+    col()
+        .w_full()
+        .padding(16.0)
+        .gap(12.0)
+        .fill(card_fill(p))
+        .radius(radius::LG)
+        .border(p.hair, p.border)
+        .shadow(1.0, 2.0, p.shadow)
+        .shadow(8.0, 24.0, p.shadow_soft)
+}
+
+pub(crate) fn page_scroll(p: Paint) -> El {
+    col()
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .scroll(ScrollSpec::default())
+        .px(24.0)
+        .pt(4.0)
+        .pb(24.0)
+        .gap(16.0)
+        .clip_fade(0.0, 8.0, 0.0, 16.0)
+        .fill(p.bg)
+}
+
+pub(crate) fn card_title(p: Paint, title: &str, subtitle: Option<&str>) -> El {
+    let mut head = col().gap(2.0).grow(1.0).min_w(0.0);
+    head = head.child(text(title.to_string()).font(type_::TITLE).color(p.text));
+    if let Some(sub) = subtitle {
+        head = head.child(text(sub.to_string()).font(type_::LABEL).color(p.muted).wrap());
+    }
+    head
+}
+
+pub(crate) fn button(
+    p: Paint,
+    key: &'static str,
+    label: impl Into<String>,
+    style: Btn,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    let label = label.into();
+    let (fill, hover, fg, border) = match style {
+        Btn::Primary => (p.accent, p.accent.alpha(0.86), p.accent_fg, p.accent),
+        Btn::Secondary => (p.subtle, p.hover, p.text, p.border_strong),
+        Btn::Danger => (p.danger_soft, p.danger.alpha(0.22), p.danger, p.danger.alpha(0.35)),
+        Btn::Ghost => (Color::TRANSPARENT, p.hover, p.muted, Color::TRANSPARENT),
+    };
+    el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .h(32.0)
+        .px(12.0)
+        .center()
+        .radius(radius::MD)
+        .fill(fill)
+        .border(p.hair, border)
+        .hover(hover)
+        .press(p.hover)
+        .on_press(on_press)
+        .child(
+            text(label)
+                .key("label")
+                .font(type_::LABEL)
+                .color(fg)
+                .a11y_hidden(),
+        )
+}
+
+pub(crate) fn badge(_p: Paint, label: impl Into<String>, fg: Color, bg: Color) -> El {
+    let label = label.into();
+    el()
+        .h(20.0)
+        .px(8.0)
+        .center()
+        .radius(6.0)
+        .fill(bg)
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(fg)
+                .a11y_hidden(),
+        )
+}
+
+pub(crate) fn toggle(p: Paint, on: bool) -> El {
+    let (w, h, k) = (38.0, 22.0, 18.0);
+    let inset = (h - k) / 2.0;
+    el()
+        .size(w, h)
+        .radius(h / 2.0)
+        .fill(if on { p.accent } else if p.dark { Color::WHITE.alpha(0.12) } else { p.border_strong })
+        .motion(motion::SNAPPY)
+        .child(
+            el()
+                .size(k, k)
+                .absolute(if on { w - k - inset } else { inset }, inset)
+                .radius(k / 2.0)
+                .fill(if p.dark { Color::srgb(0xfafafa) } else { Color::srgb(0xffffff) })
+                .shadow(1.0, 3.0, p.shadow),
+        )
+}
+
+pub(crate) fn toggle_row(
+    p: Paint,
+    key: &'static str,
+    title: &str,
+    description: Option<&str>,
+    on: bool,
+    flip: fn(&mut State),
+) -> El {
+    let mut left = col().gap(2.0).grow(1.0).min_w(0.0);
+    left = left.child(
+        text(title.to_string())
+            .key("label")
+            .font(type_::BODY)
+            .color(p.text)
+            .a11y_hidden(),
+    );
+    if let Some(desc) = description {
+        left = left.child(
+            text(desc.to_string())
+                .font(type_::LABEL)
+                .color(p.muted)
+                .wrap()
+                .a11y_hidden(),
+        );
+    }
+    row()
+        .key(key)
+        .role("switch")
+        .label(title.to_string())
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .min_h(50.0)
+        .px(14.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .justify_between()
+        .radius(radius::MD)
+        .hover(p.hover)
+        .press(p.hover)
+        .on_press(flip)
+        .child(left)
+        .child(toggle(p, on).a11y_hidden())
+}
+
+pub(crate) fn setting_row(
+    p: Paint,
+    key: &'static str,
+    title: &str,
+    control: El,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_h(46.0)
+        .px(14.0)
+        .py(6.0)
+        .gap(12.0)
+        .center_y()
+        .justify_between()
+        .child(text(title.to_string()).font(type_::BODY).color(p.text))
+        .child(control)
+}
+
+pub(crate) fn segmented(
+    p: Paint,
+    key: &str,
+    seg_w: f32,
+    options: &'static [(&'static str, &'static str)],
+    current: &str,
+    pick: fn(&mut State, &'static str),
+) -> El {
+    let (h, pad) = (30.0, 2.0);
+    let n = options.len() as f32;
+    let w = seg_w * n + 2.0 * pad;
+    let idx = options
+        .iter()
+        .position(|(value, _)| *value == current)
+        .unwrap_or(0);
+    let mut segs = row().key("segments");
+    for (i, (value, title)) in options.iter().copied().enumerate() {
+        let selected = i == idx;
+        segs = segs.child(
+            el()
+                .key(format!("{key}-{value}"))
+                .role("segment")
+                .label(title)
+                .checked(selected)
+                .focusable(true)
+                .size(seg_w, h - 2.0 * pad)
+                .center()
+                .radius(radius::SM)
+                .hover(if selected { Color::TRANSPARENT } else { p.hover })
+                .on_press(move |s: &mut State| pick(s, value))
+                .child(
+                    text(title)
+                        .key("label")
+                        .font(type_::LABEL)
+                        .color(if selected { p.text } else { p.muted })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    el()
+        .key(key)
+        .role("segmented")
+        .size(w, h)
+        .padding(pad)
+        .radius(radius::MD)
+        .fill(p.subtle)
+        .border(p.hair, p.border)
+        .motion(motion::SNAPPY)
+        .child(
+            el()
+                .key("indicator")
+                .size(seg_w, h - 2.0 * pad)
+                .absolute(pad + idx as f32 * seg_w, pad)
+                .radius(radius::SM)
+                .fill(if p.dark { Color::WHITE.alpha(0.09) } else { Color::WHITE })
+                .shadow(1.0, 2.0, p.shadow)
+                .a11y_hidden(),
+        )
+        .child(segs)
+}
+
+pub(crate) fn stat_card(
+    p: Paint,
+    key: &'static str,
+    label: &str,
+    value: impl Into<String>,
+    hint: Option<String>,
+) -> El {
+    let big = TextStyle::new(22.0, 600.0);
+    let mut column = col()
+        .key(key)
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(14.0)
+        .gap(4.0)
+        .fill(card_fill(p))
+        .radius(radius::LG)
+        .border(p.hair, p.border)
+        .child(text(label.to_string()).font(type_::SECTION).color(p.muted))
+        .child(text(value.into()).font(big).color(p.text));
+    if let Some(hint) = hint {
+        column = column.child(text(hint).font(type_::LABEL).color(p.faint));
+    }
+    column
+}
+
+pub(crate) fn kv_row(p: Paint, key: &'static str, label: &str, value: &str, mono: bool) -> El {
+    let style = if mono { type_::BODY.mono() } else { type_::BODY };
+    row()
+        .key(key)
+        .w_full()
+        .min_h(34.0)
+        .px(4.0)
+        .center_y()
+        .gap(12.0)
+        .child(
+            text(label.to_string())
+                .w(96.0)
+                .font(type_::LABEL)
+                .color(p.faint),
+        )
+        .child(
+            text(value.to_string())
+                .grow(1.0)
+                .font(style)
+                .color(p.text)
+                .wrap(),
+        )
+}
+
+pub(crate) fn message_line(p: Paint, error: bool, message: &str) -> El {
+    let mut line = row()
+        .w_full()
+        .padding(10.0)
+        .radius(radius::MD)
+        .fill(if error { p.danger_soft } else { p.success_soft });
+    line = line.child(
+        text(message.to_string())
+            .font(type_::LABEL)
+            .color(if error { p.danger } else { p.success })
+            .wrap()
+            .grow(1.0),
+    );
+    line
+}
+
+pub(crate) fn error_line(p: Paint, message: &str) -> El {
+    text(message.to_string())
+        .font(type_::LABEL)
+        .color(p.danger)
+        .wrap()
+        .w_full()
+}
+
+pub(crate) fn update_panel(p: Paint, s: &State) -> El {
+    let saving = s.busy.saving;
+    let mut head = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .justify_between()
+        .child(card_title(
+            p,
+            "Обновления",
+            Some("Проверка сборок на GitHub Releases"),
+        ));
+    let mut actions = row().gap(8.0).center_y();
+    if s.settings.receive_beta_updates {
+        actions = actions.child(badge(p, "Бета-канал", p.accent, p.accent_soft));
+    } else {
+        actions = actions.child(badge(p, "Стабильный канал", p.muted, p.subtle));
+    }
+    let check_label = if s.busy.update_check {
+        "Проверка…"
+    } else {
+        "Проверить"
+    };
+    let _ = saving;
+    actions = actions.child(button(
+        p,
+        "update-check",
+        check_label,
+        Btn::Secondary,
+        |s| check_updates(s),
+    ));
+    head = head.child(actions);
+
+    let mut body = panel(p).child(head);
+
+    if let Some(err) = &s.update_error {
+        body = body.child(message_line(p, true, &format!("Ошибка обновления: {err}")));
+    }
+
+    if let Some(info) = &s.update_info {
+        if info.has_update {
+            let mut block = col()
+                .w_full()
+                .padding(14.0)
+                .gap(8.0)
+                .radius(radius::MD)
+                .fill(p.accent_soft)
+                .border(p.hair, p.accent.alpha(0.28));
+            let mut title_row = row().w_full().gap(8.0).center_y();
+            title_row = title_row.child(
+                text(format!("Доступна версия {}", info.latest_version))
+                    .font(type_::TITLE)
+                    .color(p.text),
+            );
+            if info.is_prerelease {
+                title_row = title_row.child(badge(p, "PRE-RELEASE", p.accent, p.dark_or_white(0.12)));
+            }
+            block = block.child(title_row);
+            block = block.child(
+                text(format!(
+                    "Текущая версия {} · {}",
+                    APP_VERSION, info.current_version
+                ))
+                .font(type_::LABEL)
+                .color(p.muted),
+            );
+            if !info.release_notes.trim().is_empty() {
+                block = block.child(
+                    text(crate::theme::truncate_chars(info.release_notes.trim(), 320))
+                        .font(type_::BODY)
+                        .color(p.muted)
+                        .wrap(),
+                );
+            }
+            let ready = s
+                .update_download
+                .as_ref()
+                .is_some_and(|dl| dl.ready && dl.version == info.latest_version);
+            let mut buttons = row().gap(8.0).center_y();
+            if ready {
+                let install_label = if s.busy.update_install {
+                    "Установка…"
+                } else {
+                    "Установить обновление"
+                };
+                buttons = buttons.child(button(
+                    p,
+                    "update-install",
+                    install_label,
+                    Btn::Primary,
+                    |s| install_update(s),
+                ));
+            } else {
+                let download_label = if s.busy.update_download {
+                    "Скачивание…"
+                } else {
+                    "Скачать обновление"
+                };
+                buttons = buttons.child(button(
+                    p,
+                    "update-download",
+                    download_label,
+                    Btn::Primary,
+                    |s| download_update(s),
+                ));
+            }
+            if info.asset_size.is_some() || info.asset_name.is_some() {
+                let detail = info
+                    .asset_name
+                    .clone()
+                    .unwrap_or_default();
+                if !detail.is_empty() {
+                    buttons = buttons.child(
+                        text(crate::theme::truncate_chars(&detail, 46))
+                            .font(type_::MONO_CAPTION)
+                            .color(p.faint),
+                    );
+                }
+            }
+            block = block.child(buttons);
+            body = body.child(block);
+        }
+    }
+
+    if let Some(msg) = &s.update_message {
+        body = body.child(message_line(p, false, msg));
+    }
+
+    let channel_hint = if s.settings.receive_beta_updates {
+        "Включён приём бета-версий: предрелизы 1.0.0 предлагаются вместе со стабильными сборками."
+    } else {
+        "Получать бета-версии можно включить в Настройках — тогда приложение увидит предрелизы вроде 1.0.0-beta.1."
+    };
+    body.child(text(channel_hint).font(type_::LABEL).color(p.faint).wrap())
+}
+
+trait PaintExt {
+    fn dark_or_white(self, alpha: f32) -> Color;
+}
+
+impl PaintExt for Paint {
+    fn dark_or_white(self, alpha: f32) -> Color {
+        if self.dark {
+            Color::WHITE.alpha(alpha)
+        } else {
+            Color::BLACK.alpha(alpha)
+        }
+    }
+}

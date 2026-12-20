@@ -38,6 +38,16 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "311cae719ff747100b34e2adf71ef495f458f6ea", optional = true }
+
+[features]
+default = []
+rune-app = ["dep:rune"]
+
+[[bin]]
+name = "ai-proxy-rune"
+path = "src/bin/ai_proxy_rune/main.rs"
+required-features = ["rune-app"]
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
