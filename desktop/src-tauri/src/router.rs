@@ -121,16 +121,24 @@ pub fn is_title_generation_request(req: &UnifiedTurnRequest) -> bool {
         "You name conversations so the user can find them later",
         "Reply with only a different title.",
     ];
-    let mut texts: Vec<&str> = Vec::new();
-    if !req.system.is_empty() {
-        texts.push(req.system.as_str());
+    if MARKERS.iter().any(|marker| req.system.contains(marker)) {
+        return true;
     }
-    // Only the last messages are inspected: the instruction sits in the final
-    // user turn of a service request and never appears in history.
-    for m in req.messages.iter().rev().take(2) {
-        texts.push(m.text.as_str());
-    }
-    texts.iter().any(|t| MARKERS.iter().any(|marker| t.contains(marker)))
+    // A service prompt opens with its instruction ("You are a helpful
+    // assistant...", "Generate a concise..."), so only the head of the last
+    // user turns is inspected. Marker text deeper in an ordinary message is a
+    // quote — an annotation citing this function, a pasted transcript — and
+    // intercepting it silently reroutes the user's work to a free model.
+    const MESSAGE_WINDOW_CHARS: usize = 160;
+    req.messages
+        .iter()
+        .rev()
+        .take(2)
+        .filter(|m| m.role.eq_ignore_ascii_case("user"))
+        .any(|m| {
+            let head: String = m.text.chars().take(MESSAGE_WINDOW_CHARS).collect();
+            MARKERS.iter().any(|marker| head.contains(marker))
+        })
 }
 
 /// Model slug without its provider prefix and free marker, used to share a
@@ -2721,6 +2729,15 @@ mod tests {
         // A regular turn must not be intercepted, otherwise the user would
         // silently lose the model they picked.
         assert!(!is_title_generation_request(&mk("почини роутер и сделай релиз")));
+        // Marker text quoted deep inside an ordinary message (a Codex response
+        // annotation citing this function, a pasted transcript) is not a
+        // service prompt: intercepting it rerouted a real turn to a free model.
+        let quoted = format!(
+            "{}«Generate a concise, single-line task title…» {} short title for a task that will be created",
+            "x".repeat(200),
+            "y".repeat(200)
+        );
+        assert!(!is_title_generation_request(&mk(&quoted)));
         assert!(!is_title_generation_request(&Default::default()));
 
         // The instruction is recognised in the system prompt too.
