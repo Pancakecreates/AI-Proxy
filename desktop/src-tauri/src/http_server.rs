@@ -2030,7 +2030,15 @@ impl ResponsesStreamAssembler {
         if self.rs_open {
             self.close_reasoning(emit);
         }
-        if !self.msg_open && !self.msg_closed {
+        if self.msg_closed {
+            // A tool round closed the previous message item. Text after it is
+            // a new assistant message: deltas into the closed item made Codex
+            // append it to the same message with no separator.
+            self.msg_closed = false;
+            self.msg_text.clear();
+            self.msg_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
+        }
+        if !self.msg_open {
             self.open_message(emit);
         }
         if self.msg_open {
@@ -2114,7 +2122,12 @@ impl ResponsesStreamAssembler {
             self.open_message(emit);
         }
         if self.msg_open {
-            self.close_message(assistant_text, emit);
+            let text = if self.msg_text.is_empty() {
+                assistant_text.to_string()
+            } else {
+                self.msg_text.clone()
+            };
+            self.close_message(&text, emit);
         }
     }
 
@@ -2887,6 +2900,38 @@ mod tests {
             .map(|(_, v)| v["output_index"].as_u64().unwrap())
             .collect();
         assert_eq!(done_indices, vec![0, 1]);
+    }
+
+    #[test]
+    fn assembler_text_after_tool_round_opens_a_new_message() {
+        let (events, items) = collect_stream(|asm, emit| {
+            asm.on_text("first status.", emit);
+            asm.on_tool_use("call_1", "shell", "{}", emit);
+            asm.on_text("second status.", emit);
+        });
+        let types: Vec<&str> = items.iter().map(|i| i["type"].as_str().unwrap()).collect();
+        assert_eq!(types, vec!["message", "function_call", "message"]);
+        assert_eq!(items[0]["content"][0]["text"], "first status.");
+        assert_eq!(items[2]["content"][0]["text"], "second status.");
+        // the resumed text must not reuse the closed message item, otherwise
+        // Codex appends it to the same bubble with no separator
+        let msg_ids: Vec<&str> = items
+            .iter()
+            .filter(|i| i["type"] == "message")
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_ne!(msg_ids[0], msg_ids[1]);
+        let first_done = events
+            .iter()
+            .position(|(n, v)| n == "response.output_item.done" && v["item"]["type"] == "message")
+            .unwrap();
+        let text_after: Vec<&Value> = events[first_done..]
+            .iter()
+            .filter(|(n, _)| n == "response.output_text.delta")
+            .map(|(_, v)| v)
+            .collect();
+        assert!(!text_after.is_empty());
+        assert!(text_after.iter().all(|v| v["item_id"].as_str() == Some(msg_ids[1])));
     }
 
     #[test]
