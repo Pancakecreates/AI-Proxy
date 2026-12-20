@@ -63,12 +63,12 @@ jobs:
           - Overview with proxy start/stop/restart, Anthropic and OpenAI endpoints, backend readiness and update panel
           - Model catalog with search, backend badges and context sizes
           - Request history, application log and 30-day usage summary
-          - Settings for host/ports, protocols, autostart, theme, accent, API key and the opt-in **"Получать бета-версии"** channel
-          - Headless-free Rust UI: no webview, no bundled frontend assets
+          - Settings for host/ports, protocols, autostart, theme, accent, API key and the opt-in **Receive beta versions** channel
+          - Rust UI without a webview or bundled frontend assets
 
           ### How to get this prerelease from 0.12.0
-          1. Open **Settings** and enable **"Получать бета-версии"**.
-          2. Click **Check for updates** (`Проверить обновления`); `1.0.0-beta.1` is offered as a pre-release.
+          1. Open **Settings** and enable **Receive beta versions**.
+          2. Click **Check for updates**; `1.0.0-beta.1` is offered as a pre-release.
           3. Download it and choose **Install update** — the app restarts into the Rune preview.
 
           The stable update channel (`/releases/latest`) stays on 0.12.0 until a non-prerelease is published.
