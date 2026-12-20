@@ -1475,9 +1475,28 @@ impl AcpBackend {
             let mut measured = false;
             let mut tool_activity = ToolActivityTracker::new();
             let mut plan_activity = PlanActivityTracker::new();
+            // An agent that runs tools emits text in separate statuses: a
+            // note before the tool, the answer after it. The stream is a flat
+            // list of chunks, so without an explicit break they glue together
+            // («there. There is a folder»).
+            let mut text_break_pending = false;
 
             while let Some(upd) = upd_rx.recv().await {
                 let kind = upd.get("sessionUpdate").and_then(|v| v.as_str()).unwrap_or("");
+                if !assistant_text.is_empty()
+                    && matches!(
+                        kind,
+                        "agent_thought_chunk"
+                            | "tool_call_content_chunk"
+                            | "tool_call"
+                            | "tool_call_update"
+                            | "plan"
+                            | "plan_update"
+                            | "plan_removed"
+                    )
+                {
+                    text_break_pending = true;
+                }
                 if kind == "usage_update" {
                     let meta = upd.get("_meta");
                     let inp = meta
@@ -1543,6 +1562,13 @@ impl AcpBackend {
                     }
                 } else if kind == "agent_message_chunk" {
                     if let Some(txt) = upd.get("content").and_then(|c| c.get("text")).and_then(|t| t.as_str()) {
+                        if text_break_pending && !assistant_text.ends_with('\n') {
+                            assistant_text.push_str("\n\n");
+                            if let Some(s) = &sink_clone {
+                                let _ = s.send(StreamEvent::Text("\n\n".to_string()));
+                            }
+                        }
+                        text_break_pending = false;
                         assistant_text.push_str(txt);
                         if let Some(s) = &sink_clone {
                             let _ = s.send(StreamEvent::Text(txt.to_string()));
@@ -2497,17 +2523,53 @@ mod offload_integration_tests {
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string())
                     {
-                        write_json_line(&mut stdout, json!({
-                            "jsonrpc": "2.0",
-                            "method": "session/update",
-                            "params": {
-                                "sessionId": sid,
-                                "update": {
-                                    "sessionUpdate": "agent_message_chunk",
-                                    "content": { "type": "text", "text": "done" }
+                        let chunk = |text: &str| {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": { "type": "text", "text": text }
+                                    }
                                 }
-                            }
-                        }));
+                            })
+                        };
+                        if std::env::var("AI_PROXY_FAKE_ACP_BREAKS").is_ok() {
+                            // Status text, a tool round, then more text — the
+                            // shape that used to arrive glued into one blob.
+                            write_json_line(&mut stdout, chunk("First status."));
+                            write_json_line(&mut stdout, json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call",
+                                        "toolCallId": "t1",
+                                        "title": "Run tests",
+                                        "status": "in_progress"
+                                    }
+                                }
+                            }));
+                            write_json_line(&mut stdout, json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call_update",
+                                        "toolCallId": "t1",
+                                        "status": "completed"
+                                    }
+                                }
+                            }));
+                            write_json_line(&mut stdout, chunk("Second status."));
+                            write_json_line(&mut stdout, chunk(" Continues."));
+                        } else {
+                            write_json_line(&mut stdout, chunk("done"));
+                        }
                     }
                     if let Some(id) = id {
                         write_child_response(&mut stdout, id, json!({ "stopReason": "end_turn" }));
@@ -2523,8 +2585,15 @@ mod offload_integration_tests {
     }
 
     async fn run_dump_turn(kind: BackendKind) -> String {
+        run_dump_turn_with(kind, &[]).await.0
+    }
+
+    async fn run_dump_turn_with(kind: BackendKind, extra_env: &[(&str, &str)]) -> (String, crate::types::TurnResult) {
         let mut env = HashMap::new();
         env.insert("AI_PROXY_FAKE_ACP_DUMP_CHILD".to_string(), Some("1".to_string()));
+        for (k, v) in extra_env {
+            env.insert((*k).to_string(), Some((*v).to_string()));
+        }
         let events_path = std::env::temp_dir()
             .join(format!("ai-proxy-acp-dump-{}.log", uuid::Uuid::new_v4()))
             .to_string_lossy()
@@ -2610,10 +2679,10 @@ mod offload_integration_tests {
         )
         .await
         .expect("turn did not finish");
-        assert!(outcome.is_ok(), "turn failed: {:?}", outcome.err());
+        let result = outcome.expect("turn failed");
         backend.shutdown().await;
 
-        std::fs::read_to_string(&events_path).unwrap_or_default()
+        (std::fs::read_to_string(&events_path).unwrap_or_default(), result)
     }
 
     fn prompt_params(events: &str) -> Value {
@@ -2685,6 +2754,17 @@ mod offload_integration_tests {
         assert!(text.contains("[User]\nfirst question"), "history stays inline");
         assert!(text.contains("[Assistant]\nfirst answer"), "assistant turns stay inline");
         assert!(text.contains("[User]\nsecond question"), "final user message keeps its label inline");
+    }
+
+    #[tokio::test]
+    async fn agent_statuses_are_separated_by_paragraph_breaks() {
+        let (_events, result) =
+            run_dump_turn_with(BackendKind::Devin, &[("AI_PROXY_FAKE_ACP_BREAKS", "1")]).await;
+        assert_eq!(
+            result.assistant_text,
+            "First status.\n\nSecond status. Continues.",
+            "text around a tool round must not glue together"
+        );
     }
 
     #[test]
