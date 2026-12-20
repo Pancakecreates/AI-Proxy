@@ -1,0 +1,390 @@
+name: Release Rune Preview
+
+# Builds the Rune desktop UI as a pre-1.0.0 prerelease. The Windows update zip
+# follows the 0.12.0 updater contract (one .exe named ai-proxy-desktop.exe plus
+# its .sha256), so users who enabled "Получать бета-версии" in 0.12.0 pick this
+# build up from the regular update banner. Stable /releases/latest is unchanged.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.0-beta.1)"
+        required: true
+        default: "1.0.0-beta.1"
+        type: string
+      notes:
+        description: "Additional release notes (write in English)"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        default: true
+        type: boolean
+      platforms:
+        description: "Target platforms: all, windows, macos, linux"
+        required: false
+        default: "all"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-rune
+  cancel-in-progress: false
+
+jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create or update release before parallel uploads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.notes }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          TAG="v$INPUT_VERSION"
+          TITLE="$INPUT_VERSION"
+          BODY_FILE="$RUNNER_TEMP/release-body.md"
+          cat > "$BODY_FILE" <<'RELEASE_BODY'
+          ## AI Proxy Rune Preview
+
+          Experimental desktop interface rendered with [Rune](https://github.com/anomalyco/rune) while reusing the same local proxy backend, SQLite database, settings and updater as the Tauri app.
+
+          ### Highlights
+          - Overview with proxy start/stop/restart, Anthropic and OpenAI endpoints, backend readiness and update panel
+          - Model catalog with search, backend badges and context sizes
+          - Request history, application log and 30-day usage summary
+          - Settings for host/ports, protocols, autostart, theme, accent, API key and the opt-in **"Получать бета-версии"** channel
+          - Headless-free Rust UI: no webview, no bundled frontend assets
+
+          ### How to get this prerelease from 0.12.0
+          1. Open **Settings** and enable **"Получать бета-версии"**.
+          2. Click **Check for updates** (`Проверить обновления`); `1.0.0-beta.1` is offered as a pre-release.
+          3. Download it and choose **Install update** — the app restarts into the Rune preview.
+
+          The stable update channel (`/releases/latest`) stays on 0.12.0 until a non-prerelease is published.
+
+          ### Assets
+          - **Windows**: `AI-Proxy-Update-<version>-x64.zip` + `.sha256` for the built-in updater, and `AI-Proxy-Rune-<version>-x64.exe` as a portable copy
+          - **macOS**: `AI.Proxy_<version>_universal.dmg`
+          - **Linux**: `AI.Proxy_<version>_amd64.deb`
+          RELEASE_BODY
+          if [ -n "$INPUT_NOTES" ]; then
+            printf '\n%s\n' "$INPUT_NOTES" >> "$BODY_FILE"
+          fi
+          PRERELEASE_FLAG=""
+          if [ "$INPUT_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$BODY_FILE" $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" --title "$TITLE" --notes-file "$BODY_FILE" --target "${{ github.sha }}" $PRERELEASE_FLAG
+          fi
+
+  build-windows:
+    needs: create-release
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'windows') }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Sync version into manifests
+        shell: bash
+        run: |
+          VER="${{ inputs.version }}"
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            for (const p of ["desktop/package.json", "desktop/src-tauri/tauri.conf.json"]) {
+              const j = JSON.parse(fs.readFileSync(p, "utf8"));
+              j.version = ver;
+              fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+            }
+            const cargoPath = "desktop/src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8").replace(/^version = ".*"$/m, `version = "${ver}"`);
+            fs.writeFileSync(cargoPath, cargo);
+            const instCargoPath = "desktop/installer/Cargo.toml";
+            if (fs.existsSync(instCargoPath)) {
+              const instCargo = fs.readFileSync(instCargoPath, "utf8").replace(/^version = ".*"$/m, `version = "${ver}"`);
+              fs.writeFileSync(instCargoPath, instCargo);
+            }
+          ' "$VER"
+
+      - name: Build Tauri frontend assets
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Rune desktop binary
+        working-directory: desktop
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin ai-proxy-rune --features rune-app
+
+      - name: Package and upload Windows assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ inputs.version }}
+        run: |
+          $ver = $env:VER
+          $exe = "desktop/src-tauri/target/release/ai-proxy-rune.exe"
+          if (-not (Test-Path $exe)) { throw "Rune binary not found at $exe" }
+          $pkg = Join-Path $PWD "package"
+          New-Item -ItemType Directory -Path $pkg -Force | Out-Null
+          $staged = Join-Path $pkg "ai-proxy-desktop.exe"
+          Copy-Item $exe $staged -Force
+          # The 0.12.0 updater expects a zip with exactly one PE executable and
+          # preserves the entry name, which becomes ai-proxy-desktop.exe again.
+          $updateZip = Join-Path $PWD "AI-Proxy-Update-$ver-x64.zip"
+          Compress-Archive -Path $staged -DestinationPath $updateZip -Force -CompressionLevel Optimal
+          $zipHash = (Get-FileHash $updateZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$updateZip.sha256", $zipHash)
+          $portable = Join-Path $PWD "AI-Proxy-Rune-$ver-x64.exe"
+          Copy-Item $exe $portable -Force
+          gh release upload "v$ver" $updateZip "$updateZip.sha256" $portable --clobber
+
+  build-macos:
+    needs: create-release
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Sync version into manifests
+        shell: bash
+        run: |
+          VER="${{ inputs.version }}"
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            for (const p of ["desktop/package.json", "desktop/src-tauri/tauri.conf.json"]) {
+              const j = JSON.parse(fs.readFileSync(p, "utf8"));
+              j.version = ver;
+              fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+            }
+            const cargoPath = "desktop/src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8").replace(/^version = ".*"$/m, `version = "${ver}"`);
+            fs.writeFileSync(cargoPath, cargo);
+          ' "$VER"
+
+      - name: Build Tauri frontend assets
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build universal Rune binary
+        working-directory: desktop
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path src-tauri/Cargo.toml --bin ai-proxy-rune --features rune-app --target aarch64-apple-darwin
+          cargo build --release --manifest-path src-tauri/Cargo.toml --bin ai-proxy-rune --features rune-app --target x86_64-apple-darwin
+          mkdir -p src-tauri/target/release
+          lipo -create -output src-tauri/target/release/ai-proxy-rune-universal \
+            src-tauri/target/aarch64-apple-darwin/release/ai-proxy-rune \
+            src-tauri/target/x86_64-apple-darwin/release/ai-proxy-rune
+          chmod +x src-tauri/target/release/ai-proxy-rune-universal
+
+      - name: Package and upload macOS DMG
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VER="$VER"
+          CORE="${VER%%-*}"
+          APP="$RUNNER_TEMP/AI Proxy.app"
+          rm -rf "$APP"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp desktop/src-tauri/target/release/ai-proxy-rune-universal "$APP/Contents/MacOS/ai-proxy-rune"
+          cp desktop/src-tauri/icons/icon.icns "$APP/Contents/Resources/icon.icns"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleDisplayName</key><string>AI Proxy</string>
+            <key>CFBundleExecutable</key><string>ai-proxy-rune</string>
+            <key>CFBundleIconFile</key><string>icon.icns</string>
+            <key>CFBundleIdentifier</key><string>com.pancakecreates.aiproxy</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>AI Proxy</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${CORE}</string>
+            <key>CFBundleVersion</key><string>${CORE}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --deep --sign - "$APP"
+          DMG="AI.Proxy_${VER}_universal.dmg"
+          rm -f "$DMG"
+          hdiutil create -volname "AI Proxy" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          shasum -a 256 "$DMG" | awk '{print $1}' > "$DMG.sha256"
+          gh release upload "v$VER" "$DMG" "$DMG.sha256" --clobber
+
+  build-linux:
+    needs: create-release
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libxdo-dev \
+            libssl-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxrandr-dev \
+            libxi-dev \
+            libxcursor-dev \
+            libfontconfig1-dev \
+            libasound2-dev
+
+      - name: Sync version into manifests
+        shell: bash
+        run: |
+          VER="${{ inputs.version }}"
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            for (const p of ["desktop/package.json", "desktop/src-tauri/tauri.conf.json"]) {
+              const j = JSON.parse(fs.readFileSync(p, "utf8"));
+              j.version = ver;
+              fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+            }
+            const cargoPath = "desktop/src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8").replace(/^version = ".*"$/m, `version = "${ver}"`);
+            fs.writeFileSync(cargoPath, cargo);
+          ' "$VER"
+
+      - name: Build Tauri frontend assets
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Rune desktop binary
+        working-directory: desktop
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin ai-proxy-rune --features rune-app
+
+      - name: Package and upload Linux DEB
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          BIN="desktop/src-tauri/target/release/ai-proxy-rune"
+          if [ ! -f "$BIN" ]; then
+            echo "Rune binary not found at $BIN" >&2
+            exit 1
+          fi
+          STAGE="$RUNNER_TEMP/aiproxy-deb"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" \
+            "$STAGE/usr/share/applications" \
+            "$STAGE/usr/share/icons/hicolor/128x128/apps"
+          cp "$BIN" "$STAGE/usr/bin/ai-proxy-rune"
+          chmod 755 "$STAGE/usr/bin/ai-proxy-rune"
+          cp desktop/src-tauri/icons/128x128.png "$STAGE/usr/share/icons/hicolor/128x128/apps/ai-proxy.png"
+          cat > "$STAGE/usr/share/applications/ai-proxy-rune.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=AI Proxy (Rune Preview)
+          Comment=Local Anthropic and OpenAI API gateway
+          Exec=ai-proxy-rune
+          Icon=ai-proxy
+          Terminal=false
+          Categories=Development;Network;
+          EOF
+          cat > "$STAGE/DEBIAN/control" <<EOF
+          Package: ai-proxy-rune
+          Version: ${VER}
+          Architecture: amd64
+          Maintainer: Pancakecreates
+          Section: net
+          Priority: optional
+          Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libxkbcommon0
+          Description: AI Proxy Rune preview desktop UI
+           Experimental Rune interface for the local AI Proxy gateway, sharing its
+           SQLite database, proxy backend, settings and updater with the Tauri app.
+          EOF
+          DEB="AI.Proxy_${VER}_amd64.deb"
+          rm -f "$DEB"
+          dpkg-deb --build "$STAGE" "$DEB"
+          sha256sum "$DEB" | awk '{print $1}' > "$DEB.sha256"
+          gh release upload "v$VER" "$DEB" "$DEB.sha256" --clobber
