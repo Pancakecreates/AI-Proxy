@@ -128,7 +128,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onUpdateChecked(info);
       setUpdateMsg(
         info.hasUpdate
-          ? t("Найдена новая версия v{latest} (текущая v{current})", { latest: info.latestVersion, current: info.currentVersion })
+          ? t("Найдена новая версия v{latest} (текущая v{current})", { latest: info.latestVersion, current: info.currentVersion }) +
+              (info.isPrerelease ? ` · ${t("бета")}` : "")
           : t("Установлена актуальная версия v{current}", { current: info.currentVersion }),
       );
     } catch (e) {
@@ -289,6 +290,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 checked={draft.checkUpdatesOnStart ?? true}
                 onCheckedChange={(val) => setDraft({ ...draft, checkUpdatesOnStart: val })}
                 label={t("Проверять обновления на GitHub")}
+              />
+              <Switch
+                checked={draft.receiveBetaUpdates ?? false}
+                onCheckedChange={(val) => setDraft({ ...draft, receiveBetaUpdates: val })}
+                label={t("Получать бета-версии")}
               />
             </div>
           </div>

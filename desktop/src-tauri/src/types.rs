@@ -548,6 +548,8 @@ pub struct AppSettings {
     pub autostart_os: bool,
     #[serde(default = "default_true")]
     pub check_updates_on_start: bool,
+    #[serde(default)]
+    pub receive_beta_updates: bool,
     pub language: String,
 }
 
@@ -631,6 +633,7 @@ impl Default for AppSettings {
             auto_start_proxy: true,
             autostart_os: false,
             check_updates_on_start: true,
+            receive_beta_updates: false,
             language: "auto".to_string(),
         }
     }

@@ -11,6 +11,8 @@ use tauri_plugin_opener::OpenerExt;
 
 const GITHUB_RELEASES_LATEST_URL: &str =
     "https://api.github.com/repos/Pancakecreates/AI-Proxy/releases/latest";
+const GITHUB_RELEASES_LIST_URL: &str =
+    "https://api.github.com/repos/Pancakecreates/AI-Proxy/releases?per_page=100";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +28,8 @@ pub struct AppUpdateInfo {
     pub asset_sha256_url: Option<String>,
     pub published_at: Option<String>,
     pub checked_at: String,
+    #[serde(default)]
+    pub is_prerelease: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,26 +74,71 @@ fn download_lock() -> &'static tokio::sync::Mutex<()> {
     DOWNLOAD_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-pub(crate) fn parse_semver_tuple(raw: &str) -> (u64, u64, u64, bool) {
+fn parse_version_parts(raw: &str) -> ((u64, u64, u64), Option<String>) {
     let cleaned = raw.trim().trim_start_matches(['v', 'V']);
-    let (core, is_pre) = match cleaned.split_once('-') {
-        Some((a, _)) => (a, true),
-        None => (cleaned, false),
+    let without_build = cleaned.split('+').next().unwrap_or(cleaned);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, Some(pre.to_string())),
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
     let minor = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
     let patch = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
-    (major, minor, patch, is_pre)
+    ((major, minor, patch), pre)
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut a_parts = a.split('.');
+    let mut b_parts = b.split('.');
+    loop {
+        match (a_parts.next(), b_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => x.cmp(y),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (a_core, a_pre) = parse_version_parts(a);
+    let (b_core, b_pre) = parse_version_parts(b);
+    if a_core != b_core {
+        return a_core.cmp(&b_core);
+    }
+    match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a_pre), Some(b_pre)) => compare_prerelease(&a_pre, &b_pre),
+    }
 }
 
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
-    let (cmaj, cmin, cpat, cpre) = parse_semver_tuple(current);
-    let (lmaj, lmin, lpat, lpre) = parse_semver_tuple(latest);
-    if (lmaj, lmin, lpat) != (cmaj, cmin, cpat) {
-        return (lmaj, lmin, lpat) > (cmaj, cmin, cpat);
-    }
-    cpre && !lpre
+    compare_versions(latest, current) == std::cmp::Ordering::Greater
+}
+
+fn is_version_tag(raw: &str) -> bool {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split(['-', '+']).next().unwrap_or(cleaned);
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
 }
 
 struct SelectedAsset<'a> {
@@ -190,26 +239,7 @@ fn select_platform_asset<'a>(assets: &'a [serde_json::Value]) -> Option<Selected
     })
 }
 
-pub async fn check_for_updates() -> Result<AppUpdateInfo, String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("AI-Proxy-Desktop")
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let resp = client
-        .get(GITHUB_RELEASES_LATEST_URL)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("Не удалось проверить обновления: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("GitHub Releases ответил кодом {}", resp.status()));
-    }
-
-    let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+fn update_info_from_release(current: String, body: &serde_json::Value) -> AppUpdateInfo {
     let tag = body
         .get("tag_name")
         .and_then(|v| v.as_str())
@@ -237,8 +267,13 @@ pub async fn check_for_updates() -> Result<AppUpdateInfo, String> {
         .map(|a| a.as_slice())
         .unwrap_or(&[]);
     let selected = select_platform_asset(assets);
+    let flagged_prerelease = body
+        .get("prerelease")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_prerelease = flagged_prerelease || parse_version_parts(&latest_version).1.is_some();
 
-    Ok(AppUpdateInfo {
+    AppUpdateInfo {
         has_update: is_newer_version(&current, &latest_version),
         current_version: current,
         latest_version,
@@ -252,7 +287,86 @@ pub async fn check_for_updates() -> Result<AppUpdateInfo, String> {
             .and_then(|s| s.sha256_url.map(str::to_string)),
         published_at,
         checked_at: chrono::Utc::now().to_rfc3339(),
-    })
+        is_prerelease,
+    }
+}
+
+fn newest_release_with_asset<'a>(
+    releases: &'a [serde_json::Value],
+) -> Option<&'a serde_json::Value> {
+    let mut best: Option<(&'a str, &'a serde_json::Value)> = None;
+    for release in releases {
+        if release
+            .get("draft")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(tag) = release.get("tag_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !is_version_tag(tag) {
+            continue;
+        }
+        let version = tag.trim().trim_start_matches(['v', 'V']);
+        let assets = release
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .map(|a| a.as_slice())
+            .unwrap_or(&[]);
+        if select_platform_asset(assets).is_none() {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some((best_version, _)) => {
+                compare_versions(version, best_version) == std::cmp::Ordering::Greater
+            }
+        };
+        if replace {
+            best = Some((version, release));
+        }
+    }
+    best.map(|(_, release)| release)
+}
+
+async fn fetch_releases_json(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<serde_json::Value, String> {
+    let resp = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to query GitHub Releases: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub Releases returned status {}", resp.status()));
+    }
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+pub async fn check_for_updates(include_prereleases: bool) -> Result<AppUpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("AI-Proxy-Desktop")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    if !include_prereleases {
+        let body = fetch_releases_json(&client, GITHUB_RELEASES_LATEST_URL).await?;
+        return Ok(update_info_from_release(current, &body));
+    }
+
+    let body = fetch_releases_json(&client, GITHUB_RELEASES_LIST_URL).await?;
+    let releases = body
+        .as_array()
+        .ok_or_else(|| "GitHub Releases returned an unexpected response".to_string())?;
+    let release = newest_release_with_asset(releases)
+        .ok_or_else(|| "No releases with installable files for this platform".to_string())?;
+    Ok(update_info_from_release(current, release))
 }
 
 fn emit_progress(app: &AppHandle, phase: &str, downloaded: u64, total: u64, message: impl Into<String>) {
@@ -507,7 +621,7 @@ fn cleanup_old_versions(install_root: &Path, keep: usize) {
         .map(|entry| (entry.file_name().to_string_lossy().to_string(), entry.path()))
         .filter(|(version, _)| is_version_dir_name(version))
         .collect();
-    versions.sort_by_key(|version| std::cmp::Reverse(parse_semver_tuple(&version.0)));
+    versions.sort_by(|a, b| compare_versions(&b.0, &a.0));
     for (version, path) in versions.into_iter().skip(keep) {
         match fs::remove_dir_all(&path) {
             Ok(()) => update_helper_log(&format!("removed old version {version}")),
@@ -535,7 +649,7 @@ fn run_direct_update_helper(args: &[String]) -> i32 {
     };
     let pid = flag_value(args, "--app-pid").and_then(|v| v.parse::<u32>().ok());
 
-    if parse_semver_tuple(env!("CARGO_PKG_VERSION")) != parse_semver_tuple(&version) {
+    if compare_versions(env!("CARGO_PKG_VERSION"), &version) != std::cmp::Ordering::Equal {
         update_helper_log(&format!(
             "ERROR: package version mismatch: binary={} requested={version}",
             env!("CARGO_PKG_VERSION")
@@ -1033,6 +1147,96 @@ mod tests {
         assert!(is_newer_version("0.2.0-beta.1", "0.2.0"));
         assert!(!is_newer_version("0.2.0", "0.2.0"));
         assert!(!is_newer_version("0.3.0", "0.2.9"));
+    }
+
+    #[test]
+    fn prerelease_versions_are_ordered_like_semver() {
+        assert!(is_newer_version("1.0.0-beta.1", "1.0.0-beta.2"));
+        assert!(!is_newer_version("1.0.0-beta.2", "1.0.0-beta.1"));
+        assert!(is_newer_version("1.0.0-beta.2", "1.0.0-beta.10"));
+        assert!(!is_newer_version("1.0.0-beta.10", "1.0.0-beta.2"));
+        assert!(is_newer_version("1.0.0-beta.9", "1.0.0-rc.1"));
+        assert!(is_newer_version("1.0.0-beta.1", "1.0.0"));
+        assert!(!is_newer_version("1.0.0", "1.0.0-beta.1"));
+        assert!(is_newer_version("0.12.0", "1.0.0-beta.1"));
+        assert!(!is_newer_version("1.0.0-beta.1", "0.12.0"));
+        assert!(!is_newer_version("1.0.0-beta.1", "1.0.0-beta.1"));
+        assert!(is_newer_version("1.0.0-alpha", "1.0.0-alpha.1"));
+        assert!(is_newer_version("1.0.0-1", "1.0.0-alpha"));
+    }
+
+    fn release_json(tag: &str, prerelease: bool, draft: bool, with_asset: bool) -> serde_json::Value {
+        let assets = if with_asset {
+            serde_json::json!([
+                {"name": format!("AI-Proxy-Setup-{tag}-x64.exe"), "browser_download_url": format!("https://example.test/setup-{tag}.exe"), "size": 10},
+                {"name": format!("AI-Proxy-Update-{tag}-x64.zip"), "browser_download_url": format!("https://example.test/update-{tag}.zip"), "size": 9},
+                {"name": format!("AI.Proxy-{tag}-universal.dmg"), "browser_download_url": format!("https://example.test/app-{tag}.dmg"), "size": 11},
+                {"name": format!("AI.Proxy_{tag}_amd64.AppImage"), "browser_download_url": format!("https://example.test/app-{tag}.AppImage"), "size": 12}
+            ])
+        } else {
+            serde_json::json!([])
+        };
+        serde_json::json!({
+            "tag_name": format!("v{tag}"),
+            "prerelease": prerelease,
+            "draft": draft,
+            "html_url": format!("https://example.test/releases/v{tag}"),
+            "body": "",
+            "published_at": "2026-12-20T00:00:00Z",
+            "assets": assets
+        })
+    }
+
+    #[test]
+    fn beta_channel_picks_newest_release_with_installable_asset() {
+        let releases = vec![
+            release_json("0.12.0", false, false, true),
+            release_json("1.0.0-beta.2", true, false, false),
+            release_json("1.0.0-beta.1", true, false, true),
+            release_json("9.9.9", false, true, true),
+            serde_json::json!({"tag_name": "nightly", "prerelease": true, "assets": []}),
+        ];
+        let selected = newest_release_with_asset(&releases).unwrap();
+        let info = update_info_from_release("0.12.0".to_string(), selected);
+        assert_eq!(info.latest_version, "1.0.0-beta.1");
+        assert!(info.has_update);
+        assert!(info.is_prerelease);
+        assert!(info.asset_url.is_some());
+        assert!(!update_info_from_release("1.0.0-beta.1".to_string(), selected).has_update);
+
+        let mut with_stable = releases.clone();
+        with_stable.push(release_json("1.0.0", false, false, true));
+        let stable = update_info_from_release(
+            "1.0.0-beta.1".to_string(),
+            newest_release_with_asset(&with_stable).unwrap(),
+        );
+        assert_eq!(stable.latest_version, "1.0.0");
+        assert!(stable.has_update);
+        assert!(!stable.is_prerelease);
+
+        let only_prerelease = vec![release_json("1.0.0-beta.1", true, false, true)];
+        let info = update_info_from_release(
+            "0.12.0".to_string(),
+            newest_release_with_asset(&only_prerelease).unwrap(),
+        );
+        assert!(info.has_update);
+        assert!(info.is_prerelease);
+    }
+
+    #[test]
+    fn release_without_platform_asset_is_skipped() {
+        let releases = vec![
+            serde_json::json!({
+                "tag_name": "v1.0.0-beta.2",
+                "prerelease": true,
+                "assets": [{"name": "notes.txt", "browser_download_url": "https://example.test/notes.txt"}]
+            }),
+            release_json("0.12.0", false, false, true),
+        ];
+        let selected = newest_release_with_asset(&releases).unwrap();
+        let info = update_info_from_release("0.11.5".to_string(), selected);
+        assert_eq!(info.latest_version, "0.12.0");
+        assert!(!info.is_prerelease);
     }
 
     #[test]

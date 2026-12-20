@@ -40,7 +40,7 @@ Desktop features:
 - **Accounts & CLI management**: sign in and add isolated accounts in-app, inspect live quotas where the provider reports them (Antigravity, Codex, Claude, Grok, Copilot, Kimi, Devin), install missing CLI runtimes and registry ACP agents, and configure Custom ACP agents.
 - **Built-in SQLite history**: local test chat with reasoning blocks, full request/error logs, requested vs. actual model, effort, token breakdown, and measured vs. estimated cost analytics.
 - **Proxy routing**: global HTTP/SOCKS5 proxy with per-provider and per-account overrides, plus an optional local domain-ruled forward proxy and Windows system proxy integration.
-- **System integration**: light/dark/auto themes, accent colors, custom frameless window controls, minimize-to-tray with a quick status/update popup, OS autostart, and a GitHub Releases update checker with in-app download and restart-to-update.
+- **System integration**: light/dark/auto themes, accent colors, custom frameless window controls, minimize-to-tray with a quick status/update popup, OS autostart, and a GitHub Releases update checker (stable or beta channel) with in-app download and restart-to-update.
 
 ## Dual Gateway Usage & Request Formats
 

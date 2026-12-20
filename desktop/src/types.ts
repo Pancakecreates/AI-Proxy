@@ -208,6 +208,7 @@ export interface AppSettings {
   autoStartProxy: boolean;
   autostartOs: boolean;
   checkUpdatesOnStart?: boolean;
+  receiveBetaUpdates?: boolean;
   language: string;
 }
 
@@ -223,6 +224,7 @@ export interface AppUpdateInfo {
   assetSha256Url: string | null;
   publishedAt: string | null;
   checkedAt: string;
+  isPrerelease?: boolean;
 }
 
 export interface UpdateDownloadState {

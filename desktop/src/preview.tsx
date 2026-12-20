@@ -118,6 +118,7 @@ const settings = {
   minimizeToTray: true,
   showThinkingInChat: true,
   checkUpdatesOnStart: true,
+  receiveBetaUpdates: false,
 } as unknown as AppSettings;
 
 const byDay = Array.from({ length: 14 }, (_, i) => {

@@ -113,8 +113,7 @@ pub fn resolve_runtime_executable(
                 .collect();
             // Newest first: a plain string sort puts 1.9.0 above 1.10.0 and
             // launches an older CLI.
-            versions
-                .sort_by_key(|v| std::cmp::Reverse(crate::updater::parse_semver_tuple(v)));
+            versions.sort_by(|a, b| crate::updater::compare_versions(b, a));
             for ver in versions {
                 for base in base_exe_names {
                     let candidates: Vec<String> = if cfg!(target_os = "windows") {

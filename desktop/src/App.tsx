@@ -172,7 +172,7 @@ function AppInner({ onLanguageChange }: { onLanguageChange: (lang: string) => vo
         .catch(() => {});
     }, 3000);
     return () => clearTimeout(timer);
-  }, [settings?.checkUpdatesOnStart]);
+  }, [settings?.checkUpdatesOnStart, settings?.receiveBetaUpdates]);
 
   useEffect(() => {
     invoke<UpdateDownloadState | null>("get_update_download_state")

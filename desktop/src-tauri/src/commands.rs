@@ -2386,8 +2386,11 @@ pub fn restore_system_proxy(app: AppHandle) -> Result<crate::sysproxy::SystemPro
 }
 
 #[tauri::command]
-pub async fn check_app_update() -> Result<crate::updater::AppUpdateInfo, String> {
-    crate::updater::check_for_updates().await
+pub async fn check_app_update(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::updater::AppUpdateInfo, String> {
+    let include_prereleases = state.settings.read().await.receive_beta_updates;
+    crate::updater::check_for_updates(include_prereleases).await
 }
 
 #[tauri::command]

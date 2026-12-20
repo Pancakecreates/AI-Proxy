@@ -188,6 +188,8 @@ export const en: Record<string, string> = {
   "Проверить лимиты": "Check limits",
   "Проверка идёт через GitHub Releases. Перед установкой приложение закроет прокси.": "Checks run through GitHub Releases. The app stops the proxy before installing.",
   "Проверять обновления на GitHub": "Check for updates on GitHub",
+  "Получать бета-версии": "Receive beta versions",
+  "бета": "beta",
   "Прокси": "Proxy",
   "Протокол": "Protocol",
   "Рабочая директория": "Working directory",
