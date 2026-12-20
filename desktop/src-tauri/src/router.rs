@@ -14,11 +14,18 @@ use crate::types::{
 };
 use futures::future::join_all;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
+
+enum TitleRoute {
+    /// Explicit model id/alias from the settings — single shot, old behavior.
+    Pinned(String),
+    /// Ordered free candidates, best first; rotation crosses backend boundaries.
+    FreePool(Vec<BackendModelEntry>),
+}
 
 #[derive(Clone)]
 pub enum BackendInstance {
@@ -1936,28 +1943,75 @@ impl BackendRouter {
         ))
     }
 
-    /// Model that a chat-title service request should be routed to.
-    /// `None` means "do not intercept": the setting is off, the request does not
-    /// look like title generation, or no free model was found (running the turn
-    /// as before beats failing it).
-    async fn auto_title_target(&self, req: &UnifiedTurnRequest) -> Option<String> {
+    /// Ordering group for free title-generation candidates. A title is a dozen
+    /// trivial tokens — speed is the whole cost, quality differences invisible.
+    /// Fast-class free endpoints (the opencode flash pool, kilo lightning/nano)
+    /// go first, then the rest of the opencode/kilo free pools, then any other
+    /// free capacity. Devin's free SWE line is last: reliable, but an agentic
+    /// harness that spins for tens of seconds before printing one line — exactly
+    /// what this setting exists to avoid.
+    fn title_free_group(m: &BackendModelEntry) -> u8 {
+        if m.backend_kind == BackendKind::Devin {
+            return 3;
+        }
+        if is_fast_class_model(m) {
+            return 0;
+        }
+        let kilo = m.brand.eq_ignore_ascii_case("kilo") || m.native_id.to_lowercase().starts_with("kilo/");
+        if m.backend_kind == BackendKind::Opencode || kilo {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// Free-model candidates for a chat-title service request, best first.
+    /// One per backend: rotation value is in crossing backend boundaries (a dead
+    /// free pool fails every model of it), not in sibling models of one pool.
+    /// Within a group the weak openrouter-pool endpoints yield to reliable ones:
+    /// a transport that hangs rather than errors would otherwise re-create the
+    /// very latency this route exists to kill.
+    fn order_title_free_candidates(models: Vec<BackendModelEntry>) -> Vec<BackendModelEntry> {
+        let mut models = models;
+        models.sort_by(|a, b| {
+            Self::title_free_group(a)
+                .cmp(&Self::title_free_group(b))
+                .then_with(|| is_weak_free_endpoint(a).cmp(&is_weak_free_endpoint(b)))
+                .then_with(|| a.qualified_id.cmp(&b.qualified_id))
+        });
+        let mut seen = HashSet::new();
+        models.retain(|m| seen.insert(m.backend_key.clone()));
+        models.truncate(4);
+        models
+    }
+
+    /// What to do with a chat-title service request.
+    /// `None` means "do not intercept": the setting is off or the request does
+    /// not look like title generation.
+    async fn auto_title_route(&self, req: &UnifiedTurnRequest) -> Option<TitleRoute> {
         let setting = self.settings.read().await.auto_title_model.clone()?;
         let setting = setting.trim().to_string();
         if setting.is_empty() || !is_title_generation_request(req) {
             return None;
         }
         if !setting.eq_ignore_ascii_case("free") {
-            return Some(setting);
+            return Some(TitleRoute::Pinned(setting));
         }
         let settings = self.settings.read().await.clone();
         let models = self.list_models().await;
-        models
+        // Flex is a meta-model that is free only in name: its own routing can
+        // pick a paid backend, which is exactly what this setting avoids.
+        let free: Vec<BackendModelEntry> = models
             .into_iter()
-            // Flex is a meta-model that is free only in name: its own routing can
-            // pick a paid backend, which is exactly what this setting avoids.
-            .filter(|m| m.backend_kind != BackendKind::Flex)
-            .find(|m| m.is_free && !is_model_disabled(&settings, m))
-            .map(|m| m.qualified_id)
+            .filter(|m| m.backend_kind != BackendKind::Flex && m.is_free && !is_model_disabled(&settings, m))
+            .collect();
+        let candidates = Self::order_title_free_candidates(free);
+        if candidates.is_empty() {
+            // No free model was found: running the turn as before beats failing it.
+            None
+        } else {
+            Some(TitleRoute::FreePool(candidates))
+        }
     }
 
     pub async fn run_turn(
@@ -1966,8 +2020,31 @@ impl BackendRouter {
         sink: Option<StreamSink>,
         cancel: Option<Arc<CancelToken>>,
     ) -> Result<RunTurnOutput, RunTurnError> {
-        if let Some(target) = self.auto_title_target(&req).await {
-            req.model = Some(target);
+        match self.auto_title_route(&req).await {
+            Some(TitleRoute::Pinned(target)) => {
+                req.model = Some(target);
+            }
+            Some(TitleRoute::FreePool(candidates)) => {
+                match self.run_title_rotation(&candidates, &req, sink.clone(), cancel.clone()).await {
+                    Ok(out) => return Ok(out),
+                    Err(err) if err.cancelled => return Err(err),
+                    Err(err) => {
+                        // The rotation only reaches this point when every attempt
+                        // died before the first content — falling back to the
+                        // originally requested model cannot duplicate output, and
+                        // a paid title beats a failed one.
+                        (self.log)(
+                            "info",
+                            "flex",
+                            &format!(
+                                "Auto-title: all free candidates failed before content — falling back to the requested model. Last error: {}",
+                                err.message.chars().take(160).collect::<String>()
+                            ),
+                        );
+                    }
+                }
+            }
+            None => {}
         }
         match self.resolve_target_inner(req.model.as_deref(), Some(&req)).await? {
             ResolvedTarget::Direct {
@@ -1983,6 +2060,126 @@ impl BackendRouter {
                 client_pinned_tier,
             } => self.run_flex_turn(tier, classified, speed, client_pinned_tier, req, sink, cancel).await,
         }
+    }
+
+    /// Chat-title rotation over the ordered free candidates. Same pre-content
+    /// failover rule as flex: once the client has seen text or thinking, the
+    /// response is committed and the error goes out as-is. Reaching the end of
+    /// the candidate list therefore means no content was ever emitted and the
+    /// caller may safely fall back to the originally requested model.
+    async fn run_title_rotation(
+        &self,
+        candidates: &[BackendModelEntry],
+        req: &UnifiedTurnRequest,
+        sink: Option<StreamSink>,
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Result<RunTurnOutput, RunTurnError> {
+        let backends = self.backends.read().await.clone();
+        let mut last_err: Option<RunTurnError> = None;
+        // A title is a dozen trivial tokens — reasoning effort only inflates the
+        // latency this route exists to cut. An explicit client effort wins.
+        let mut req = req.clone();
+        if req.requested_effort.is_none() {
+            req.requested_effort = Some(ThoughtLevel::Low);
+        }
+
+        for choice in candidates {
+            if cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
+                let mut err = last_err.unwrap_or_else(|| RunTurnError::from("Request cancelled by user".to_string()));
+                err.cancelled = true;
+                return Err(err);
+            }
+            let Some(backend) = backends.iter().find(|b| b.key() == choice.backend_key).cloned() else {
+                continue;
+            };
+            let kind = backend.kind();
+            let bkey = backend.key().to_string();
+            let blabel = backend.label().to_string();
+            let native_id = choice.native_id.clone();
+            let effective_effort = req
+                .requested_effort
+                .or(self.settings.read().await.thought_level)
+                .map(|e| e.as_str().to_string());
+            (self.log)(
+                "info",
+                "flex",
+                &format!("Auto-title: trying «{}» ({blabel})", choice.display_name),
+            );
+            let (attempt_sink, content_events, forwarder) = counting_sink(&sink);
+            let cancel_state = cancel.clone();
+            match backend.run_turn(&native_id, &req, attempt_sink, cancel.clone()).await {
+                Ok(turn) => {
+                    return Ok(RunTurnOutput {
+                        turn,
+                        backend_key: bkey,
+                        backend_label: blabel,
+                        backend_kind: kind,
+                        effective_effort,
+                    });
+                }
+                Err(message) => {
+                    let cancelled = cancel_state
+                        .as_ref()
+                        .map(|c| c.is_cancelled())
+                        .unwrap_or(false);
+                    if cancelled {
+                        return Err(RunTurnError {
+                            message,
+                            backend_key: Some(bkey),
+                            backend_label: Some(blabel),
+                            backend_kind: Some(kind),
+                            resolved_model: Some(native_id),
+                            effort: effective_effort,
+                            cancelled: true,
+                        });
+                    }
+                    if looks_like_quota_exhaustion(&message) {
+                        self.note_quota_failure(&bkey, &native_id).await;
+                    }
+                    let committed = if let Some(handle) = forwarder {
+                        match tokio::time::timeout(std::time::Duration::from_millis(500), handle).await {
+                            Ok(_) => content_events.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                            Err(_) => true,
+                        }
+                    } else {
+                        false
+                    };
+                    if committed {
+                        return Err(RunTurnError {
+                            message: annotate_geo_block(message, &blabel),
+                            backend_key: Some(bkey),
+                            backend_label: Some(blabel),
+                            backend_kind: Some(kind),
+                            resolved_model: Some(native_id),
+                            effort: effective_effort,
+                            cancelled: false,
+                        });
+                    }
+                    (self.log)(
+                        "info",
+                        "flex",
+                        &format!(
+                            "Auto-title: «{}» ({blabel}) fell before the response started — trying the next candidate. Error: {}",
+                            choice.display_name,
+                            message.chars().take(160).collect::<String>()
+                        ),
+                    );
+                    last_err = Some(RunTurnError {
+                        message: annotate_geo_block(message, &blabel),
+                        backend_key: Some(bkey),
+                        backend_label: Some(blabel),
+                        backend_kind: Some(kind),
+                        resolved_model: Some(native_id),
+                        effort: effective_effort,
+                        cancelled: false,
+                    });
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            RunTurnError::from("Auto-title found no runnable free backend.".to_string())
+        }))
     }
 
     /// Explicitly chosen model: one attempt, no rotation — the client asked for
@@ -2533,6 +2730,49 @@ mod tests {
     }
 
     #[test]
+    fn auto_title_free_candidates_put_fast_free_first_and_swe_last() {
+        let mut kilo_lightning = flex_test_model("kilo/nvidia/nemotron-3.5-lightning:free", BackendKind::Custom, true, 262_144);
+        kilo_lightning.backend_key = "custom:kilo".into();
+        let mut kilo_plain = flex_test_model("kilo/z-ai/glm-5.3:free", BackendKind::Custom, true, 262_144);
+        kilo_plain.backend_key = "custom:kilo".into();
+        let oc_flash = flex_test_model("opencode/deepseek-v4.1-flash-free", BackendKind::Opencode, true, 262_144);
+        let oc_plain = flex_test_model("opencode/big-pickle", BackendKind::Opencode, true, 262_144);
+        let copilot_free = flex_test_model("copilot.auto", BackendKind::Copilot, true, 128_000);
+        let swe = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
+
+        // Input order is deliberately hostile: swe first, slow entries interleaved.
+        let ordered = BackendRouter::order_title_free_candidates(vec![
+            swe, oc_plain, kilo_plain, copilot_free, kilo_lightning, oc_flash,
+        ]);
+        let ids: Vec<&str> = ordered.iter().map(|m| m.native_id.as_str()).collect();
+
+        // One candidate per backend: kilo dedupes to its fast entry, opencode to its flash.
+        assert_eq!(ids.len(), 4, "dedupe must keep one per backend: {ids:?}");
+        assert!(
+            ids[..2].iter().all(|id| id.contains("flash") || id.contains("lightning")),
+            "fast-class free endpoints lead the list: {ids:?}"
+        );
+        assert!(
+            ids[0].contains("flash"),
+            "a reliable fast endpoint outranks the transport-flaky kilo pool: {ids:?}"
+        );
+        assert!(ids.contains(&"copilot.auto"), "other free capacity stays ahead of swe: {ids:?}");
+        assert_eq!(*ids.last().unwrap(), "swe-2-1-medium", "devin swe is the last resort: {ids:?}");
+    }
+
+    #[test]
+    fn auto_title_non_fast_devin_free_is_also_last() {
+        // Even a flash-named devin free entry must not jump the queue: the group
+        // key looks at the backend first, because the agentic devin harness is
+        // what makes titles slow, not the model size.
+        let swe_flash = flex_test_model("swe-2-flash-medium", BackendKind::Devin, true, 262_144);
+        let oc_plain = flex_test_model("opencode/big-pickle", BackendKind::Opencode, true, 262_144);
+        let ordered = BackendRouter::order_title_free_candidates(vec![swe_flash, oc_plain]);
+        let ids: Vec<&str> = ordered.iter().map(|m| m.native_id.as_str()).collect();
+        assert_eq!(ids, vec!["opencode/big-pickle", "swe-2-flash-medium"]);
+    }
+
+    #[test]
     fn flex_gateway_id_is_claude_compatible_and_decodes_to_flex() {
         let entry = flex_catalog_entry(262_144);
         assert_eq!(entry.gateway_id, "claude-fable-acp-flex");
@@ -3043,6 +3283,63 @@ mod tests {
         let picks = logs.lock().unwrap().iter().filter(|m| m.contains("selected «")).count();
         assert_eq!(picks, 4, "rotation stops at the attempt ceiling, not at the pool size");
         assert!(err.message.contains("exhausted 4 candidates"), "the ceiling note reaches the client: {}", err.message);
+    }
+
+    #[tokio::test]
+    async fn title_rotation_orders_fast_free_first_and_falls_back_to_requested_model() {
+        let settings = Arc::new(RwLock::new(AppSettings::default()));
+        settings.write().await.auto_title_model = Some("free".into());
+        let logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let logs2 = logs.clone();
+        let log: LogFn = Arc::new(move |_, _, msg| logs2.lock().unwrap().push(msg.to_string()));
+        let router = BackendRouter::new(settings.clone(), log);
+        router.model_cache.write().await.clear();
+
+        // All backends dead: every attempt fails before content, so the rotation
+        // walks the whole priority list and then falls back to the requested model.
+        let mut swe = flex_test_model("swe-2-1-medium", BackendKind::Devin, true, 262_144);
+        swe.backend_key = "devin".into();
+        swe.qualified_id = "swe-2-1-medium".into();
+        let mut oc_flash = flex_test_model("opencode/deepseek-v4.1-flash-free", BackendKind::Opencode, true, 262_144);
+        oc_flash.backend_key = "opencode".into();
+        oc_flash.qualified_id = "oc.opencode/deepseek-v4.1-flash-free".into();
+        let mut oc_plain = flex_test_model("opencode/big-pickle", BackendKind::Opencode, true, 262_144);
+        oc_plain.backend_key = "opencode".into();
+        oc_plain.qualified_id = "oc.opencode/big-pickle".into();
+        for (key, entries) in [
+            ("devin", vec![swe]),
+            ("opencode", vec![oc_flash, oc_plain]),
+        ] {
+            router.backends.write().await.push(fake_backend(&settings, &router.log, key));
+            router.model_cache.write().await.insert(key.to_string(), entries);
+        }
+
+        let mut req = flex_request("Generate a concise, single-line task title of at most 36 characters");
+        req.model = Some("adaptive".into());
+        let result = router.run_turn(req, None, None).await;
+
+        let collected = logs.lock().unwrap();
+        let tries: Vec<&str> = collected
+            .iter()
+            .filter(|m| m.contains("Auto-title: trying"))
+            .map(|m| m.as_str())
+            .collect();
+        assert_eq!(tries.len(), 2, "one attempt per backend — the opencode pool dedupes: {collected:?}");
+        assert!(
+            tries[0].contains("flash"),
+            "the fast free endpoint leads the rotation: {tries:?}"
+        );
+        // The devin swe entry is tried only after the fast pool is exhausted.
+        assert!(tries[1].contains("swe-2-1-medium"), "swe is the last resort: {tries:?}");
+        assert!(
+            collected.iter().any(|m| m.contains("falling back to the requested model")),
+            "exhausted free pool falls back instead of failing the title: {collected:?}"
+        );
+
+        // adaptive is not in the catalog — the fallback surfaces its resolution
+        // error, proving the turn went through the normal path after rotation.
+        let err = result.err().expect("dead backends and an unknown model must fail");
+        assert!(err.message.contains("adaptive"), "fallback error names the requested model: {}", err.message);
     }
 
     #[test]
