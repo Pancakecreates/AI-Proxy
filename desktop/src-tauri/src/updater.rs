@@ -911,11 +911,47 @@ pub async fn get_update_download_state() -> Option<UpdateDownloadState> {
     })
 }
 
-/// Downloads the update package without touching the running app. The UI shows a
-/// restart action only once this finishes, so pressing "update" never yanks
-/// the window away mid-download.
-pub async fn download_update(
-    app: &AppHandle,
+/// Opens a release page or a downloaded installer with the OS handler. Used
+/// by the window-free updater path; Tauri keeps its opener plugin.
+fn open_external_target(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(target);
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(target);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(target);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open {target}: {e}"))
+}
+
+struct DownloadHooks<'a> {
+    /// Directory under which `ai-proxy-updates/<version>` is created.
+    temp_root: PathBuf,
+    /// Receives `(phase, downloaded, total, message)` without any window.
+    progress: &'a (dyn Fn(&str, u64, u64, String) + Send + Sync),
+    open_url: &'a (dyn Fn(&str) -> Result<(), String> + Send + Sync),
+}
+
+async fn download_update_inner(
+    hooks: &DownloadHooks<'_>,
     asset_url: Option<String>,
     asset_name: Option<String>,
     asset_sha256_url: Option<String>,
@@ -923,9 +959,7 @@ pub async fn download_update(
     version: String,
 ) -> Result<UpdateDownloadState, String> {
     let Some(url) = asset_url.filter(|u| !u.trim().is_empty()) else {
-        app.opener()
-            .open_url(&release_url, None::<&str>)
-            .map_err(|e| e.to_string())?;
+        (hooks.open_url)(&release_url)?;
         return Ok(UpdateDownloadState {
             version,
             ready: false,
@@ -943,7 +977,11 @@ pub async fn download_update(
         let slot = downloaded_slot().lock().await;
         if let Some(dl) = slot.as_ref() {
             if dl.version == version && dl.path.exists() {
-                return Ok(state_from_download(dl, 100.0, format!("Version {} is ready to install", dl.version)));
+                return Ok(state_from_download(
+                    dl,
+                    100.0,
+                    format!("Version {} is ready to install", dl.version),
+                ));
             }
         }
     }
@@ -953,25 +991,44 @@ pub async fn download_update(
         .unwrap_or_else(|| "ai-proxy-update-installer.exe".to_string());
     let direct_exe = cfg!(target_os = "windows") && is_direct_update_asset_name(&filename);
     let is_zip_package = cfg!(target_os = "windows") && is_direct_update_zip_name(&filename);
-    if direct_exe && asset_sha256_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    if direct_exe
+        && asset_sha256_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
         return Err("No checksum for direct update — installation aborted".to_string());
     }
 
     let safe_version: String = version
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
-    let target_dir: PathBuf = app
-        .path()
-        .temp_dir()
-        .unwrap_or_else(|_| std::env::temp_dir())
+    let target_dir: PathBuf = hooks
+        .temp_root
         .join("ai-proxy-updates")
-        .join(if safe_version.is_empty() { "latest".to_string() } else { safe_version });
+        .join(if safe_version.is_empty() {
+            "latest".to_string()
+        } else {
+            safe_version
+        });
     fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
     let target_path = target_dir.join(&filename);
     let part_path = target_dir.join(format!("{filename}.part"));
 
-    emit_progress(app, "downloading", 0, 0, "Connecting to GitHub Releases...");
+    (hooks.progress)(
+        "downloading",
+        0,
+        0,
+        "Connecting to GitHub Releases...".to_string(),
+    );
 
     let result: Result<PathBuf, String> = async {
         let client = reqwest::Client::builder()
@@ -1007,7 +1064,7 @@ pub async fn download_update(
                 } else {
                     format!("Downloaded {mb:.1} MB")
                 };
-                emit_progress(app, "downloading", downloaded, total, msg);
+                (hooks.progress)("downloading", downloaded, total, msg);
             }
         }
         file.flush().map_err(|e| format!("File write error: {e}"))?;
@@ -1019,8 +1076,16 @@ pub async fn download_update(
             ));
         }
 
-        if let Some(sha_url) = asset_sha256_url.as_deref().filter(|u| !u.trim().is_empty()) {
-            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Verifying file integrity...");
+        if let Some(sha_url) = asset_sha256_url
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+        {
+            (hooks.progress)(
+                "downloading",
+                downloaded,
+                total.max(downloaded),
+                "Verifying file integrity...".to_string(),
+            );
             let expected = download_expected_sha256(&client, sha_url).await?;
             let actual = file_sha256_hex(&part_path)?;
             if !actual.eq_ignore_ascii_case(&expected) {
@@ -1034,7 +1099,12 @@ pub async fn download_update(
         fs::rename(&part_path, &target_path).map_err(|e| format!("File save error: {e}"))?;
 
         if is_zip_package {
-            emit_progress(app, "downloading", downloaded, total.max(downloaded), "Unpacking update package...");
+            (hooks.progress)(
+                "downloading",
+                downloaded,
+                total.max(downloaded),
+                "Unpacking update package...".to_string(),
+            );
             let extracted = extract_update_exe(&target_path, &target_dir)?;
             let _ = fs::remove_file(&target_path);
             Ok(extracted)
@@ -1049,16 +1119,7 @@ pub async fn download_update(
         Err(err) => {
             let _ = fs::remove_file(&part_path);
             let _ = fs::remove_file(&target_path);
-            let _ = app.emit(
-                "app-update-progress",
-                UpdateDownloadProgress {
-                    phase: "error".to_string(),
-                    downloaded: 0,
-                    total: 0,
-                    percent: 0.0,
-                    message: err.clone(),
-                },
-            );
+            (hooks.progress)("error", 0, 0, err.clone());
             return Err(err);
         }
     };
@@ -1085,9 +1146,75 @@ pub async fn download_update(
         format!("Version {version} downloaded and ready to install"),
     );
 
-    emit_progress(app, "ready", 1, 1, state.message.clone());
+    (hooks.progress)("ready", 1, 1, state.message.clone());
     *downloaded_slot().lock().await = Some(downloaded_update);
     Ok(state)
+}
+
+/// Downloads the update package without touching the running app. The UI shows a
+/// restart action only once this finishes, so pressing "update" never yanks
+/// the window away mid-download.
+pub async fn download_update(
+    app: &AppHandle,
+    asset_url: Option<String>,
+    asset_name: Option<String>,
+    asset_sha256_url: Option<String>,
+    release_url: String,
+    version: String,
+) -> Result<UpdateDownloadState, String> {
+    let temp_root = app
+        .path()
+        .temp_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let progress = |phase: &str, downloaded: u64, total: u64, message: String| {
+        emit_progress(app, phase, downloaded, total, message);
+    };
+    let open_url = |url: &str| {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| e.to_string())
+    };
+    let hooks = DownloadHooks {
+        temp_root,
+        progress: &progress,
+        open_url: &open_url,
+    };
+    download_update_inner(
+        &hooks,
+        asset_url,
+        asset_name,
+        asset_sha256_url,
+        release_url,
+        version,
+    )
+    .await
+}
+
+/// Window-free counterpart of [`download_update`]: stores the package under the
+/// process temp directory and reports progress only through the returned state.
+pub async fn download_update_headless(
+    asset_url: Option<String>,
+    asset_name: Option<String>,
+    asset_sha256_url: Option<String>,
+    release_url: String,
+    version: String,
+) -> Result<UpdateDownloadState, String> {
+    let progress = |_: &str, _: u64, _: u64, _: String| {};
+    let open_url = |url: &str| open_external_target(url);
+    let hooks = DownloadHooks {
+        temp_root: std::env::temp_dir(),
+        progress: &progress,
+        open_url: &open_url,
+    };
+    download_update_inner(
+        &hooks,
+        asset_url,
+        asset_name,
+        asset_sha256_url,
+        release_url,
+        version,
+    )
+    .await
 }
 
 /// Launches the already-downloaded update package. Returns `(message, should_exit)`;
@@ -1129,6 +1256,53 @@ pub async fn install_downloaded_update(app: &AppHandle) -> Result<(String, bool)
         app.opener()
             .open_path(dl.path.to_string_lossy().as_ref(), None::<&str>)
             .map_err(|e| format!("Failed to open {}: {e}", dl.path.display()))?;
+        Ok((
+            format!("Installer {} opened: {}", dl.version, dl.asset_name),
+            false,
+        ))
+    }
+}
+
+/// Window-free counterpart of [`install_downloaded_update`]. On Windows the
+/// helper replaces the installed binaries and relaunches, so callers must exit
+/// when `should_exit` is true. On other platforms the downloaded installer is
+/// handed to the OS and the app stays open.
+pub async fn install_downloaded_update_headless() -> Result<(String, bool), String> {
+    let slot = downloaded_slot().lock().await;
+    let Some(dl) = slot.as_ref() else {
+        return Err("Update not yet downloaded".to_string());
+    };
+    if !dl.path.exists() {
+        return Err(
+            "Update file disappeared from the temporary folder — download it again".to_string(),
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if dl.direct_exe {
+            spawn_windows_direct_updater(&dl.path, &dl.version)?;
+            return Ok((
+                format!(
+                    "Version {} will be installed in the background and AI Proxy will reopen.",
+                    dl.version
+                ),
+                true,
+            ));
+        }
+        spawn_windows_silent_updater(&dl.path)?;
+        Ok((
+            format!(
+                "Installing version {} ({}) and restarting AI Proxy.",
+                dl.version, dl.asset_name
+            ),
+            true,
+        ))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        open_external_target(&dl.path.to_string_lossy())?;
         Ok((
             format!("Installer {} opened: {}", dl.version, dl.asset_name),
             false,
@@ -1398,4 +1572,64 @@ mod tests {
         CURRENT_USER.remove_tree(&key_path).unwrap();
     }
 
+    #[test]
+    fn download_without_asset_opens_release_page_instead_of_failing() {
+        let opened = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let opened_for_hook = opened.clone();
+        let progress = |_: &str, _: u64, _: u64, _: String| {};
+        let open_url = move |url: &str| {
+            *opened_for_hook.lock().unwrap() = Some(url.to_string());
+            Ok(())
+        };
+        let hooks = DownloadHooks {
+            temp_root: std::env::temp_dir(),
+            progress: &progress,
+            open_url: &open_url,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = rt.block_on(download_update_inner(
+            &hooks,
+            None,
+            None,
+            None,
+            "https://example.test/releases/v1.0.0-beta.1".to_string(),
+            "1.0.0-beta.1".to_string(),
+        )).unwrap();
+        assert!(!state.ready);
+        assert!(!state.downloading);
+        assert_eq!(state.version, "1.0.0-beta.1");
+        assert_eq!(state.message, "No update file for this platform — release page is open");
+        assert_eq!(
+            opened.lock().unwrap().as_deref(),
+            Some("https://example.test/releases/v1.0.0-beta.1")
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn direct_update_without_checksum_is_rejected_before_network() {
+        let progress = |_: &str, _: u64, _: u64, _: String| {};
+        let open_url = |_: &str| Ok(());
+        let hooks = DownloadHooks {
+            temp_root: std::env::temp_dir(),
+            progress: &progress,
+            open_url: &open_url,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt.block_on(download_update_inner(
+            &hooks,
+            Some("https://example.test/update.zip".to_string()),
+            Some("AI-Proxy-Update-1.0.0-beta.1-x64.zip".to_string()),
+            None,
+            "https://example.test/releases/v1.0.0-beta.1".to_string(),
+            "1.0.0-beta.1".to_string(),
+        )).unwrap_err();
+        assert_eq!(err, "No checksum for direct update — installation aborted");
+    }
 }

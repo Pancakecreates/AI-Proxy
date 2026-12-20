@@ -24,6 +24,8 @@ mod types;
 mod usage_api;
 mod updater;
 
+pub mod facade;
+
 pub use updater::{delegate_to_newest_version_if_needed, run_update_helper_if_requested};
 
 use crate::acp_client::LogFn;
