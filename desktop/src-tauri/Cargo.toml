@@ -47,7 +47,7 @@ rune-app = ["dep:rune"]
 
 [[bin]]
 name = "ai-proxy-rune"
-path = "src/bin/ai_proxy_rune/main.rs"
+path = "src/rune_app/main.rs"
 required-features = ["rune-app"]
 
 [target.'cfg(windows)'.dependencies]

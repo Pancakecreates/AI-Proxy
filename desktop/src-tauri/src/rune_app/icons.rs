@@ -150,7 +150,7 @@ macro_rules! brand_svg {
     ($name:ident, $key:literal, $file:literal) => {
         pub static $name: Icon = Icon::svg(
             concat!("ai-proxy-brand-", $key),
-            include_str!(concat!("../../../../public/brands/", $file)),
+            include_str!(concat!("../../../public/brands/", $file)),
         );
     };
 }
