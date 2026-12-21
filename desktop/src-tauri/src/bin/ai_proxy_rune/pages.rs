@@ -244,7 +244,23 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(icon(&crate::icons::LOGO_MARK, 17.0).color(p.accent).a11y_hidden())
+                .child(
+                    el()
+                        .size(17.0, 17.0)
+                        .a11y_hidden()
+                        .child(
+                            icon(&crate::icons::LOGO_NODES, 17.0)
+                                .color(p.text)
+                                .absolute(0.0, 0.0)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            icon(&crate::icons::LOGO_MARK, 17.0)
+                                .color(p.accent)
+                                .absolute(0.0, 0.0)
+                                .a11y_hidden(),
+                        ),
+                )
                 .child(
                     text("AI Proxy")
                         .font(TextStyle::new(12.5, 600.0))
