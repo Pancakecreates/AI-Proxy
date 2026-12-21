@@ -87,7 +87,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
         _ => &crate::icons::MONITOR,
     };
 
-    let mut right = row().h_full().gap(4.0).center_y();
+    let mut right = row().h_full().gap(4.0).center_y().no_window_drag();
     if let Some(dl) = &s.update_download {
         if dl.ready {
             right = right.child(
@@ -239,7 +239,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
         .fill(p.sidebar)
         .center_y()
         .justify_between()
-        .window_drag()
+        .window_drag_thresholded()
         .child(
             row()
                 .gap(8.0)
