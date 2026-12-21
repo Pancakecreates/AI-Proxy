@@ -74,7 +74,7 @@ jobs:
           The stable update channel (`/releases/latest`) stays on 0.12.0 until a non-prerelease is published.
 
           ### Assets
-          - **Windows**: `AI-Proxy-Update-<version>-x64.zip` + `.sha256` for the built-in updater, and `AI-Proxy-Rune-<version>-x64.exe` as a portable copy
+          - **Windows**: `AI-Proxy-Setup-<version>-x64.exe` + `.sha256` installer, `AI-Proxy-Update-<version>-x64.zip` + `.sha256` for the built-in updater, and `AI-Proxy-Rune-<version>-x64.exe` as a portable copy
           - **macOS**: `AI.Proxy_<version>_universal.dmg`
           - **Linux**: `AI.Proxy_<version>_amd64.deb`
           RELEASE_BODY
@@ -159,6 +159,24 @@ jobs:
           New-Item -ItemType Directory -Path $pkg -Force | Out-Null
           $staged = Join-Path $pkg "ai-proxy-desktop.exe"
           Copy-Item $exe $staged -Force
+          # Stage Rune as ai-proxy-desktop.exe so `tauri bundle --bundles nsis`
+          # packages the Rune UI into the custom AI Proxy Setup wizard.
+          $bundleBin = "desktop/src-tauri/target/release/ai-proxy-desktop.exe"
+          Copy-Item $exe $bundleBin -Force
+          Push-Location desktop
+          npx tauri bundle --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nsisExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $nsisExe) { throw "NSIS setup executable not found" }
+          $env:AI_PROXY_INNER_SETUP_PATH = $nsisExe.FullName
+          $env:AI_PROXY_VERSION = $ver
+          cargo build --release --manifest-path installer/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $setupExe = Join-Path $PWD "AI-Proxy-Setup-$ver-x64.exe"
+          Copy-Item "desktop/installer/target/release/ai-proxy-setup.exe" $setupExe -Force
+          $setupHash = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$setupExe.sha256", $setupHash)
           # The 0.12.0 updater expects a zip with exactly one PE executable and
           # preserves the entry name, which becomes ai-proxy-desktop.exe again.
           $updateZip = Join-Path $PWD "AI-Proxy-Update-$ver-x64.zip"
@@ -167,7 +185,7 @@ jobs:
           [System.IO.File]::WriteAllText("$updateZip.sha256", $zipHash)
           $portable = Join-Path $PWD "AI-Proxy-Rune-$ver-x64.exe"
           Copy-Item $exe $portable -Force
-          gh release upload "v$ver" $updateZip "$updateZip.sha256" $portable --clobber
+          gh release upload "v$ver" $setupExe "$setupExe.sha256" $updateZip "$updateZip.sha256" $portable --clobber
 
   build-macos:
     needs: create-release
