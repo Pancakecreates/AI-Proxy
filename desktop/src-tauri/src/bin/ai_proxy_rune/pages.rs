@@ -7,6 +7,7 @@ use crate::common::{
     Btn, badge, button, card_title, kv_row, message_line, page_scroll, panel, stat_card,
     update_panel,
 };
+use crate::gateways::gateway_panel;
 use crate::state::{
     APP_VERSION, State, Tab, cycle_theme, install_update, refresh_accounts_page, refresh_chats,
     refresh_logs_page, request_models, request_status, request_usage, restart_proxy, start_proxy,
@@ -678,6 +679,7 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
 // Keep the overview page assembling update panel and backends below the stats.
 pub(crate) fn overview_full(p: Paint, s: &State) -> El {
     overview_page(p, s)
+        .child(gateway_panel(p, s))
         .child(backends_panel(p, s))
         .child(update_panel(p, s))
         .child(

@@ -94,6 +94,9 @@ pub(crate) struct State {
     pub log_search: TextEdit,
     pub chat_input: TextEdit,
     pub autostart_enabled: bool,
+    pub copied_link: Option<&'static str>,
+    pub gateway_busy: Option<&'static str>,
+    pub gateway_message: Option<(bool, String)>,
 
     pub status: Option<ProxyRuntimeStatus>,
     pub status_error: Option<String>,
@@ -126,6 +129,7 @@ pub(crate) struct State {
     pub latest_usage: Latest<Result<UsageSummary, String>>,
     pub latest_accounts: Latest<Result<(DetectedRuntimes, Vec<AccountQuotaReport>), String>>,
     pub latest_chat_send: Latest<Result<ChatMessageRecord, String>>,
+    pub latest_gateway: Latest<(String, Result<String, String>)>,
     pub latest_proxy_action: Latest<(ProxyOp, Result<ProxyRuntimeStatus, String>)>,
     pub latest_settings_action: Latest<(SettingsOp, Result<AppSettings, String>)>,
     pub latest_update_check: Latest<Result<AppUpdateInfo, String>>,
@@ -157,6 +161,9 @@ impl State {
             log_search: TextEdit::new(""),
             chat_input: TextEdit::new(""),
             autostart_enabled: !headless && Facade::autostart_enabled(),
+            copied_link: None,
+            gateway_busy: None,
+            gateway_message: None,
             settings,
             draft,
             status: None,
@@ -188,6 +195,7 @@ impl State {
             latest_usage: Latest::default(),
             latest_accounts: Latest::default(),
             latest_chat_send: Latest::default(),
+            latest_gateway: Latest::default(),
             latest_proxy_action: Latest::default(),
             latest_settings_action: Latest::default(),
             latest_update_check: Latest::default(),
@@ -578,6 +586,7 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.latest_usage.set_waker(waker.clone());
     s.latest_accounts.set_waker(waker.clone());
     s.latest_chat_send.set_waker(waker.clone());
+    s.latest_gateway.set_waker(waker.clone());
     s.latest_proxy_action.set_waker(waker.clone());
     s.latest_settings_action.set_waker(waker.clone());
     s.latest_update_check.set_waker(waker.clone());
@@ -987,8 +996,37 @@ pub(crate) fn start_periodic_refresh(handle: rune::AppHandle<State>) {
     });
 }
 
+pub(crate) fn write_gateway_action(s: &mut State, gateway: &'static str, model: Option<String>) {
+    if s.gateway_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else {
+        s.gateway_message = Some((
+            false,
+            "Создание файла доступно только в запущенном приложении".to_string(),
+        ));
+        return;
+    };
+    s.gateway_busy = Some(gateway);
+    s.gateway_message = None;
+    s.latest_gateway
+        .request((gateway.to_string(), model), move |(gw, model)| {
+            let result = f.write_gateway_config(&gw, model.as_deref());
+            (gw, result)
+        });
+}
+
 pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
     let mut dirty = false;
+
+    if let Some((_gateway, res)) = s.latest_gateway.take() {
+        s.gateway_busy = None;
+        s.gateway_message = Some(match res {
+            Ok(path) => (true, format!("Файл создан: {path}")),
+            Err(err) => (false, format!("Не удалось создать файл: {err}")),
+        });
+        dirty = true;
+    }
 
     if let Some(res) = s.latest_status.take() {
         s.busy.status = false;

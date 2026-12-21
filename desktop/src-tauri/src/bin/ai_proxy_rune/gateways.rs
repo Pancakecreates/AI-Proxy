@@ -1,0 +1,444 @@
+//! Overview gateway cards: connection details and copyable client configs.
+
+use rune::tok::type_;
+use rune::{El, TextStyle, col, el, icon, row, text};
+
+use crate::common::{Btn, button, message_line};
+use crate::icons::{CHECK, COPY, brand_badge};
+use crate::state::{State, write_gateway_action};
+use crate::theme::{Paint, card_fill, truncate_chars};
+
+struct GatewayCard {
+    brand: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    active: bool,
+    url: String,
+    token: String,
+    preview_token: String,
+    gateway: &'static str,
+    file_label: String,
+    preview: String,
+    copy: String,
+    model: Option<String>,
+    url_key: &'static str,
+    token_key: &'static str,
+    config_key: &'static str,
+    copy_key: &'static str,
+    create_key: &'static str,
+}
+
+fn mask_token(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() > 10 {
+        let head: String = chars.iter().take(5).collect();
+        let tail: String = chars.iter().skip(chars.len() - 4).collect();
+        format!("{head}.{tail}")
+    } else {
+        "••••••••".to_string()
+    }
+}
+
+fn claude_snippet(base_url: &str, token: &str) -> String {
+    let doc = serde_json::json!({
+        "env": {
+            "ANTHROPIC_BASE_URL": base_url,
+            "ANTHROPIC_AUTH_TOKEN": token,
+        }
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+fn opencode_snippet(base_url: &str, token: &str) -> String {
+    let doc = serde_json::json!({
+        "providers": {
+            "aiproxy": {
+                "name": "AI Proxy (local)",
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {
+                    "baseURL": base_url,
+                    "apiKey": token,
+                },
+                "discovery": { "format": "openrouter" },
+            }
+        }
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+fn quote(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
+}
+
+fn codex_snippet(openai_url: &str, token: &str, model: Option<&str>) -> String {
+    let root = openai_url.trim_end_matches('/');
+    let root = root.strip_suffix("/v1").unwrap_or(root);
+    let mut lines = vec!["model_provider = \"aiproxy\"".to_string()];
+    if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+        lines.push(format!("model = {}", quote(m)));
+    }
+    lines.push(String::new());
+    lines.push("[model_providers.aiproxy]".to_string());
+    lines.push("name = \"AI Proxy\"".to_string());
+    lines.push(format!("base_url = {}", quote(openai_url)));
+    lines.push("wire_api = \"responses\"".to_string());
+    lines.push(format!(
+        "model_catalog_url = {}",
+        quote(&format!("{root}/codex-catalog.json"))
+    ));
+    lines.push(String::new());
+    lines.push("[model_providers.aiproxy.auth]".to_string());
+    if cfg!(target_os = "windows") {
+        lines.push("command = \"cmd.exe\"".to_string());
+        lines.push(format!("args = [\"/c\", {}]", quote(&format!("echo {token}"))));
+    } else {
+        lines.push("command = \"sh\"".to_string());
+        lines.push(format!("args = [\"-c\", {}]", quote(&format!("echo {token}"))));
+    }
+    lines.join("\n")
+}
+
+fn token_of(s: &State) -> String {
+    s.settings
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("local-proxy")
+        .to_string()
+}
+
+/// Three gateway cards: Anthropic, OpenAI/Codex and OpenCode.
+pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
+    let status = s.status.as_ref();
+    let running = status.is_some_and(|st| st.running);
+    let anthropic_url = status
+        .and_then(|st| st.anthropic_url.clone())
+        .unwrap_or_else(|| format!("http://{}:{}", s.settings.host, s.settings.anthropic_port));
+    let openai_url = status
+        .and_then(|st| st.openai_url.clone())
+        .unwrap_or_else(|| {
+            let port = if s.settings.openai_port != s.settings.anthropic_port {
+                s.settings.openai_port
+            } else {
+                s.settings.anthropic_port
+            };
+            format!("http://{}:{port}/v1", s.settings.host)
+        });
+    let token = token_of(s);
+    let preview_token = mask_token(&token);
+    let want = s.settings.default_model.as_str();
+    let codex_model = s
+        .models
+        .iter()
+        .find(|m| {
+            m.qualified_id == want || m.gateway_id == want || m.native_id == want
+        })
+        .or_else(|| s.models.first())
+        .map(|m| m.gateway_id.clone());
+
+    let claude = GatewayCard {
+        brand: "claude",
+        title: "Anthropic Gateway",
+        subtitle: "Claude Desktop · Claude Code",
+        active: running && s.settings.enable_anthropic,
+        url: anthropic_url.clone(),
+        token: token.clone(),
+        preview_token: preview_token.clone(),
+        gateway: "claude",
+        file_label: "~/.claude/settings.json · env".to_string(),
+        preview: claude_snippet(&anthropic_url, &preview_token),
+        copy: claude_snippet(&anthropic_url, &token),
+        model: None,
+        url_key: "gw-claude-url",
+        token_key: "gw-claude-token",
+        config_key: "gw-claude-config",
+        copy_key: "gw-claude-copy",
+        create_key: "gw-claude-create",
+    };
+    let codex = GatewayCard {
+        brand: "openai",
+        title: "OpenAI · Codex Gateway",
+        subtitle: "/v1/chat/completions · /v1/responses",
+        active: running && s.settings.enable_openai,
+        url: openai_url.clone(),
+        token: token.clone(),
+        preview_token: preview_token.clone(),
+        gateway: "codex",
+        file_label: "~/.codex/config.toml · [model_providers.aiproxy]".to_string(),
+        preview: codex_snippet(&openai_url, &preview_token, codex_model.as_deref()),
+        copy: codex_snippet(&openai_url, &token, codex_model.as_deref()),
+        model: codex_model,
+        url_key: "gw-openai-url",
+        token_key: "gw-openai-token",
+        config_key: "gw-openai-config",
+        copy_key: "gw-openai-copy",
+        create_key: "gw-codex-create",
+    };
+    let opencode = GatewayCard {
+        brand: "opencode",
+        title: "OpenCode",
+        subtitle: "OpenCode через OpenAI API",
+        active: running && s.settings.enable_openai,
+        url: openai_url.clone(),
+        token: token.clone(),
+        preview_token: preview_token.clone(),
+        gateway: "opencode",
+        file_label: "~/.config/opencode/opencode.jsonc · providers.aiproxy".to_string(),
+        preview: opencode_snippet(&openai_url, &preview_token),
+        copy: opencode_snippet(&openai_url, &token),
+        model: None,
+        url_key: "gw-opencode-url",
+        token_key: "gw-opencode-token",
+        config_key: "gw-opencode-config",
+        copy_key: "gw-opencode-copy",
+        create_key: "gw-opencode-create",
+    };
+
+    let mut section = col().w_full().gap(8.0).child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .child(gateway_column(p, s, &claude))
+            .child(gateway_column(p, s, &codex))
+            .child(gateway_column(p, s, &opencode)),
+    );
+    if let Some((ok, message)) = &s.gateway_message {
+        section = section.child(message_line(p, !*ok, message));
+    }
+    section
+}
+
+fn copy_value_row(
+    p: Paint,
+    s: &State,
+    label: &'static str,
+    display: String,
+    copy_text: String,
+    key: &'static str,
+    prefix: String,
+) -> El {
+    let copied = s.copied_link == Some(key);
+    let copy_for_value = copy_text.clone();
+    let value = row()
+        .key(format!("{prefix}-value"))
+        .role("button")
+        .label(format!("Скопировать {label}"))
+        .focusable(true)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(24.0)
+        .center_y()
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.copy(copy_for_value.clone());
+            s.copied_link = Some(key);
+        })
+        .child(
+            text(truncate_chars(&display, 34))
+                .font(type_::BODY.mono())
+                .color(if copied { p.success } else { p.text })
+                .a11y_hidden(),
+        );
+    let icon_copy = copy_text.clone();
+    let copy_button = el()
+        .key(key)
+        .role("button")
+        .label(format!("Скопировать {label}"))
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(5.0)
+        .hover(p.subtle)
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.copy(icon_copy.clone());
+            s.copied_link = Some(key);
+        })
+        .child(
+            icon(if copied { &CHECK } else { &COPY }, 12.0)
+                .color(if copied { p.success } else { p.faint })
+                .a11y_hidden(),
+        );
+    row()
+        .key(prefix)
+        .w_full()
+        .min_h(26.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(label.to_string())
+                .w(42.0)
+                .font(type_::LABEL)
+                .color(p.faint),
+        )
+        .child(value)
+        .child(copy_button)
+}
+
+fn compact_copy_button(
+    p: Paint,
+    s: &State,
+    key: &'static str,
+    copied_text: String,
+) -> El {
+    let copied = s.copied_link == Some(key);
+    let label = if copied { "Готово" } else { "Копировать" };
+    let text_for_click = copied_text.clone();
+    el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(26.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(5.0)
+        .hover(p.subtle)
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.copy(text_for_click.clone());
+            s.copied_link = Some(key);
+        })
+        .child(
+            icon(if copied { &CHECK } else { &COPY }, 11.0)
+                .color(if copied { p.success } else { p.muted })
+                .a11y_hidden(),
+        )
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(if copied { p.success } else { p.muted })
+                .a11y_hidden(),
+        )
+}
+
+fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
+    let (dot, state_label, state_color) = if card.active {
+        (p.success, "работает", p.faint)
+    } else {
+        (p.border_strong, "выкл", p.faint)
+    };
+    let header = row()
+        .w_full()
+        .gap(8.0)
+        .justify_between()
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(brand_badge(p, &[card.brand], 22.0))
+                .child(
+                    col()
+                        .gap(1.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(
+                            text(card.title)
+                                .font(TextStyle::new(12.5, 600.0))
+                                .color(p.text),
+                        )
+                        .child(
+                            text(card.subtitle)
+                                .font(type_::LABEL)
+                                .color(p.faint)
+                                .wrap(),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .gap(5.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(dot).a11y_hidden())
+                .child(text(state_label).font(type_::LABEL).color(state_color)),
+        );
+
+    let file_label_style = TextStyle::new(10.5, 400.0).mono();
+    let mut config_actions = row().gap(6.0).center_y();
+    config_actions = config_actions
+        .child(compact_copy_button(p, s, card.copy_key, card.copy.clone()))
+        .child({
+            let label = if s.gateway_busy == Some(card.gateway) {
+                "Создание…"
+            } else {
+                "Создать файл"
+            };
+            let gateway = card.gateway;
+            let model = card.model.clone();
+            button(p, card.create_key, label, Btn::Secondary, move |s| {
+                write_gateway_action(s, gateway, model.clone())
+            })
+        });
+
+    let body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .padding(14.0)
+        .fill(card_fill(p))
+        .radius(8.0)
+        .border(p.hair, p.border)
+        .shadow(0.0, 4.0, p.shadow_soft)
+        .child(header)
+        .child(
+            col()
+                .w_full()
+                .gap(1.0)
+                .child(copy_value_row(
+                    p,
+                    s,
+                    "URL",
+                    card.url.clone(),
+                    card.url.clone(),
+                    card.url_key,
+                    format!("{}-row", card.url_key),
+                ))
+                .child(copy_value_row(
+                    p,
+                    s,
+                    "Токен",
+                    card.preview_token.clone(),
+                    card.token.clone(),
+                    card.token_key,
+                    format!("{}-row", card.token_key),
+                )),
+        )
+        .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(truncate_chars(&card.file_label, 42))
+                        .font(file_label_style)
+                        .color(p.faint)
+                        .w_full()
+                        .wrap(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .center_y()
+                        .child(el().grow(1.0))
+                        .child(config_actions),
+                ),
+        )
+        .child(
+            col()
+                .key(format!("{}-preview", card.config_key))
+                .w_full()
+                .padding(8.0)
+                .radius(5.0)
+                .fill(p.bg)
+                .border(p.hair, p.border)
+                .child(
+                    text(card.preview.clone())
+                        .font(TextStyle::new(10.5, 400.0).mono())
+                        .color(p.muted)
+                        .wrap(),
+                ),
+        );
+    body
+}
