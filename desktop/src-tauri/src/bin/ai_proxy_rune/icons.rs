@@ -1,7 +1,10 @@
 //! Crisp stroke icons (16x16 viewBox) mirroring the Lucide set used by the
 //! Tauri frontend, plus the AI Proxy logo mark from `TitleBar.tsx`.
 
-use rune::{Color, El, Icon, TextStyle, el, icon, text};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use rune::{Color, El, Icon, OwnedIcon, el, icon};
 
 use crate::theme::Paint;
 
@@ -143,53 +146,85 @@ pub static SPARK: Icon = Icon {
     body: r#"<path d="M12 2.5c.7 4.9 4.6 8.8 9.5 9.5-4.9.7-8.8 4.6-9.5 9.5-.7-4.9-4.6-8.8-9.5-9.5 4.9-.7 8.8-4.6 9.5-9.5Z" fill="currentColor"/>"#,
 };
 
-pub static BRAND_OPENAI: Icon = Icon {
-    name: "ai-proxy-brand-openai",
-    view: 24.0,
-    body: r#"<path d="M12 3.2l7.4 4.3v8.9L12 20.8l-7.4-4.4V7.5L12 3.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 8.2l3.6 2.1v4.2L12 16.6l-3.6-2.1v-4.2L12 8.2Z" fill="currentColor"/>"#,
-};
+macro_rules! brand_svg {
+    ($name:ident, $key:literal, $file:literal) => {
+        pub static $name: Icon = Icon::svg(
+            concat!("ai-proxy-brand-", $key),
+            include_str!(concat!("../../../../public/brands/", $file)),
+        );
+    };
+}
 
-pub static BRAND_GEMINI: Icon = Icon {
-    name: "ai-proxy-brand-gemini",
-    view: 24.0,
-    body: r#"<path d="M12 2c1 5.4 4.6 9 10 10-5.4 1-9 4.6-10 10-1-5.4-4.6-9-10-10 5.4-1 9-4.6 10-10Z" fill="currentColor"/>"#,
-};
-
-pub static BRAND_GROK: Icon = Icon {
-    name: "ai-proxy-brand-grok",
-    view: 24.0,
-    body: r#"<path d="M5 19L19 5M5 5l6 6.5M13 13l6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
-};
-
-pub static BRAND_OPENCODE: Icon = Icon {
-    name: "ai-proxy-brand-opencode",
-    view: 24.0,
-    body: r#"<rect x="5" y="4" width="14" height="16" rx="1.4" stroke="currentColor" stroke-width="1.8"/><path d="M9 9l3 3-3 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 15h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
-};
-
-pub static BRAND_SERVER: Icon = Icon {
-    name: "ai-proxy-brand-server",
-    view: 24.0,
-    body: r#"<rect x="4" y="5" width="16" height="6" rx="1.6" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13" width="16" height="6" rx="1.6" stroke="currentColor" stroke-width="1.7"/><path d="M7.5 8h.01M7.5 16h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
-};
-
-pub static BRAND_CURSOR: Icon = Icon {
-    name: "ai-proxy-brand-cursor",
-    view: 24.0,
-    body: r#"<path d="M6 3.5l12.5 8.2-6 1.3-2.8 5.6L6 3.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"#,
-};
-
-pub static BRAND_CLAUDE: Icon = Icon {
-    name: "ai-proxy-brand-claude",
-    view: 24.0,
-    body: r#"<path d="M12 2.6v18.8M2.6 12h18.8M5.4 5.4l13.2 13.2M18.6 5.4L5.4 18.6M12 5.6l1.7 4.7L18.4 12l-4.7 1.7L12 18.4l-1.7-4.7L5.6 12l4.7-1.7L12 5.6Z" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+brand_svg!(BRAND_ICON_AGENT, "agent", "agent.svg");
+brand_svg!(BRAND_ICON_ANTHROPIC, "anthropic", "anthropic.svg");
+brand_svg!(BRAND_ICON_CLAUDE, "claude", "claude.svg");
+brand_svg!(BRAND_ICON_CLINE, "cline", "cline-icon.svg");
+brand_svg!(BRAND_ICON_COHERE, "cohere", "cohere.svg");
+brand_svg!(BRAND_ICON_CURSOR, "cursor", "cursor-icon.svg");
+brand_svg!(BRAND_ICON_DEEPSEEK, "deepseek", "deepseek.svg");
+brand_svg!(BRAND_ICON_DEVIN, "devin", "devin.svg");
+brand_svg!(BRAND_ICON_FLEX, "flex", "flex.svg");
+brand_svg!(BRAND_ICON_GEMINI, "gemini", "gemini.svg");
+brand_svg!(BRAND_ICON_GITLAB, "gitlab", "gitlab.svg");
+brand_svg!(BRAND_ICON_GLM, "glm", "glm.svg");
+brand_svg!(BRAND_ICON_GROK, "grok", "grok.svg");
+brand_svg!(BRAND_ICON_HERMES, "hermes", "hermes.svg");
+brand_svg!(BRAND_ICON_HUGGING_FACE, "hugging-face", "hugging-face.svg");
+brand_svg!(BRAND_ICON_KILO, "kilo", "kilo.svg");
+brand_svg!(BRAND_ICON_KIMI, "kimi", "kimi-icon.svg");
+brand_svg!(BRAND_ICON_META, "meta", "meta.svg");
+brand_svg!(BRAND_ICON_MISTRAL, "mistral", "mistral.svg");
+brand_svg!(BRAND_ICON_NVIDIA, "nvidia", "nvidia.svg");
+brand_svg!(BRAND_ICON_OPENAI, "openai", "openai.svg");
+brand_svg!(BRAND_ICON_OPENCODE, "opencode", "opencode-icon.svg");
+brand_svg!(BRAND_ICON_OPENROUTER, "openrouter", "openrouter.svg");
+brand_svg!(BRAND_ICON_PERPLEXITY, "perplexity", "perplexity.svg");
+brand_svg!(BRAND_ICON_QWEN, "qwen", "qwen-icon.svg");
+brand_svg!(BRAND_ICON_SERVER, "server", "server.svg");
+brand_svg!(BRAND_ICON_TOKENROUTER, "tokenrouter", "tokenrouter.svg");
+brand_svg!(BRAND_ICON_VERCEL, "vercel", "vercel.svg");
+brand_svg!(BRAND_ICON_VSCODE, "vscode", "vscode.svg");
+brand_svg!(BRAND_ICON_WINDSURF, "windsurf", "windsurf.svg");
+brand_svg!(BRAND_ICON_X_AI, "x-ai", "x-ai.svg");
+brand_svg!(BRAND_ICON_COPILOT, "copilot", "github-copilot.svg");
 
 fn brand_key(hints: &[&str]) -> &'static str {
     const KNOWN: &[&str] = &[
-        "claude", "anthropic", "openai", "codex", "gemini", "antigravity", "grok", "opencode",
-        "devin", "copilot", "cursor", "cline", "kimi", "mistral", "hermes", "flex", "deepseek",
-        "qwen", "meta", "server", "external", "agent", "custom",
+        "claude",
+        "anthropic",
+        "openai",
+        "codex",
+        "gemini",
+        "antigravity",
+        "deepseek",
+        "mistral",
+        "grok",
+        "meta",
+        "qwen",
+        "cohere",
+        "nvidia",
+        "perplexity",
+        "hugging-face",
+        "devin",
+        "opencode",
+        "copilot",
+        "cursor",
+        "cline",
+        "kimi",
+        "kilo",
+        "flex",
+        "glm",
+        "z-ai",
+        "openrouter",
+        "tokenrouter",
+        "gitlab",
+        "vercel",
+        "hermes",
+        "server",
+        "agent",
+        "vscode",
+        "windsurf",
+        "x-ai",
     ];
     for hint in hints {
         let lower = hint.trim().to_lowercase();
@@ -208,93 +243,128 @@ fn brand_key(hints: &[&str]) -> &'static str {
             }
         }
     }
-    "unknown"
+    match hints.first().map(|h| h.trim().to_lowercase()).as_deref() {
+        Some("external") => "server",
+        Some("custom" | "acp") => "agent",
+        _ => "unknown",
+    }
 }
 
-/// Small provider badge used in backend lists, model rows and gateway headers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrandInk {
+    Native,
+    InvertInDark,
+    Tinted,
+}
+
+fn brand_asset(key: &str) -> Option<(&'static Icon, BrandInk)> {
+    use BrandInk::{InvertInDark as Invert, Native, Tinted};
+    Some(match key {
+        "claude" => (&BRAND_ICON_CLAUDE, Native),
+        "anthropic" => (&BRAND_ICON_ANTHROPIC, Invert),
+        "openai" | "codex" => (&BRAND_ICON_OPENAI, Invert),
+        "gemini" | "antigravity" => (&BRAND_ICON_GEMINI, Native),
+        "deepseek" => (&BRAND_ICON_DEEPSEEK, Native),
+        "mistral" => (&BRAND_ICON_MISTRAL, Native),
+        "grok" => (&BRAND_ICON_GROK, Invert),
+        "meta" => (&BRAND_ICON_META, Native),
+        "qwen" => (&BRAND_ICON_QWEN, Native),
+        "cohere" => (&BRAND_ICON_COHERE, Native),
+        "nvidia" => (&BRAND_ICON_NVIDIA, Native),
+        "perplexity" => (&BRAND_ICON_PERPLEXITY, Native),
+        "hugging-face" => (&BRAND_ICON_HUGGING_FACE, Native),
+        "devin" => (&BRAND_ICON_DEVIN, Invert),
+        "opencode" => (&BRAND_ICON_OPENCODE, Invert),
+        "copilot" => (&BRAND_ICON_COPILOT, Invert),
+        "cursor" => (&BRAND_ICON_CURSOR, Invert),
+        "cline" => (&BRAND_ICON_CLINE, Invert),
+        "kimi" => (&BRAND_ICON_KIMI, Invert),
+        "kilo" => (&BRAND_ICON_KILO, Native),
+        "flex" => (&BRAND_ICON_FLEX, Invert),
+        "glm" | "z-ai" => (&BRAND_ICON_GLM, Tinted),
+        "openrouter" => (&BRAND_ICON_OPENROUTER, Tinted),
+        "tokenrouter" => (&BRAND_ICON_TOKENROUTER, Tinted),
+        "gitlab" => (&BRAND_ICON_GITLAB, Native),
+        "vercel" => (&BRAND_ICON_VERCEL, Invert),
+        "hermes" => (&BRAND_ICON_HERMES, Native),
+        "server" => (&BRAND_ICON_SERVER, Native),
+        "agent" => (&BRAND_ICON_AGENT, Native),
+        "vscode" => (&BRAND_ICON_VSCODE, Native),
+        "windsurf" => (&BRAND_ICON_WINDSURF, Invert),
+        "x-ai" => (&BRAND_ICON_X_AI, Invert),
+        _ => return None,
+    })
+}
+
+fn inverted_brand(key: &'static str, source: &'static Icon) -> OwnedIcon {
+    static CACHE: OnceLock<Mutex<HashMap<&'static str, OwnedIcon>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(icon) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .cloned()
+    {
+        return icon;
+    }
+
+    let mut svg = source.body.to_string();
+    let replacements: &[(&str, &str)] = match key {
+        "anthropic" => &[("#181818", "#F4F4F5")],
+        "cursor" => &[("#26251E", "#F4F4F5")],
+        "opencode" => &[("#211E1E", "#F4F4F5"), ("#CFCECD", "#303132")],
+        "cline" | "flex" => &[("#18181B", "#F4F4F5")],
+        "kimi" => &[],
+        _ => &[("#000000", "#F4F4F5"), ("#000", "#F4F4F5")],
+    };
+    for (from, to) in replacements {
+        svg = svg.replace(from, to);
+    }
+    if key == "windsurf" {
+        svg = svg.replace("<path d=", "<path fill=\"#F4F4F5\" d=");
+    }
+    let owned = OwnedIcon::svg(format!("{}-inverted", source.name), svg);
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, owned.clone());
+    owned
+}
+
+/// Provider mark used in backend lists, model rows and gateway headers.
 pub(crate) fn brand_badge(p: Paint, hints: &[&str], size: f32) -> El {
     let key = brand_key(hints);
-    let tint = |bg: u32, fg: u32| (Color::srgb(bg), Color::srgb(fg));
-    let (bg, fg): (Color, Color) = match key {
-        "claude" => tint(0xd97757, 0x1c100b),
-        "anthropic" => tint(0xe8dccf, 0x18181b),
-        "openai" | "codex" => tint(0x10a37f, 0xffffff),
-        "gemini" | "antigravity" => tint(0x4f7cff, 0xffffff),
-        "grok" => tint(if p.dark { 0x26262b } else { 0x18181b }, 0xffffff),
-        "opencode" => tint(if p.dark { 0x2c2c31 } else { 0xd4d4d8 }, if p.dark { 0xffffff } else { 0x18181b }),
-        "mistral" => tint(0xff7000, 0xffffff),
-        "hermes" => tint(0x451a03, 0xfcd34d),
-        "deepseek" => tint(0x4d6bfe, 0xffffff),
-        "qwen" => tint(0x6d5dfb, 0xffffff),
-        "meta" => tint(0x0866ff, 0xffffff),
-        "external" | "server" => (p.subtle, p.muted),
-        _ => (p.subtle, p.muted),
-    };
-    let glyph: El = match key {
-        "claude" => icon(&BRAND_CLAUDE, size * 0.62).color(fg).a11y_hidden(),
-        "openai" | "codex" => icon(&BRAND_OPENAI, size * 0.64).color(fg).a11y_hidden(),
-        "gemini" | "antigravity" => icon(&BRAND_GEMINI, size * 0.62).color(fg).a11y_hidden(),
-        "grok" => icon(&BRAND_GROK, size * 0.62).color(fg).a11y_hidden(),
-        "opencode" => icon(&BRAND_OPENCODE, size * 0.64).color(fg).a11y_hidden(),
-        "cursor" => icon(&BRAND_CURSOR, size * 0.64).color(fg).a11y_hidden(),
-        "external" | "server" => icon(&BRAND_SERVER, size * 0.64).color(fg).a11y_hidden(),
-        "agent" | "custom" => icon(&SPARK, size * 0.58).color(fg).a11y_hidden(),
-        "anthropic" => text("A")
-            .font(TextStyle::new(size * 0.52, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        "devin" => text("D")
-            .font(TextStyle::new(size * 0.5, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        "copilot" | "cline" => text("C")
-            .font(TextStyle::new(size * 0.5, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        "kimi" => text("K")
-            .font(TextStyle::new(size * 0.5, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        "mistral" | "meta" => text("M")
-            .font(TextStyle::new(size * 0.5, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        "hermes" => icon(&SPARK, size * 0.58).color(fg).a11y_hidden(),
-        "flex" => text("F")
-            .font(TextStyle::new(size * 0.5, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        "deepseek" => text("D")
-            .font(TextStyle::new(size * 0.5, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        "qwen" => text("Q")
-            .font(TextStyle::new(size * 0.5, 700.0))
-            .color(fg)
-            .a11y_hidden(),
-        _ => {
-            let letter = hints
-                .iter()
-                .find_map(|h| h.trim().chars().find(|c| c.is_alphanumeric()))
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_else(|| "?".to_string());
-            text(letter)
-                .font(TextStyle::new(size * 0.48, 600.0))
-                .color(if p.dark { p.muted } else { p.faint })
-                .a11y_hidden()
-        }
-    };
+    if let Some((asset, ink)) = brand_asset(key) {
+        let tinted = if p.dark { p.text } else { Color::srgb(0x18181b) };
+        return match ink {
+            BrandInk::Native => icon(asset, size).a11y_hidden(),
+            BrandInk::Tinted => icon(asset, size).color(tinted).a11y_hidden(),
+            BrandInk::InvertInDark if p.dark => icon(inverted_brand(key, asset), size).a11y_hidden(),
+            BrandInk::InvertInDark => icon(asset, size).a11y_hidden(),
+        };
+    }
+
     el()
         .size(size, size)
         .radius(5.0)
-        .fill(bg)
+        .fill(p.subtle)
         .center()
         .a11y_hidden()
-        .child(glyph)
+        .child(
+            icon(&SPARK, size * 0.58)
+                .color(if p.dark { p.muted } else { p.faint })
+                .a11y_hidden(),
+        )
 }
 
 pub static LOGO_MARK: Icon = Icon {
     name: "ai-proxy-logo-mark",
     view: 24.0,
-    body: r#"<path d="M5.5 7.5L18 12L5.5 16.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5.5" cy="7.5" r="2.2" fill="currentColor" opacity="0.72"/><circle cx="5.5" cy="16.5" r="2.2" fill="currentColor" opacity="0.72"/><circle cx="18" cy="12" r="2.5" fill="currentColor"/>"#,
+    body: r#"<path d="M5.5 7.5L18 12L5.5 16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="12" r="2.4" fill="currentColor"/>"#,
+};
+
+pub static LOGO_NODES: Icon = Icon {
+    name: "ai-proxy-logo-nodes",
+    view: 24.0,
+    body: r#"<circle cx="5.5" cy="7.5" r="2.1" fill="currentColor"/><circle cx="5.5" cy="16.5" r="2.1" fill="currentColor"/>"#,
 };
