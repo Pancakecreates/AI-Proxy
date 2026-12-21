@@ -1,7 +1,7 @@
 //! Root layout: titlebar, sidebar and the Overview page.
 
 use rune::tok::type_;
-use rune::{Color, Cx, El, TextStyle, col, el, icon, row, text, Tx};
+use rune::{Color, Cursor, Cx, El, TextStyle, col, el, icon, row, text, Tx};
 
 use crate::common::{
     Btn, button_with_icon, card_title, icon_button, message_line, page_header, page_scroll, panel,
@@ -16,6 +16,7 @@ use crate::state::{
 use crate::theme::{Paint, fmt_count, fmt_usd, paint, plural_ru, truncate_chars};
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.press_cursor(Cursor::Pointer);
     let (theme_key, accent_key) = if s.tab == Tab::Settings {
         (s.draft.theme.as_str(), s.draft.accent.as_str())
     } else {

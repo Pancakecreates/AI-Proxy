@@ -308,8 +308,11 @@ mod tests {
         let mut state = State::new(None, None, true);
         state::apply_demo(&mut state);
         state.tab = Tab::Overview;
-        let rt = runtime(state, (1180.0, 2400.0));
+        let mut rt = runtime(state, (1180.0, 2400.0));
         assert!(rt.find("overview-refresh").is_some());
+        let (x, y) = rt.find("overview-refresh").unwrap();
+        rt.pointer_move(x, y);
+        assert_eq!(rt.cursor(), rune::Cursor::Pointer);
         assert!(rt.find("titlebar-restart-proxy").is_some());
         assert!(rt.find("backends-accounts").is_some());
         assert!(rt.find("update-check").is_some());
