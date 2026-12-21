@@ -1,7 +1,10 @@
 //! Request history, application log and usage summary page.
 
+use std::borrow::Cow;
+
+use ai_proxy_desktop_lib::facade::{AppLogEntry, RequestLogEntry};
 use rune::tok::{radius, type_};
-use rune::{Align, Color, El, TextStyle, col, el, row, text, text_input};
+use rune::{Align, Color, El, GrowthSpec, TextStyle, col, el, row, text, text_input};
 
 use crate::common::{
     Btn, badge, button_with_icon, error_line, page_header, page_scroll, panel, segmented,
@@ -172,13 +175,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     page.child(list)
 }
 
-fn request_log_rows(p: Paint, s: &State, mut list: El) -> El {
+fn request_log_rows(p: Paint, s: &State, list: El) -> El {
     let query = s.log_search.text.trim().to_lowercase();
-    let rows: Vec<_> = s
+    let indexes: Vec<usize> = s
         .request_logs
         .iter()
-        .filter(|r| {
-            query.is_empty()
+        .enumerate()
+        .filter_map(|(index, r)| {
+            (query.is_empty()
                 || r.model.to_lowercase().contains(&query)
                 || r.path.to_lowercase().contains(&query)
                 || r.backend_key
@@ -190,11 +194,12 @@ fn request_log_rows(p: Paint, s: &State, mut list: El) -> El {
                     .as_deref()
                     .unwrap_or("")
                     .to_lowercase()
-                    .contains(&query)
+                    .contains(&query))
+            .then_some(index)
         })
         .collect();
 
-    if rows.is_empty() {
+    if indexes.is_empty() {
         return list.child(
             text(if s.busy.logs {
                 "Загружаем историю запросов…"
@@ -203,6 +208,7 @@ fn request_log_rows(p: Paint, s: &State, mut list: El) -> El {
             } else {
                 "По этому запросу записей нет."
             })
+            .key("request-logs-empty")
             .font(type_::BODY)
             .color(p.muted)
             .wrap()
@@ -210,116 +216,150 @@ fn request_log_rows(p: Paint, s: &State, mut list: El) -> El {
         );
     }
 
-    let mono = TextStyle::new(12.0, 400.0).mono();
-    for (i, r) in rows.iter().enumerate() {
-        if i > 0 {
-            list = list.child(el().w_full().h(p.hair).fill(p.border).a11y_hidden());
-        }
-        let ok = r.status < 400;
-        let (status_fg, status_bg) = if ok {
-            (p.success, p.success_soft)
-        } else {
-            (p.danger, p.danger_soft)
-        };
-        let mut top = row()
-            .gap(8.0)
-            .center_y()
-            .child(badge(p, r.status.to_string(), status_fg, status_bg))
-            .child(
-                text(truncate_chars(
-                    &r.resolved_model.clone().unwrap_or_else(|| r.model.clone()),
-                    44,
-                ))
-                .font(type_::TITLE)
-                .color(p.text),
-            );
-        if let Some(backend) = &r.backend_key {
-            top = top.child(badge(p, truncate_chars(backend, 18), p.muted, p.subtle));
-        }
-        let mut left = col()
-            .gap(3.0)
-            .grow(1.0)
-            .min_w(0.0)
-            .child(top)
-            .child(
-                text(format!(
-                    "{} {} · {}",
-                    r.method,
-                    truncate_chars(&r.path, 50),
-                    short_time(&r.created_at)
-                ))
-                .font(mono)
-                .color(p.faint)
-                .wrap(),
-            );
-        if let Some(err) = &r.error {
-            left = left.child(
-                text(truncate_chars(err, 120))
-                    .font(type_::LABEL)
-                    .color(p.danger)
-                    .wrap(),
-            );
-        }
-
-        let mut right = col().gap(2.0).child(
-            text(fmt_latency(r.latency_ms))
-                .font(type_::LABEL)
-                .color(p.muted)
-                .align(Align::End),
-        );
-        if r.input_tokens > 0 || r.output_tokens > 0 {
-            right = right.child(
-                text(format!(
-                    "{} → {} ток.",
-                    fmt_count(r.input_tokens),
-                    fmt_count(r.output_tokens)
-                ))
-                .font(mono)
-                .color(p.faint)
-                .align(Align::End),
-            );
-        }
-        if r.api_equivalent_usd > 0.0 {
-            right = right.child(
-                text(fmt_usd(r.api_equivalent_usd))
-                    .font(type_::LABEL)
-                    .color(p.faint)
-                    .align(Align::End),
-            );
-        }
-
-        list = list.child(
-            row()
-                .key(format!("request-{}", r.id))
-                .w_full()
-                .min_h(54.0)
-                .px(8.0)
-                .py(8.0)
-                .gap(12.0)
-                .center_y()
-                .justify_between()
-                .radius(radius::MD)
-                .hover(p.hover)
-                .child(left)
-                .child(right),
-        );
-    }
-    list
+    let count = indexes.len();
+    let key_indexes = indexes.clone();
+    let row_indexes = indexes;
+    list.child(
+        col()
+            .key("request-log-rows")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                76.0,
+                move |s: &State, i| {
+                    let key = key_indexes
+                        .get(i)
+                        .and_then(|index| s.request_logs.get(*index))
+                        .map(|r| format!("request-{}", r.id))
+                        .unwrap_or_else(|| format!("request-missing-{i}"));
+                    Cow::Owned(key)
+                },
+                move |s: &State, i| {
+                    let Some(index) = row_indexes.get(i).copied() else {
+                        return el();
+                    };
+                    let Some(r) = s.request_logs.get(index) else {
+                        return el();
+                    };
+                    request_log_row(p, r, i > 0)
+                },
+            ),
+    )
 }
 
-fn app_log_rows(p: Paint, s: &State, mut list: El) -> El {
+fn request_log_row(p: Paint, r: &RequestLogEntry, with_separator: bool) -> El {
+    let mono = TextStyle::new(12.0, 400.0).mono();
+    let ok = r.status < 400;
+    let (status_fg, status_bg) = if ok {
+        (p.success, p.success_soft)
+    } else {
+        (p.danger, p.danger_soft)
+    };
+    let mut top = row()
+        .gap(8.0)
+        .center_y()
+        .child(badge(p, r.status.to_string(), status_fg, status_bg))
+        .child(
+            text(truncate_chars(
+                &r.resolved_model.clone().unwrap_or_else(|| r.model.clone()),
+                44,
+            ))
+            .font(type_::TITLE)
+            .color(p.text),
+        );
+    if let Some(backend) = &r.backend_key {
+        top = top.child(badge(p, truncate_chars(backend, 18), p.muted, p.subtle));
+    }
+    let mut left = col()
+        .gap(3.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(top)
+        .child(
+            text(format!(
+                "{} {} · {}",
+                r.method,
+                truncate_chars(&r.path, 50),
+                short_time(&r.created_at)
+            ))
+            .font(mono)
+            .color(p.faint)
+            .wrap(),
+        );
+    if let Some(err) = &r.error {
+        left = left.child(
+            text(truncate_chars(err, 120))
+                .font(type_::LABEL)
+                .color(p.danger)
+                .wrap(),
+        );
+    }
+
+    let mut right = col().gap(2.0).child(
+        text(fmt_latency(r.latency_ms))
+            .font(type_::LABEL)
+            .color(p.muted)
+            .align(Align::End),
+    );
+    if r.input_tokens > 0 || r.output_tokens > 0 {
+        right = right.child(
+            text(format!(
+                "{} → {} ток.",
+                fmt_count(r.input_tokens),
+                fmt_count(r.output_tokens)
+            ))
+            .font(mono)
+            .color(p.faint)
+            .align(Align::End),
+        );
+    }
+    if r.api_equivalent_usd > 0.0 {
+        right = right.child(
+            text(fmt_usd(r.api_equivalent_usd))
+                .font(type_::LABEL)
+                .color(p.faint)
+                .align(Align::End),
+        );
+    }
+
+    let content = row()
+        .w_full()
+        .min_h(54.0)
+        .px(8.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .justify_between()
+        .radius(radius::MD)
+        .hover(p.hover)
+        .child(left)
+        .child(right);
+    if with_separator {
+        col()
+            .w_full()
+            .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+            .child(content)
+    } else {
+        col().w_full().child(content)
+    }
+}
+
+fn app_log_rows(p: Paint, s: &State, list: El) -> El {
     let query = s.log_search.text.trim().to_lowercase();
-    let rows: Vec<_> = s
+    let indexes: Vec<usize> = s
         .app_logs
         .iter()
-        .filter(|l| {
-            query.is_empty()
+        .enumerate()
+        .filter_map(|(index, l)| {
+            (query.is_empty()
                 || l.message.to_lowercase().contains(&query)
                 || l.source.to_lowercase().contains(&query)
-                || l.level.to_lowercase().contains(&query)
+                || l.level.to_lowercase().contains(&query))
+            .then_some(index)
         })
         .collect();
-    if rows.is_empty() {
+    if indexes.is_empty() {
         return list.child(
             text(if s.busy.logs {
                 "Загружаем журнал приложения…"
@@ -328,70 +368,104 @@ fn app_log_rows(p: Paint, s: &State, mut list: El) -> El {
             } else {
                 "По этому запросу записей нет."
             })
+            .key("app-logs-empty")
             .font(type_::BODY)
             .color(p.muted)
             .wrap()
             .w_full(),
         );
     }
+
+    let count = indexes.len();
+    let key_indexes = indexes.clone();
+    let row_indexes = indexes;
+    list.child(
+        col()
+            .key("app-log-rows")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                58.0,
+                move |s: &State, i| {
+                    let key = key_indexes
+                        .get(i)
+                        .and_then(|index| s.app_logs.get(*index))
+                        .map(|l| format!("app-log-{}", l.id))
+                        .unwrap_or_else(|| format!("app-log-missing-{i}"));
+                    Cow::Owned(key)
+                },
+                move |s: &State, i| {
+                    let Some(index) = row_indexes.get(i).copied() else {
+                        return el();
+                    };
+                    let Some(l) = s.app_logs.get(index) else {
+                        return el();
+                    };
+                    app_log_row(p, l, i > 0)
+                },
+            ),
+    )
+}
+
+fn app_log_row(p: Paint, l: &AppLogEntry, with_separator: bool) -> El {
     let mono = TextStyle::new(12.0, 400.0).mono();
-    for (i, l) in rows.iter().enumerate() {
-        if i > 0 {
-            list = list.child(el().w_full().h(p.hair).fill(p.border).a11y_hidden());
-        }
-        let color = level_color(p, &l.level);
-        let top = row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                el()
-                    .size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(color)
-                    .a11y_hidden(),
-            )
-            .child(
-                text(l.source.clone())
-                    .font(type_::LABEL)
-                    .color(color),
-            )
-            .child(badge(p, l.level.to_uppercase(), color, p.subtle))
-            .child(
-                text(short_time(&l.created_at))
-                    .font(mono)
-                    .color(p.faint),
-            );
-        list = list.child(
-            row()
-                .key(format!("app-log-{}", l.id))
-                .w_full()
-                .px(8.0)
-                .py(8.0)
-                .gap(10.0)
-                .radius(radius::MD)
-                .hover(p.hover)
+    let color = level_color(p, &l.level);
+    let top = row()
+        .gap(8.0)
+        .center_y()
+        .child(
+            el()
+                .size(7.0, 7.0)
+                .radius(3.5)
+                .fill(color)
+                .a11y_hidden(),
+        )
+        .child(
+            text(l.source.clone())
+                .font(type_::LABEL)
+                .color(color),
+        )
+        .child(badge(p, l.level.to_uppercase(), color, p.subtle))
+        .child(
+            text(short_time(&l.created_at))
+                .font(mono)
+                .color(p.faint),
+        );
+    let content = row()
+        .w_full()
+        .px(8.0)
+        .py(8.0)
+        .gap(10.0)
+        .radius(radius::MD)
+        .hover(p.hover)
+        .child(
+            el()
+                .w(2.0)
+                .h(30.0)
+                .radius(1.0)
+                .fill(color)
+                .a11y_hidden(),
+        )
+        .child(
+            col()
+                .gap(3.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(top)
                 .child(
-                    el()
-                        .w(2.0)
-                        .h(30.0)
-                        .radius(1.0)
-                        .fill(color)
-                        .a11y_hidden(),
-                )
-                .child(
-                    col()
-                        .gap(3.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(top)
-                        .child(
-                            text(truncate_chars(&l.message, 260))
-                                .font(type_::BODY)
-                                .color(p.text)
-                                .wrap(),
-                        ),
+                    text(truncate_chars(&l.message, 260))
+                        .font(type_::BODY)
+                        .color(p.text)
+                        .wrap(),
                 ),
         );
+    if with_separator {
+        col()
+            .w_full()
+            .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+            .child(content)
+    } else {
+        col().w_full().child(content)
     }
-    list
 }

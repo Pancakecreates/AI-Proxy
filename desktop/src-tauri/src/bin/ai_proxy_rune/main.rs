@@ -325,6 +325,25 @@ mod tests {
     }
 
     #[test]
+    fn logs_request_list_virtualizes_offscreen_rows() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Logs;
+        state.logs_tab = LogsTab::Requests;
+        let template = state.request_logs[0].clone();
+        state.request_logs = (0..300)
+            .map(|i| {
+                let mut row = template.clone();
+                row.id = i + 1;
+                row
+            })
+            .collect();
+        let rt = runtime(state, (1180.0, 900.0));
+        assert!(rt.find("request-1").is_some());
+        assert!(rt.find("request-300").is_none());
+    }
+
+    #[test]
     fn overview_async_content_does_not_shift_unkeyed_interactive_siblings() {
         let mut state = State::new(None, None, true);
         state.tab = Tab::Overview;
