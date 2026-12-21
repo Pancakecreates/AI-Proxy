@@ -161,6 +161,19 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
         )
         .child(
             el()
+                .key("titlebar-restart-proxy")
+                .role("button")
+                .label("Перезапустить прокси")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .radius(radius::SM)
+                .center()
+                .hover(p.hover)
+                .on_press(|s: &mut State| restart_proxy(s))
+                .child(icon(&crate::icons::REFRESH, 12.0).color(p.muted).a11y_hidden()),
+        )
+        .child(
+            el()
                 .key("titlebar-theme")
                 .role("button")
                 .label("Переключить тему")

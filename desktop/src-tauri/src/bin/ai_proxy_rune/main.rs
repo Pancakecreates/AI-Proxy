@@ -191,6 +191,9 @@ fn main() {
             .menu(vec![
                 TrayItem::action("open", "Открыть AI Proxy"),
                 TrayItem::Separator,
+                TrayItem::action("toggle-proxy", "Запустить/остановить прокси"),
+                TrayItem::action("restart-proxy", "Перезапустить прокси"),
+                TrayItem::Separator,
                 TrayItem::action("quit", "Выход"),
             ]);
         if let Ok(tray) = Tray::new(tray_spec, move |event| match event {
@@ -202,6 +205,8 @@ fn main() {
             }
             TrayEvent::Menu(id) => match id.as_str() {
                 "open" => tray_app.open(),
+                "toggle-proxy" => tray_app.update(|s, _tx| state::toggle_proxy(s)),
+                "restart-proxy" => tray_app.update(|s, _tx| state::restart_proxy(s)),
                 "quit" => tray_app.quit(),
                 _ => {}
             },
@@ -308,6 +313,7 @@ mod tests {
         assert!(rt.find("proxy-restart").is_some());
         assert!(rt.find("update-check").is_some());
         assert!(rt.find("update-install").is_some());
+        assert!(rt.find("titlebar-restart-proxy").is_some());
     }
 
     #[test]
