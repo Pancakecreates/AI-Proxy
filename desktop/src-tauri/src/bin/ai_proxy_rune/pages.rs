@@ -1,17 +1,18 @@
 //! Root layout: sidebar, top bar and the Overview page.
 
 use rune::tok::{radius, type_};
-use rune::{Align, Color, Cx, El, TextStyle, col, el, row, text};
+use rune::{Align, Color, Cx, El, TextStyle, col, el, icon, row, text};
 
 use crate::common::{
     Btn, badge, button, card_title, kv_row, message_line, page_scroll, panel, stat_card,
     update_panel,
 };
 use crate::state::{
-    APP_VERSION, State, Tab, refresh_logs_page, request_models, request_status, request_usage,
-    restart_proxy, start_proxy, stop_proxy,
+    APP_VERSION, State, Tab, cycle_theme, install_update, refresh_accounts_page, refresh_chats,
+    refresh_logs_page, request_models, request_status, request_usage, restart_proxy, start_proxy,
+    stop_proxy, toggle_proxy,
 };
-use crate::theme::{Paint, fmt_count, mask_key, paint};
+use crate::theme::{Paint, fmt_count, mask_key, paint, plural_ru};
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (theme_key, accent_key) = if s.tab == Tab::Settings {
@@ -29,7 +30,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let content = match s.tab {
         Tab::Overview => overview_full(p, s),
+        Tab::Chat => crate::chat::page(p, s),
         Tab::Models => crate::models::page(p, s),
+        Tab::Accounts => crate::accounts::page(p, s),
+        Tab::Usage => crate::usage::page(p, s),
         Tab::Logs => crate::logs::page(p, s),
         Tab::Settings => crate::settings::page(p, s),
     };
@@ -44,6 +48,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pr(right)
         .pb(bottom)
         .pl(left)
+        .child(titlebar(p, s, theme_key))
+        .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
         .child(
             row()
                 .key("app-body")
@@ -71,80 +77,213 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
 }
 
-fn sidebar(p: Paint, s: &State) -> El {
-    col()
-        .key("sidebar")
-        .w(208.0)
-        .h_full()
-        .fill(p.sidebar)
-        .px(12.0)
-        .pt(10.0)
-        .pb(14.0)
-        .gap(4.0)
+fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
+    let running = s.status.as_ref().is_some_and(|st| st.running);
+    let starting = s.status.as_ref().is_some_and(|st| st.starting);
+    let theme_icon = match theme_key {
+        "dark" => &crate::icons::MOON,
+        "light" => &crate::icons::SUN,
+        _ => &crate::icons::MONITOR,
+    };
+
+    let mut right = row().h_full().gap(6.0).center_y();
+    if let Some(dl) = &s.update_download {
+        if dl.ready {
+            right = right.child(
+                row()
+                    .key("titlebar-update-ready")
+                    .role("button")
+                    .label("Перезапустить для обновления")
+                    .focusable(true)
+                    .h(26.0)
+                    .px(9.0)
+                    .gap(5.0)
+                    .center_y()
+                    .radius(radius::SM)
+                    .fill(p.accent)
+                    .on_press(|s: &mut State| install_update(s))
+                    .child(text("Обновить").font(type_::LABEL).color(p.accent_fg)),
+            );
+        } else if dl.downloading {
+            right = right.child(
+                row()
+                    .h(26.0)
+                    .px(8.0)
+                    .center_y()
+                    .radius(radius::SM)
+                    .fill(p.accent_soft)
+                    .child(
+                        text(format!("{:.0}%", dl.percent))
+                            .font(type_::MONO_CAPTION)
+                            .color(p.accent),
+                    ),
+            );
+        }
+    }
+
+    right = right
         .child(
             row()
-                .key("brand")
-                .h(38.0)
-                .px(6.0)
+                .key("titlebar-toggle-proxy")
+                .role("button")
+                .label(if running { "Остановить прокси" } else { "Запустить прокси" })
+                .focusable(true)
+                .h(26.0)
+                .px(10.0)
+                .gap(6.0)
                 .center_y()
-                .gap(10.0)
+                .radius(radius::SM)
+                .fill(if running { p.subtle } else { p.accent })
+                .border(p.hair, if running { p.border_strong } else { Color::TRANSPARENT })
+                .hover(if running { p.hover } else { p.accent.alpha(0.9) })
+                .on_press(|s: &mut State| toggle_proxy(s))
                 .child(
-                    el()
-                        .size(30.0, 30.0)
-                        .radius(radius::MD)
-                        .fill(p.accent)
-                        .center()
-                        .shadow(1.0, 4.0, p.accent_soft)
+                    icon(
+                        if running { &crate::icons::STOP } else { &crate::icons::PLAY },
+                        10.0,
+                    )
+                    .color(if running { p.text } else { p.accent_fg })
+                    .a11y_hidden(),
+                )
+                .child(
+                    text(if starting {
+                        "…"
+                    } else if running {
+                        "Стоп"
+                    } else {
+                        "Старт"
+                    })
+                    .font(type_::LABEL)
+                    .color(if running { p.text } else { p.accent_fg })
+                    .a11y_hidden(),
+                ),
+        )
+        .child(
+            el()
+                .key("titlebar-theme")
+                .role("button")
+                .label("Переключить тему")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .radius(radius::SM)
+                .center()
+                .hover(p.hover)
+                .on_press(|s: &mut State| cycle_theme(s))
+                .child(icon(theme_icon, 14.0).color(p.muted).a11y_hidden()),
+        )
+        .child(el().w(p.hair).h(18.0).fill(p.border).a11y_hidden())
+        .child(
+            el()
+                .key("win-minimize")
+                .role("button")
+                .label("Свернуть")
+                .focusable(true)
+                .w(42.0)
+                .h_full()
+                .center()
+                .hover(p.hover)
+                .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.minimize())
+                .child(icon(&crate::icons::MINUS, 13.0).color(p.muted).a11y_hidden()),
+        )
+        .child(
+            el()
+                .key("win-maximize")
+                .role("button")
+                .label("Развернуть")
+                .focusable(true)
+                .w(42.0)
+                .h_full()
+                .center()
+                .hover(p.hover)
+                .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.toggle_maximized())
+                .child(icon(&crate::icons::SQUARE, 11.0).color(p.muted).a11y_hidden()),
+        )
+        .child(
+            el()
+                .key("win-close")
+                .role("button")
+                .label("Закрыть")
+                .focusable(true)
+                .w(44.0)
+                .h_full()
+                .center()
+                .hover(Color::srgb(0xc42b1c))
+                .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.close_window())
+                .child(icon(&crate::icons::CLOSE, 13.0).color(p.muted).a11y_hidden()),
+        );
+
+    row()
+        .key("titlebar")
+        .w_full()
+        .h(40.0)
+        .pl(14.0)
+        .fill(p.sidebar)
+        .center_y()
+        .justify_between()
+        .window_drag()
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(icon(&crate::icons::LOGO_MARK, 18.0).color(p.accent).a11y_hidden())
+                .child(text("AI Proxy").font(type_::LABEL).color(p.text)),
+        )
+        .child(right)
+}
+
+fn sidebar(p: Paint, s: &State) -> El {
+    let running = s.status.as_ref().is_some_and(|st| st.running);
+    col()
+        .key("sidebar")
+        .w(212.0)
+        .h_full()
+        .fill(p.sidebar)
+        .px(10.0)
+        .pt(12.0)
+        .pb(12.0)
+        .gap(3.0)
+        .child(nav_item(p, s, Tab::Overview, "overview-nav", &crate::icons::OVERVIEW))
+        .child(nav_item(p, s, Tab::Chat, "chat-nav", &crate::icons::CHAT))
+        .child(nav_item(p, s, Tab::Models, "models-nav", &crate::icons::MODELS))
+        .child(nav_item(p, s, Tab::Accounts, "accounts-nav", &crate::icons::ACCOUNTS))
+        .child(nav_item(p, s, Tab::Usage, "usage-nav", &crate::icons::USAGE))
+        .child(nav_item(p, s, Tab::Logs, "logs-nav", &crate::icons::LOGS))
+        .child(nav_item(p, s, Tab::Settings, "settings-nav", &crate::icons::SETTINGS))
+        .child(el().grow(1.0))
+        .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+        .child(
+            row()
+                .w_full()
+                .px(8.0)
+                .pt(8.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
                         .child(
-                            text("AI")
-                                .font(type_::LABEL)
-                                .color(p.accent_fg)
+                            el()
+                                .size(6.0, 6.0)
+                                .radius(3.0)
+                                .fill(if running { p.success } else { p.faint })
                                 .a11y_hidden(),
+                        )
+                        .child(
+                            text(if running { "В сети" } else { "Оффлайн" })
+                                .font(type_::LABEL)
+                                .color(p.faint),
                         ),
                 )
                 .child(
-                    col()
-                        .gap(1.0)
-                        .child(text("AI Proxy").font(type_::TITLE).color(p.text))
-                        .child(text("Rune UI · preview").font(type_::LABEL).color(p.faint)),
-                ),
-        )
-        .child(el().h(8.0))
-        .child(nav_item(p, s, Tab::Overview, "overview-nav"))
-        .child(nav_item(p, s, Tab::Models, "models-nav"))
-        .child(nav_item(p, s, Tab::Logs, "logs-nav"))
-        .child(nav_item(p, s, Tab::Settings, "settings-nav"))
-        .child(el().grow(1.0))
-        .child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .gap(6.0)
-                .radius(radius::MD)
-                .fill(p.subtle)
-                .border(p.hair, p.border)
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .center_y()
-                        .child(text("AI Proxy").font(type_::LABEL).color(p.muted))
-                        .child(badge(p, "Rune", p.accent, p.accent_soft)),
-                )
-                .child(
-                    text(format!("Версия {APP_VERSION}"))
+                    text(format!("v{APP_VERSION}"))
                         .font(type_::MONO_CAPTION)
-                        .color(p.faint),
-                )
-                .child(
-                    text("Предрелиз интерфейса")
-                        .font(type_::LABEL)
                         .color(p.faint),
                 ),
         )
 }
 
-fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str) -> El {
+fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune::Icon) -> El {
     let active = s.tab == tab;
     let title = tab.title();
     row()
@@ -154,7 +293,7 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str) -> El {
         .checked(active)
         .focusable(true)
         .w_full()
-        .h(36.0)
+        .h(34.0)
         .px(10.0)
         .gap(10.0)
         .center_y()
@@ -162,12 +301,19 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str) -> El {
         .fill(if active { p.accent_soft } else { Color::TRANSPARENT })
         .hover(if active { p.accent_soft } else { p.hover })
         .press(p.hover)
-        .on_press(move |s: &mut State| s.tab = tab)
+        .on_press(move |s: &mut State| {
+            s.tab = tab;
+            if tab == Tab::Accounts && s.runtimes.is_none() {
+                refresh_accounts_page(s);
+            } else if tab == Tab::Chat && s.chats.is_empty() {
+                refresh_chats(s);
+            } else if tab == Tab::Usage && s.usage.is_none() {
+                request_usage(s);
+            }
+        })
         .child(
-            el()
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(if active { p.accent } else { p.faint })
+            icon(ic, 14.0)
+                .color(if active { p.accent } else { p.faint })
                 .a11y_hidden(),
         )
         .child(
@@ -236,7 +382,10 @@ pub(crate) fn refresh_current(s: &mut State) {
             request_status(s);
             request_models(s);
         }
+        Tab::Chat => refresh_chats(s),
         Tab::Models => request_models(s),
+        Tab::Accounts => refresh_accounts_page(s),
+        Tab::Usage => request_usage(s),
         Tab::Logs => refresh_logs_page(s),
         Tab::Settings => {
             request_status(s);
@@ -510,8 +659,11 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
                     .child(left)
                     .child(
                         text(format!(
-                            "{} моделей · {} сессий",
-                            b.models_count, b.active_sessions
+                            "{} {} · {} {}",
+                            b.models_count,
+                            plural_ru(b.models_count as u64, "модель", "модели", "моделей"),
+                            b.active_sessions,
+                            plural_ru(b.active_sessions as u64, "сессия", "сессии", "сессий"),
                         ))
                         .font(right_style)
                         .color(p.muted)

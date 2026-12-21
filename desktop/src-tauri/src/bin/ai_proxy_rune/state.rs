@@ -1,8 +1,9 @@
 //! Application state and the window-free async bridge to the proxy backend.
 
 use ai_proxy_desktop_lib::facade::{
-    AppLogEntry, AppSettings, AppUpdateInfo, BackendHealthStatus, BackendKind, BackendModelEntry,
-    Facade, ProxyRuntimeStatus, RequestLogEntry, UpdateDownloadState, UsageSummary,
+    AccountQuotaReport, AppLogEntry, AppSettings, AppUpdateInfo, BackendHealthStatus, BackendKind,
+    BackendModelEntry, ChatMessageRecord, ChatSummary, DetectedRuntimes, Facade,
+    ProxyRuntimeStatus, QuotaWindowInfo, RequestLogEntry, UpdateDownloadState, UsageSummary,
 };
 use rune::{Latest, TextEdit, Tx, Waker};
 use std::time::Duration;
@@ -12,7 +13,10 @@ pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tab {
     Overview,
+    Chat,
     Models,
+    Accounts,
+    Usage,
     Logs,
     Settings,
 }
@@ -20,8 +24,11 @@ pub(crate) enum Tab {
 impl Tab {
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Overview => "Обзор",
+            Self::Overview => "Шлюзы",
+            Self::Chat => "Тест-чат",
             Self::Models => "Модели",
+            Self::Accounts => "Аккаунты и CLI",
+            Self::Usage => "Траты",
             Self::Logs => "Логи",
             Self::Settings => "Настройки",
         }
@@ -53,6 +60,8 @@ pub(crate) struct Busy {
     pub models: bool,
     pub logs: bool,
     pub usage: bool,
+    pub accounts: bool,
+    pub chat_send: bool,
     pub action: bool,
     pub saving: bool,
     pub regenerating_key: bool,
@@ -83,6 +92,8 @@ pub(crate) struct State {
     pub openai_port_input: TextEdit,
     pub model_search: TextEdit,
     pub log_search: TextEdit,
+    pub chat_input: TextEdit,
+    pub autostart_enabled: bool,
 
     pub status: Option<ProxyRuntimeStatus>,
     pub status_error: Option<String>,
@@ -92,6 +103,13 @@ pub(crate) struct State {
     pub app_logs: Vec<AppLogEntry>,
     pub logs_error: Option<String>,
     pub usage: Option<UsageSummary>,
+    pub runtimes: Option<DetectedRuntimes>,
+    pub accounts: Vec<AccountQuotaReport>,
+    pub accounts_error: Option<String>,
+    pub chats: Vec<ChatSummary>,
+    pub active_chat_id: Option<String>,
+    pub chat_messages: Vec<ChatMessageRecord>,
+    pub chat_error: Option<String>,
 
     pub update_info: Option<AppUpdateInfo>,
     pub update_download: Option<UpdateDownloadState>,
@@ -106,6 +124,8 @@ pub(crate) struct State {
     pub latest_req_logs: Latest<Result<Vec<RequestLogEntry>, String>>,
     pub latest_app_logs: Latest<Result<Vec<AppLogEntry>, String>>,
     pub latest_usage: Latest<Result<UsageSummary, String>>,
+    pub latest_accounts: Latest<Result<(DetectedRuntimes, Vec<AccountQuotaReport>), String>>,
+    pub latest_chat_send: Latest<Result<ChatMessageRecord, String>>,
     pub latest_proxy_action: Latest<(ProxyOp, Result<ProxyRuntimeStatus, String>)>,
     pub latest_settings_action: Latest<(SettingsOp, Result<AppSettings, String>)>,
     pub latest_update_check: Latest<Result<AppUpdateInfo, String>>,
@@ -135,6 +155,8 @@ impl State {
             openai_port_input: TextEdit::new(settings.openai_port.to_string()),
             model_search: TextEdit::new(""),
             log_search: TextEdit::new(""),
+            chat_input: TextEdit::new(""),
+            autostart_enabled: !headless && Facade::autostart_enabled(),
             settings,
             draft,
             status: None,
@@ -145,6 +167,13 @@ impl State {
             app_logs: Vec::new(),
             logs_error: None,
             usage: None,
+            runtimes: None,
+            accounts: Vec::new(),
+            accounts_error: None,
+            chats: Vec::new(),
+            active_chat_id: None,
+            chat_messages: Vec::new(),
+            chat_error: None,
             update_info: None,
             update_download: None,
             update_message: None,
@@ -157,6 +186,8 @@ impl State {
             latest_req_logs: Latest::default(),
             latest_app_logs: Latest::default(),
             latest_usage: Latest::default(),
+            latest_accounts: Latest::default(),
+            latest_chat_send: Latest::default(),
             latest_proxy_action: Latest::default(),
             latest_settings_action: Latest::default(),
             latest_update_check: Latest::default(),
@@ -337,6 +368,154 @@ pub(crate) fn apply_demo(s: &mut State) {
     s.action_error = None;
     s.models_error = None;
     s.logs_error = None;
+    s.autostart_enabled = true;
+    s.runtimes = Some(DetectedRuntimes {
+        devin_path: None,
+        antigravity_path: Some("C:\\Users\\demo\\bin\\antigravity.exe".into()),
+        opencode_path: Some("C:\\Users\\demo\\.opencode\\bin\\opencode.exe".into()),
+        grok_path: Some("C:\\Users\\demo\\bin\\grok.exe".into()),
+        codex_path: Some("C:\\Users\\demo\\AppData\\Roaming\\npm\\codex.cmd".into()),
+        copilot_path: None,
+        cursor_path: None,
+        cline_path: None,
+        mistral_path: None,
+        kimi_path: None,
+        hermes_path: None,
+        claude_path: Some("C:\\Users\\demo\\.local\\bin\\claude.exe".into()),
+        antigravity_accounts: Vec::new(),
+    });
+    s.accounts = vec![
+        AccountQuotaReport {
+            account_key: "codex-main".into(),
+            provider: "codex".into(),
+            label: "Codex Основной".into(),
+            email: Some("dev@example.com".into()),
+            signed_in: true,
+            windows: vec![QuotaWindowInfo {
+                label: "Лимит 5 часов".into(),
+                used_percent: 28.0,
+                remaining_percent: 72.0,
+                resets_at: None,
+                window_minutes: Some(300),
+                models: Vec::new(),
+            }],
+            error: None,
+            verification_url: None,
+            checked_at: "2026-12-20T14:30:00Z".into(),
+        },
+        AccountQuotaReport {
+            account_key: "ag-main".into(),
+            provider: "antigravity".into(),
+            label: "Antigravity".into(),
+            email: Some("user@gmail.com".into()),
+            signed_in: false,
+            windows: Vec::new(),
+            error: Some("Требуется повторный вход".into()),
+            verification_url: None,
+            checked_at: "2026-12-20T14:30:00Z".into(),
+        },
+    ];
+    s.chats = vec![ChatSummary {
+        id: "demo-1".into(),
+        title: "Проверка ответа GPT-5.2".into(),
+        model_id: "gpt-5.2-codex".into(),
+        protocol: "openai".into(),
+        effort: "medium".into(),
+        system_prompt: String::new(),
+        created_at: "2026-12-20T14:10:00Z".into(),
+        updated_at: "2026-12-20T14:12:00Z".into(),
+        message_count: 2,
+    }];
+    s.active_chat_id = Some("demo-1".into());
+    s.chat_messages = vec![
+        ChatMessageRecord {
+            id: "m-1".into(),
+            chat_id: "demo-1".into(),
+            role: "user".into(),
+            content: "Привет! Проверь, что локальный прокси отвечает.".into(),
+            thinking: String::new(),
+            model_id: Some("gpt-5.2-codex".into()),
+            effort: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            latency_ms: 0,
+            cost_usd: 0.0,
+            usage_source: "estimated".into(),
+            created_at: "2026-12-20T14:10:00Z".into(),
+        },
+        ChatMessageRecord {
+            id: "m-2".into(),
+            chat_id: "demo-1".into(),
+            role: "assistant".into(),
+            content: "Прокси работает штатно. Запрос прошёл через локальный OpenAI-эндпоинт.".into(),
+            thinking: String::new(),
+            model_id: Some("gpt-5.2-codex".into()),
+            effort: None,
+            input_tokens: 24,
+            output_tokens: 18,
+            latency_ms: 640,
+            cost_usd: 0.0,
+            usage_source: "measured".into(),
+            created_at: "2026-12-20T14:10:01Z".into(),
+        },
+    ];
+    if let Some(u) = s.usage.as_mut() {
+        use ai_proxy_desktop_lib::facade::UsageBucket;
+        u.by_backend = vec![
+            UsageBucket {
+                key: "codex".into(),
+                label: "Codex".into(),
+                requests: 74,
+                input_tokens: 820_000,
+                output_tokens: 54_000,
+                cost_usd: 0.0,
+                api_equivalent_usd: 2.94,
+                acu: 0.0,
+            },
+            UsageBucket {
+                key: "opencode".into(),
+                label: "OpenCode".into(),
+                requests: 42,
+                input_tokens: 510_000,
+                output_tokens: 34_000,
+                cost_usd: 0.0,
+                api_equivalent_usd: 1.56,
+                acu: 0.0,
+            },
+            UsageBucket {
+                key: "grok".into(),
+                label: "Grok".into(),
+                requests: 12,
+                input_tokens: 152_300,
+                output_tokens: 8_450,
+                cost_usd: 0.0,
+                api_equivalent_usd: 0.32,
+                acu: 0.0,
+            },
+        ];
+        u.by_model = vec![
+            UsageBucket {
+                key: "gpt-5.2-codex".into(),
+                label: "gpt-5.2-codex".into(),
+                requests: 58,
+                input_tokens: 710_000,
+                output_tokens: 46_000,
+                cost_usd: 0.0,
+                api_equivalent_usd: 2.48,
+                acu: 0.0,
+            },
+            UsageBucket {
+                key: "claude-sonnet-4-5".into(),
+                label: "claude-sonnet-4-5".into(),
+                requests: 42,
+                input_tokens: 510_000,
+                output_tokens: 34_000,
+                cost_usd: 0.0,
+                api_equivalent_usd: 1.56,
+                acu: 0.0,
+            },
+        ];
+    }
 }
 
 fn demo_request(
@@ -397,6 +576,8 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.latest_req_logs.set_waker(waker.clone());
     s.latest_app_logs.set_waker(waker.clone());
     s.latest_usage.set_waker(waker.clone());
+    s.latest_accounts.set_waker(waker.clone());
+    s.latest_chat_send.set_waker(waker.clone());
     s.latest_proxy_action.set_waker(waker.clone());
     s.latest_settings_action.set_waker(waker.clone());
     s.latest_update_check.set_waker(waker.clone());
@@ -446,9 +627,169 @@ pub(crate) fn refresh_all(s: &mut State) {
     request_status(s);
     request_models(s);
     refresh_logs_page(s);
+    refresh_accounts_page(s);
+    refresh_chats(s);
     if s.settings.check_updates_on_start {
         check_updates(s);
     }
+}
+
+pub(crate) fn toggle_proxy(s: &mut State) {
+    if s.status.as_ref().is_some_and(|st| st.running) {
+        stop_proxy(s);
+    } else {
+        start_proxy(s);
+    }
+}
+
+pub(crate) fn cycle_theme(s: &mut State) {
+    let next = match s.settings.theme.as_str() {
+        "auto" => "dark",
+        "dark" => "light",
+        _ => "auto",
+    };
+    s.settings.theme = next.to_string();
+    s.draft.theme = next.to_string();
+    if let Some(f) = s.facade.clone() {
+        let saved = s.settings.clone();
+        s.latest_settings_action
+            .request((SettingsOp::Save, f), move |(op, f)| {
+                (op, f.save_settings(saved, false))
+            });
+    }
+}
+
+pub(crate) fn toggle_autostart(s: &mut State) {
+    let target = !s.autostart_enabled;
+    if s.headless || s.facade.is_none() {
+        s.autostart_enabled = target;
+        return;
+    }
+    match Facade::set_autostart(target) {
+        Ok(enabled) => {
+            s.autostart_enabled = enabled;
+            s.settings_message = Some((
+                true,
+                if enabled {
+                    "Автозапуск с Windows включён".to_string()
+                } else {
+                    "Автозапуск с Windows отключён".to_string()
+                },
+            ));
+        }
+        Err(err) => {
+            s.settings_message = Some((false, format!("Не удалось изменить автозапуск: {err}")));
+        }
+    }
+}
+
+pub(crate) fn refresh_accounts_page(s: &mut State) {
+    let Some(f) = s.facade.clone() else { return };
+    s.busy.accounts = true;
+    s.accounts_error = None;
+    s.latest_accounts.request((), move |_| {
+        let rt = f.detect_runtimes()?;
+        let accounts = f.accounts_and_quotas()?;
+        Ok((rt, accounts))
+    });
+}
+
+pub(crate) fn refresh_chats(s: &mut State) {
+    let Some(f) = &s.facade else { return };
+    if let Ok(chats) = f.list_chats() {
+        let keep = s
+            .active_chat_id
+            .as_deref()
+            .filter(|id| chats.iter().any(|c| c.id == *id))
+            .map(str::to_string);
+        let active = keep.or_else(|| chats.first().map(|c| c.id.clone()));
+        s.chats = chats;
+        s.active_chat_id = active.clone();
+        if let Some(id) = active {
+            s.chat_messages = f.get_chat_messages(&id).unwrap_or_default();
+        } else {
+            s.chat_messages = Vec::new();
+        }
+    }
+}
+
+pub(crate) fn create_chat_action(s: &mut State) {
+    let Some(f) = &s.facade else { return };
+    let model = s
+        .models
+        .first()
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| "gpt-5.2-codex".to_string());
+    match f.create_chat(
+        "Новый тест-чат".into(),
+        model,
+        "openai".into(),
+        String::new(),
+        String::new(),
+    ) {
+        Ok(chat) => {
+            s.active_chat_id = Some(chat.id.clone());
+            s.chats.insert(0, chat);
+            s.chat_messages = Vec::new();
+            s.chat_error = None;
+        }
+        Err(err) => s.chat_error = Some(err),
+    }
+}
+
+pub(crate) fn select_chat_action(s: &mut State, chat_id: String) {
+    s.active_chat_id = Some(chat_id.clone());
+    s.chat_error = None;
+    if let Some(f) = &s.facade {
+        s.chat_messages = f.get_chat_messages(&chat_id).unwrap_or_default();
+    }
+}
+
+pub(crate) fn delete_chat_action(s: &mut State, chat_id: String) {
+    let Some(f) = &s.facade else { return };
+    if let Err(err) = f.delete_chat(&chat_id) {
+        s.chat_error = Some(err);
+        return;
+    }
+    refresh_chats(s);
+}
+
+pub(crate) fn send_chat_action(s: &mut State) {
+    if s.busy.chat_send {
+        return;
+    }
+    let content = s.chat_input.text.trim().to_string();
+    if content.is_empty() {
+        return;
+    }
+    let Some(chat_id) = s.active_chat_id.clone() else {
+        s.chat_error = Some("Создайте или выберите чат.".to_string());
+        return;
+    };
+    let Some(f) = s.facade.clone() else { return };
+    s.chat_input = TextEdit::new("");
+    s.busy.chat_send = true;
+    s.chat_error = None;
+    let optim_msg = ChatMessageRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        chat_id: chat_id.clone(),
+        role: "user".into(),
+        content: content.clone(),
+        thinking: String::new(),
+        model_id: None,
+        effort: None,
+        input_tokens: 0,
+        output_tokens: 0,
+        latency_ms: 0,
+        cost_usd: 0.0,
+        usage_source: "estimated".into(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    s.chat_messages.push(optim_msg);
+    s.latest_chat_send
+        .request((chat_id, content), move |(id, text)| {
+            f.send_chat_message(&id, &text)
+        });
 }
 
 pub(crate) fn start_proxy(s: &mut State) {
@@ -701,6 +1042,38 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
         s.busy.usage = false;
         if let Ok(usage) = res {
             s.usage = Some(usage);
+        }
+        dirty = true;
+    }
+
+    if let Some(res) = s.latest_accounts.take() {
+        s.busy.accounts = false;
+        match res {
+            Ok((rt, accounts)) => {
+                s.runtimes = Some(rt);
+                s.accounts = accounts;
+                s.accounts_error = None;
+            }
+            Err(err) => s.accounts_error = Some(err),
+        }
+        dirty = true;
+    }
+
+    if let Some(res) = s.latest_chat_send.take() {
+        s.busy.chat_send = false;
+        match res {
+            Ok(_assistant_msg) => {
+                if let Some(id) = s.active_chat_id.clone() {
+                    if let Some(f) = &s.facade {
+                        s.chat_messages = f.get_chat_messages(&id).unwrap_or_default();
+                        if let Ok(chats) = f.list_chats() {
+                            s.chats = chats;
+                        }
+                    }
+                }
+                s.chat_error = None;
+            }
+            Err(err) => s.chat_error = Some(err),
         }
         dirty = true;
     }

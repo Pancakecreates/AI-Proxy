@@ -468,3 +468,14 @@ impl PaintExt for Paint {
         }
     }
 }
+
+pub(crate) fn empty_state(p: Paint, message: &str) -> El {
+    row()
+        .w_full()
+        .px(12.0)
+        .py(14.0)
+        .radius(radius::MD)
+        .fill(p.subtle)
+        .border(p.hair, p.border)
+        .child(text(message.to_string()).font(type_::LABEL).color(p.faint).wrap())
+}

@@ -7,18 +7,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod accounts;
+mod chat;
 mod common;
+mod icons;
 mod logs;
 mod models;
 mod pages;
 mod settings;
 mod state;
 mod theme;
+mod usage;
+
+use std::sync::{Arc, Mutex};
 
 use ai_proxy_desktop_lib::facade::Facade;
+use rune::tray::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 use rune::{App, AppSpec};
 
 use state::{LogsTab, State, Tab};
+
+const APP_ID: &str = "com.pancakecreates.aiproxy";
 
 const SCENES: &[(&str, fn(&mut State))] = &[
     ("default", |_| {}),
@@ -70,6 +79,18 @@ const SCENES: &[(&str, fn(&mut State))] = &[
         s.draft.theme = "light".to_string();
         s.tab = Tab::Overview;
     }),
+    ("demo-chat", |s| {
+        state::apply_demo(s);
+        s.tab = Tab::Chat;
+    }),
+    ("demo-accounts", |s| {
+        state::apply_demo(s);
+        s.tab = Tab::Accounts;
+    }),
+    ("demo-usage", |s| {
+        state::apply_demo(s);
+        s.tab = Tab::Usage;
+    }),
 ];
 
 fn initial_state() -> State {
@@ -80,6 +101,53 @@ fn initial_state() -> State {
     }
 }
 
+fn tray_icon_rgba() -> TrayIcon {
+    const SIZE: u32 = 32;
+    let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            // Rounded square badge in AI-Proxy copper accent.
+            let dx = (fx - 16.0).abs() - 10.0;
+            let dy = (fy - 16.0).abs() - 10.0;
+            let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.min(0.0).max(dy.min(0.0));
+            let inside = dist <= 5.0;
+            if inside {
+                let idx = ((y * SIZE + x) * 4) as usize;
+                // Copper #D97736 background
+                let mut r: u8 = 0xD9;
+                let mut g: u8 = 0x77;
+                let mut b: u8 = 0x36;
+                // Draw simple white chevron/node mark matching LOGO_MARK
+                let on_top_node = (fx - 10.0).hypot(fy - 11.0) <= 2.4;
+                let on_bot_node = (fx - 10.0).hypot(fy - 21.0) <= 2.4;
+                let on_tip_node = (fx - 22.5).hypot(fy - 16.0) <= 2.8;
+                let seg_dist = |ax: f32, ay: f32, bx: f32, by: f32| -> f32 {
+                    let pax = fx - ax;
+                    let pay = fy - ay;
+                    let bax = bx - ax;
+                    let bay = by - ay;
+                    let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay)).clamp(0.0, 1.0);
+                    (pax - bax * h).hypot(pay - bay * h)
+                };
+                let on_stroke = seg_dist(10.0, 11.0, 22.5, 16.0) <= 1.35
+                    || seg_dist(10.0, 21.0, 22.5, 16.0) <= 1.35;
+                if on_top_node || on_bot_node || on_tip_node || on_stroke {
+                    r = 0xFF;
+                    g = 0xFF;
+                    b = 0xFF;
+                }
+                pixels[idx] = r;
+                pixels[idx + 1] = g;
+                pixels[idx + 2] = b;
+                pixels[idx + 3] = 0xFF;
+            }
+        }
+    }
+    TrayIcon::rgba(SIZE, SIZE, pixels)
+}
+
 fn main() {
     if let Some(code) = ai_proxy_desktop_lib::run_update_helper_if_requested() {
         std::process::exit(code);
@@ -88,31 +156,77 @@ fn main() {
         return;
     }
 
+    let headless = rune::is_headless();
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
+
+    if !headless {
+        rune::set_app_id(APP_ID);
+        if !rune::single_instance(APP_ID) {
+            return;
+        }
+    }
+
     let mut spec = AppSpec::<State> {
         scenes: SCENES,
-        ..AppSpec::new("AI Proxy", (1180.0, 780.0), initial_state, pages::view)
+        min_size: Some((920.0, 620.0)),
+        ..AppSpec::new("AI Proxy", (1280.0, 820.0), initial_state, pages::view)
     };
     spec.setup = Some(state::setup);
     spec.poll = Some(state::poll);
 
-    let app = App::new(spec);
+    let app = App::new(spec)
+        .keep_running()
+        .window_options(rune::WindowOptions::default().borderless(true));
+
     let handle = app.handle();
     let ready_handle = handle.clone();
     let periodic_handle = handle.clone();
 
-    app.init(move || initial_state())
-    .on_ready(move |_| {
-        let ready_handle = ready_handle.clone();
-        let periodic_handle = periodic_handle.clone();
-        ready_handle.update(move |s, tx| {
-            tx.instant();
-            if !s.headless {
-                state::refresh_all(s);
-                state::start_periodic_refresh(periodic_handle);
+    let tray_slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
+    if !headless {
+        let tray_app = handle.clone();
+        let tray_spec = TraySpec::new(APP_ID, "AI Proxy", tray_icon_rgba())
+            .tooltip("AI Proxy — локальный шлюз")
+            .menu(vec![
+                TrayItem::action("open", "Открыть AI Proxy"),
+                TrayItem::Separator,
+                TrayItem::action("quit", "Выход"),
+            ]);
+        if let Ok(tray) = Tray::new(tray_spec, move |event| match event {
+            TrayEvent::Activate { token } => {
+                if let Some(t) = token {
+                    tray_app.activate(t);
+                }
+                tray_app.open();
             }
-        });
-    })
-    .run();
+            TrayEvent::Menu(id) => match id.as_str() {
+                "open" => tray_app.open(),
+                "quit" => tray_app.quit(),
+                _ => {}
+            },
+            _ => {}
+        }) {
+            *tray_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray);
+        }
+    }
+
+    app.init(move || initial_state())
+        .on_ready(move |_| {
+            let ready_handle = ready_handle.clone();
+            let periodic_handle = periodic_handle.clone();
+            ready_handle.update(move |s, tx| {
+                tx.instant();
+                if !s.headless {
+                    state::refresh_all(s);
+                    state::start_periodic_refresh(periodic_handle);
+                    if start_minimized {
+                        tx.close_window();
+                    }
+                }
+            });
+        })
+        .run();
+    drop(tray_slot);
 }
 
 #[cfg(test)]

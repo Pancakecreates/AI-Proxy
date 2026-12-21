@@ -15,10 +15,10 @@ use crate::theme::{Paint, accent_color, mask_key};
 const THEMES: &[(&str, &str)] = &[("auto", "Авто"), ("light", "Светлая"), ("dark", "Тёмная")];
 const LANGUAGES: &[(&str, &str)] = &[("auto", "Авто"), ("ru", "Русский"), ("en", "English")];
 const ACCENTS: &[(&str, &str)] = &[
-    ("copper", "Медь"),
-    ("emerald", "Изумруд"),
-    ("cobalt", "Кобальт"),
-    ("zinc", "Цинк"),
+    ("copper", "Оранжевый"),
+    ("emerald", "Зелёный"),
+    ("cobalt", "Синий"),
+    ("zinc", "Нейтральный"),
 ];
 
 fn pick_theme(s: &mut State, value: &'static str) {
@@ -75,7 +75,7 @@ fn swatches(p: Paint, s: &State) -> El {
         .iter()
         .find(|(key, _)| *key == s.draft.accent)
         .map(|(_, label)| *label)
-        .unwrap_or("Медь");
+        .unwrap_or("Оранжевый");
     row()
         .gap(10.0)
         .center_y()
@@ -186,6 +186,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         ))
         .child(toggle_row(
             p,
+            "autostart-os",
+            "Запускать AI Proxy вместе с Windows",
+            Some("Стартует свёрнутым в трей через корневой лаунчер — всегда открывает новую версию"),
+            s.autostart_enabled,
+            |s| crate::state::toggle_autostart(s),
+        ))
+        .child(toggle_row(
+            p,
             "auto-start-proxy",
             "Запускать прокси при открытии приложения",
             Some("Локальные слушатели поднимаются сразу после старта"),
@@ -274,18 +282,47 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 )),
         );
 
+    let routing = panel(p)
+        .child(card_title(
+            p,
+            "Прокси и маршрутизация",
+            Some("Локальный HTTP-форвардер и внешний прокси для провайдеров"),
+        ))
+        .child(toggle_row(
+            p,
+            "router-proxy-enabled",
+            "Включить локальный роутер-прокси",
+            Some(&format!(
+                "Адрес: 127.0.0.1:{}",
+                s.draft.router_proxy_port
+            )),
+            s.draft.router_proxy_enabled,
+            |s| s.draft.router_proxy_enabled = !s.draft.router_proxy_enabled,
+        ))
+        .child(setting_row(
+            p,
+            "upstream-proxy-row",
+            "Внешний upstream-прокси",
+            text(
+                s.draft
+                    .proxy_url
+                    .as_deref()
+                    .filter(|u| !u.trim().is_empty())
+                    .unwrap_or("Не задан (прямое подключение)")
+                    .to_string(),
+            )
+            .font(type_::MONO_CAPTION)
+            .color(p.muted),
+        ));
+
     let footer = row()
         .w_full()
         .gap(8.0)
         .center_y()
         .child(
-            text(format!(
-                "AI Proxy {} · Rune UI {}",
-                crate::state::APP_VERSION,
-                crate::state::APP_VERSION
-            ))
-            .font(type_::LABEL)
-            .color(p.faint),
+            text(format!("AI Proxy v{}", crate::state::APP_VERSION))
+                .font(type_::LABEL)
+                .color(p.faint),
         )
         .child(el().grow(1.0))
         .child(
@@ -297,6 +334,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     page_scroll(p)
         .child(header)
         .child(network)
+        .child(routing)
         .child(interface)
         .child(security)
         .child(update_panel(p, s))

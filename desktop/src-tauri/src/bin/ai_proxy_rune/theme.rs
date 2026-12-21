@@ -132,8 +132,27 @@ pub(crate) fn fmt_usd(v: f64) -> String {
 }
 
 pub(crate) fn short_time(raw: &str) -> String {
-    let local = raw.get(..19).unwrap_or(raw).replace('T', " ");
-    local
+    if raw.len() >= 19 {
+        raw[..19].replace('T', " ")
+    } else if raw.len() >= 16 {
+        raw[..16].replace('T', " ")
+    } else {
+        raw.replace('T', " ")
+    }
+}
+
+pub(crate) fn plural_ru<'a>(n: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    let mod100 = n % 100;
+    let mod10 = n % 10;
+    if (11..=14).contains(&mod100) {
+        many
+    } else {
+        match mod10 {
+            1 => one,
+            2..=4 => few,
+            _ => many,
+        }
+    }
 }
 
 pub(crate) fn truncate_chars(raw: &str, max: usize) -> String {

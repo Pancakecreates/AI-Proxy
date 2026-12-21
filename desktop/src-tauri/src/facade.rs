@@ -7,12 +7,14 @@
 //! Rune state polls these getters and refreshes its own view from the result.
 
 use crate::acp_client::LogFn;
-use crate::commands::{self, AppState, RouterProxyStatus};
+use crate::commands::{self, AppState};
 use crate::db::AppDb;
 use crate::discovery::merge_antigravity_accounts;
+pub use crate::commands::RouterProxyStatus;
 pub use crate::types::{
-    AppLogEntry, AppSettings, BackendHealthStatus, BackendKind, BackendModelEntry,
-    ProxyRuntimeStatus, RequestLogEntry, UsageSummary,
+    AccountQuotaReport, AppLogEntry, AppSettings, BackendHealthStatus, BackendKind,
+    BackendModelEntry, ChatMessageRecord, ChatSummary, DetectedRuntimes, ProxyRuntimeStatus,
+    QuotaWindowInfo, RequestLogEntry, UsageBucket, UsageSummary,
 };
 pub use crate::updater::{AppUpdateInfo, UpdateDownloadState};
 use std::collections::HashMap;
@@ -236,6 +238,233 @@ impl Facade {
 
     pub fn usage_summary(&self, days: Option<i64>) -> Result<UsageSummary, String> {
         self.state().db.get_usage_summary(days.unwrap_or(30))
+    }
+
+    pub fn accounts_and_quotas(&self) -> Result<Vec<AccountQuotaReport>, String> {
+        self.rt.block_on(async {
+            let s = self.state().settings.read().await.clone();
+            let reports = commands::collect_quota_reports(&s).await;
+            self.state().router.store_quota_snapshots(&reports).await;
+            Ok(reports)
+        })
+    }
+
+    pub fn detect_runtimes(&self) -> Result<DetectedRuntimes, String> {
+        self.rt.block_on(async {
+            let s = self.state().settings.read().await.clone();
+            Ok(crate::discovery::detect_all_runtimes(&s))
+        })
+    }
+
+    pub fn list_chats(&self) -> Result<Vec<ChatSummary>, String> {
+        self.state().db.list_chats()
+    }
+
+    pub fn create_chat(
+        &self,
+        title: String,
+        model_id: String,
+        protocol: String,
+        effort: String,
+        system_prompt: String,
+    ) -> Result<ChatSummary, String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let chat = ChatSummary {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: if title.trim().is_empty() {
+                "New test chat".into()
+            } else {
+                title
+            },
+            model_id,
+            protocol,
+            effort,
+            system_prompt,
+            created_at: now.clone(),
+            updated_at: now,
+            message_count: 0,
+        };
+        self.state().db.create_chat(&chat)?;
+        Ok(chat)
+    }
+
+    pub fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
+        self.state().db.delete_chat(chat_id)
+    }
+
+    pub fn get_chat_messages(&self, chat_id: &str) -> Result<Vec<ChatMessageRecord>, String> {
+        self.state().db.get_chat_messages(chat_id)
+    }
+
+    /// Sends a test-chat message through the local OpenAI endpoint and persists
+    /// both the user and assistant messages in SQLite.
+    pub fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<ChatMessageRecord, String> {
+        let content = content.trim().to_string();
+        if content.is_empty() {
+            return Err("Empty message".into());
+        }
+        let chat = self
+            .state()
+            .db
+            .list_chats()?
+            .into_iter()
+            .find(|c| c.id == chat_id)
+            .ok_or_else(|| "Chat not found".to_string())?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let user_msg = ChatMessageRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            chat_id: chat_id.to_string(),
+            role: "user".into(),
+            content: content.clone(),
+            thinking: String::new(),
+            model_id: Some(chat.model_id.clone()),
+            effort: (!chat.effort.is_empty()).then(|| chat.effort.clone()),
+            input_tokens: 0,
+            output_tokens: 0,
+            latency_ms: 0,
+            cost_usd: 0.0,
+            usage_source: "estimated".into(),
+            created_at: now,
+        };
+        self.state().db.insert_chat_message(&user_msg)?;
+
+        let history = self.state().db.get_chat_messages(chat_id)?;
+        let (settings, status) = self.rt.block_on(async {
+            (
+                self.state().settings.read().await.clone(),
+                self.state().runtime_status().await,
+            )
+        });
+        if !status.running {
+            return Err("Прокси не запущен. Запустите прокси перед отправкой сообщения.".into());
+        }
+        let base_url = status
+            .openai_url
+            .or_else(|| Some(format!("http://{}:{}/v1", settings.host, settings.openai_port)))
+            .ok_or_else(|| "OpenAI endpoint unavailable".to_string())?;
+        let mut messages = Vec::new();
+        if !chat.system_prompt.trim().is_empty() {
+            messages.push(serde_json::json!({
+                "role": "system",
+                "content": chat.system_prompt,
+            }));
+        }
+        for m in history {
+            messages.push(serde_json::json!({
+                "role": m.role,
+                "content": m.content,
+            }));
+        }
+        let payload = serde_json::json!({
+            "model": chat.model_id,
+            "messages": messages,
+            "stream": false,
+        });
+        let started = std::time::Instant::now();
+        let body: serde_json::Value = self.rt.block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .map_err(|e| format!("HTTP client error: {e}"))?;
+            let mut req = client
+                .post(format!("{}/chat/completions", base_url.trim_end_matches('/')))
+                .json(&payload);
+            if let Some(key) = settings.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                req = req.bearer_auth(key);
+            }
+            let resp = req.send().await.map_err(|e| format!("Request failed: {e}"))?;
+            let http_status = resp.status();
+            let text = resp.text().await.map_err(|e| format!("Read failed: {e}"))?;
+            if !http_status.is_success() {
+                return Err(format!("HTTP {http_status}: {text}"));
+            }
+            serde_json::from_str(&text).map_err(|e| format!("Invalid JSON: {e}"))
+        })?;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let reply = body
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let input_tokens = body
+            .pointer("/usage/prompt_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let output_tokens = body
+            .pointer("/usage/completion_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let assistant_msg = ChatMessageRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            chat_id: chat_id.to_string(),
+            role: "assistant".into(),
+            content: reply,
+            thinking: String::new(),
+            model_id: Some(chat.model_id),
+            effort: (!chat.effort.is_empty()).then(|| chat.effort),
+            input_tokens,
+            output_tokens,
+            latency_ms,
+            cost_usd: 0.0,
+            usage_source: if input_tokens > 0 || output_tokens > 0 {
+                "measured".into()
+            } else {
+                "estimated".into()
+            },
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.state().db.insert_chat_message(&assistant_msg)?;
+        Ok(assistant_msg)
+    }
+
+    pub fn autostart_enabled() -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_registry::CURRENT_USER;
+            CURRENT_USER
+                .open(r"Software\Microsoft\Windows\CurrentVersion\Run")
+                .ok()
+                .and_then(|k| k.get_string("AI Proxy").ok())
+                .is_some_and(|v| !v.trim().is_empty())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_registry::CURRENT_USER;
+            let key = CURRENT_USER
+                .create(r"Software\Microsoft\Windows\CurrentVersion\Run")
+                .map_err(|e| format!("Failed to open Run registry key: {e}"))?;
+            if enabled {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+                let launcher = exe
+                    .parent()
+                    .and_then(|vdir| vdir.parent())
+                    .filter(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("versions")))
+                    .and_then(|versions_dir| versions_dir.parent())
+                    .map(|root| root.join("ai-proxy-desktop.exe"))
+                    .filter(|p| p.exists())
+                    .unwrap_or(exe);
+                let cmd = format!("\"{}\" --minimized", launcher.display());
+                key.set_string("AI Proxy", &cmd)
+                    .map_err(|e| format!("Failed to write autostart value: {e}"))?;
+                Ok(true)
+            } else {
+                let _ = key.remove_value("AI Proxy");
+                Ok(false)
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = enabled;
+            Ok(false)
+        }
     }
 
     pub fn check_for_updates(&self, include_prereleases: bool) -> Result<AppUpdateInfo, String> {
