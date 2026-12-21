@@ -195,8 +195,9 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
         create_key: "gw-opencode-create",
     };
 
-    let mut section = col().w_full().gap(8.0).child(
+    let mut section = col().key("gateway-panel").w_full().gap(8.0).child(
         row()
+            .key("gateway-grid")
             .w_full()
             .gap(12.0)
             .auto_fill_columns(300.0)
@@ -205,7 +206,7 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
             .child(gateway_column(p, s, &opencode)),
     );
     if let Some((ok, message)) = &s.gateway_message {
-        section = section.child(message_line(p, !*ok, message));
+        section = section.child(message_line(p, !*ok, message).key("gateway-message"));
     }
     section
 }
@@ -373,6 +374,7 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
         });
 
     let body = col()
+        .key(format!("gw-{}-card", card.gateway))
         .grow(1.0)
         .min_w(0.0)
         .gap(8.0)

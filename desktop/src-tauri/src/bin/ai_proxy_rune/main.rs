@@ -323,4 +323,16 @@ mod tests {
         assert!(rt.find("sidebar-copy-anthropic").is_some());
         assert!(rt.find("sidebar-copy-openai").is_some());
     }
+
+    #[test]
+    fn overview_async_content_does_not_shift_unkeyed_interactive_siblings() {
+        let mut state = State::new(None, None, true);
+        state.tab = Tab::Overview;
+        let mut rt = runtime(state, (1180.0, 2400.0));
+        rt.enable_key_warnings();
+        rt.update(|s, _| state::apply_demo(s));
+        rt.frame(0.0);
+        let warnings = rt.key_warnings().unwrap_or(&[]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
 }

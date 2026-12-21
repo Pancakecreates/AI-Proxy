@@ -67,7 +67,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .min_h(0.0)
                         .fill(p.bg)
                         .children(s.fatal_error.as_ref().map(|err| {
-                            row().w_full().px(24.0).pt(12.0).child(message_line(
+                            row().key("fatal-error").w_full().px(24.0).pt(12.0).child(message_line(
                                 p,
                                 true,
                                 &format!("Бэкенд недоступен: {err}"),
@@ -488,13 +488,14 @@ fn overview_full(p: Paint, s: &State) -> El {
 
     let mut page = page_scroll(p).child(header);
     if let Some(err) = s.status.as_ref().and_then(|st| st.last_error.clone()) {
-        page = page.child(message_line(p, true, &format!("Ошибка запуска: {err}")));
+        page = page.child(
+            message_line(p, true, &format!("Ошибка запуска: {err}")).key("overview-status-error"),
+        );
     } else if let Some(err) = &s.status_error {
-        page = page.child(message_line(
-            p,
-            true,
-            &format!("Не удалось получить статус: {err}"),
-        ));
+        page = page.child(
+            message_line(p, true, &format!("Не удалось получить статус: {err}"))
+                .key("overview-status-error"),
+        );
     }
     page.child(overview_stats(p, s))
         .child(gateway_panel(p, s))
@@ -593,7 +594,7 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
                 refresh_accounts_page(s);
             },
         ));
-    let mut body = panel(p).child(head);
+    let mut body = panel(p).key("backends-panel").child(head);
 
     let backends = s
         .status
@@ -608,6 +609,7 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
         };
         body = body.child(
             text(hint)
+                .key("backends-empty")
                 .font(type_::LABEL)
                 .color(p.muted)
                 .wrap()

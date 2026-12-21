@@ -389,15 +389,18 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
     ));
     head = head.child(actions);
 
-    let mut body = panel(p).child(head);
+    let mut body = panel(p).key("update-panel").child(head);
 
     if let Some(err) = &s.update_error {
-        body = body.child(message_line(p, true, &format!("Ошибка обновления: {err}")));
+        body = body.child(
+            message_line(p, true, &format!("Ошибка обновления: {err}")).key("update-error"),
+        );
     }
 
     if let Some(info) = &s.update_info {
         if info.has_update {
             let mut block = col()
+                .key("update-available")
                 .w_full()
                 .padding(14.0)
                 .gap(8.0)
@@ -481,7 +484,7 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
     }
 
     if let Some(msg) = &s.update_message {
-        body = body.child(message_line(p, false, msg));
+        body = body.child(message_line(p, false, msg).key("update-message"));
     }
 
     let channel_hint = if s.settings.receive_beta_updates {
