@@ -5,6 +5,7 @@ description = "Cross-platform Anthropic & OpenAI local proxy desktop app backed 
 authors = ["Pancakecreates"]
 edition = "2021"
 license = "BUSL-1.1"
+default-run = "ai-proxy-desktop"
 
 [lib]
 name = "ai_proxy_desktop_lib"
