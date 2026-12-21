@@ -199,6 +199,7 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
         row()
             .w_full()
             .gap(12.0)
+            .auto_fill_columns(300.0)
             .child(gateway_column(p, s, &claude))
             .child(gateway_column(p, s, &codex))
             .child(gateway_column(p, s, &opencode)),

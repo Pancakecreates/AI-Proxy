@@ -532,6 +532,7 @@ fn overview_stats(p: Paint, s: &State) -> El {
         .key("overview-stats")
         .w_full()
         .gap(10.0)
+        .auto_fill_columns(230.0)
         .child(stat_card(
             p,
             "stat-models",

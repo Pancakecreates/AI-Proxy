@@ -132,6 +132,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     let stats = row()
         .w_full()
         .gap(12.0)
+        .auto_fill_columns(230.0)
         .child(stat_card(
             p,
             "usage-stat-req",
