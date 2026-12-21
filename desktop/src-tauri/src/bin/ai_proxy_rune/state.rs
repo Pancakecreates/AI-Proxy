@@ -78,6 +78,12 @@ pub(crate) struct DownloadRequest {
     pub version: String,
 }
 
+pub(crate) struct ChatSnapshot {
+    pub chats: Vec<ChatSummary>,
+    pub active_chat_id: Option<String>,
+    pub messages: Vec<ChatMessageRecord>,
+}
+
 pub(crate) struct State {
     pub facade: Option<std::sync::Arc<Facade>>,
     pub headless: bool,
@@ -128,6 +134,7 @@ pub(crate) struct State {
     pub latest_app_logs: Latest<Result<Vec<AppLogEntry>, String>>,
     pub latest_usage: Latest<Result<UsageSummary, String>>,
     pub latest_accounts: Latest<Result<(DetectedRuntimes, Vec<AccountQuotaReport>), String>>,
+    pub latest_chats: Latest<Result<ChatSnapshot, String>>,
     pub latest_chat_send: Latest<Result<ChatMessageRecord, String>>,
     pub latest_gateway: Latest<(String, Result<String, String>)>,
     pub latest_proxy_action: Latest<(ProxyOp, Result<ProxyRuntimeStatus, String>)>,
@@ -194,6 +201,7 @@ impl State {
             latest_app_logs: Latest::default(),
             latest_usage: Latest::default(),
             latest_accounts: Latest::default(),
+            latest_chats: Latest::default(),
             latest_chat_send: Latest::default(),
             latest_gateway: Latest::default(),
             latest_proxy_action: Latest::default(),
@@ -585,6 +593,7 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.latest_app_logs.set_waker(waker.clone());
     s.latest_usage.set_waker(waker.clone());
     s.latest_accounts.set_waker(waker.clone());
+    s.latest_chats.set_waker(waker.clone());
     s.latest_chat_send.set_waker(waker.clone());
     s.latest_gateway.set_waker(waker.clone());
     s.latest_proxy_action.set_waker(waker.clone());
@@ -704,22 +713,29 @@ pub(crate) fn refresh_accounts_page(s: &mut State) {
 }
 
 pub(crate) fn refresh_chats(s: &mut State) {
-    let Some(f) = &s.facade else { return };
-    if let Ok(chats) = f.list_chats() {
-        let keep = s
-            .active_chat_id
+    let active = s.active_chat_id.clone();
+    request_chat_snapshot(s, active);
+}
+
+fn request_chat_snapshot(s: &mut State, active: Option<String>) {
+    let Some(f) = s.facade.clone() else { return };
+    s.latest_chats.request(active, move |wanted| {
+        let chats = f.list_chats()?;
+        let keep = wanted
             .as_deref()
             .filter(|id| chats.iter().any(|c| c.id == *id))
             .map(str::to_string);
         let active = keep.or_else(|| chats.first().map(|c| c.id.clone()));
-        s.chats = chats;
-        s.active_chat_id = active.clone();
-        if let Some(id) = active {
-            s.chat_messages = f.get_chat_messages(&id).unwrap_or_default();
-        } else {
-            s.chat_messages = Vec::new();
-        }
-    }
+        let messages = match active.as_deref() {
+            Some(id) => f.get_chat_messages(id).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Ok(ChatSnapshot {
+            chats,
+            active_chat_id: active,
+            messages,
+        })
+    });
 }
 
 pub(crate) fn create_chat_action(s: &mut State) {
@@ -737,10 +753,12 @@ pub(crate) fn create_chat_action(s: &mut State) {
         String::new(),
     ) {
         Ok(chat) => {
-            s.active_chat_id = Some(chat.id.clone());
+            let chat_id = chat.id.clone();
+            s.active_chat_id = Some(chat_id.clone());
             s.chats.insert(0, chat);
             s.chat_messages = Vec::new();
             s.chat_error = None;
+            request_chat_snapshot(s, Some(chat_id));
         }
         Err(err) => s.chat_error = Some(err),
     }
@@ -748,10 +766,9 @@ pub(crate) fn create_chat_action(s: &mut State) {
 
 pub(crate) fn select_chat_action(s: &mut State, chat_id: String) {
     s.active_chat_id = Some(chat_id.clone());
+    s.chat_messages = Vec::new();
     s.chat_error = None;
-    if let Some(f) = &s.facade {
-        s.chat_messages = f.get_chat_messages(&chat_id).unwrap_or_default();
-    }
+    request_chat_snapshot(s, Some(chat_id));
 }
 
 pub(crate) fn delete_chat_action(s: &mut State, chat_id: String) {
@@ -1097,19 +1114,25 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
         dirty = true;
     }
 
+    if let Some(res) = s.latest_chats.take() {
+        match res {
+            Ok(snapshot) => {
+                s.chats = snapshot.chats;
+                s.active_chat_id = snapshot.active_chat_id;
+                s.chat_messages = snapshot.messages;
+                s.chat_error = None;
+            }
+            Err(err) => s.chat_error = Some(err),
+        }
+        dirty = true;
+    }
+
     if let Some(res) = s.latest_chat_send.take() {
         s.busy.chat_send = false;
         match res {
             Ok(_assistant_msg) => {
-                if let Some(id) = s.active_chat_id.clone() {
-                    if let Some(f) = &s.facade {
-                        s.chat_messages = f.get_chat_messages(&id).unwrap_or_default();
-                        if let Ok(chats) = f.list_chats() {
-                            s.chats = chats;
-                        }
-                    }
-                }
                 s.chat_error = None;
+                refresh_chats(s);
             }
             Err(err) => s.chat_error = Some(err),
         }
