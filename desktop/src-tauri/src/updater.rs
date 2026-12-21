@@ -611,6 +611,37 @@ fn refresh_installed_version_registry(version: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+fn refresh_autostart_registry(install_root: &Path) -> Result<bool, String> {
+    use windows_registry::CURRENT_USER;
+    let Ok(key) = CURRENT_USER
+        .options()
+        .read()
+        .write()
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Run")
+    else {
+        return Ok(false);
+    };
+    let Ok(current) = key.get_string("AI Proxy") else {
+        return Ok(false);
+    };
+    let root_exe = install_root.join(APP_EXE_NAME);
+    let root_lower = install_root.to_string_lossy().to_lowercase();
+    let current_lower = current.to_lowercase();
+    let points_into_install = current_lower.contains(&root_lower);
+    let points_into_versions = current_lower.contains(r"\versions\");
+    if !points_into_install && !points_into_versions {
+        return Ok(false);
+    }
+    let desired = format!("\"{}\" --minimized", root_exe.display());
+    if current.eq_ignore_ascii_case(&desired) {
+        return Ok(false);
+    }
+    key.set_string("AI Proxy", &desired)
+        .map_err(|e| format!("Failed to refresh autostart registry entry: {e}"))?;
+    Ok(true)
+}
+
+#[cfg(target_os = "windows")]
 fn cleanup_old_versions(install_root: &Path, keep: usize) {
     let Ok(entries) = fs::read_dir(install_root.join("versions")) else {
         return;
@@ -697,6 +728,11 @@ fn run_direct_update_helper(args: &[String]) -> i32 {
     }
     match refresh_installed_version_registry(&version) {
         Ok(()) => update_helper_log("Windows install registry version refreshed"),
+        Err(err) => update_helper_log(&format!("WARNING: {err}")),
+    }
+    match refresh_autostart_registry(&install_root) {
+        Ok(true) => update_helper_log("Windows autostart registry refreshed to root launcher"),
+        Ok(false) => {}
         Err(err) => update_helper_log(&format!("WARNING: {err}")),
     }
 
