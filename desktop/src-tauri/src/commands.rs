@@ -459,6 +459,14 @@ pub async fn write_gateway_config(
     gateway: String,
     model: Option<String>,
 ) -> Result<String, String> {
+    write_gateway_config_for(state.inner(), &gateway, model.as_deref()).await
+}
+
+pub(crate) async fn write_gateway_config_for(
+    state: &Arc<AppState>,
+    gateway: &str,
+    model: Option<&str>,
+) -> Result<String, String> {
     let s = state.settings.read().await.clone();
     let host = gateway_host(&s.host).to_string();
     let token = s
@@ -470,7 +478,7 @@ pub async fn write_gateway_config(
         .to_string();
     let home = dirs::home_dir().ok_or("Home directory not found")?;
 
-    match gateway.as_str() {
+    match gateway {
         "claude" => {
             let path = home.join(".claude").join("settings.json");
             if let Some(parent) = path.parent() {
@@ -518,7 +526,7 @@ pub async fn write_gateway_config(
             let base_url = format!("http://{host}:{port}/v1");
             let catalog_url = format!("http://{host}:{port}/codex-catalog.json");
             doc["model_provider"] = toml_edit::value("aiproxy");
-            if let Some(m) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
                 doc["model"] = toml_edit::value(m);
             }
             if !doc.contains_key("model_providers") {

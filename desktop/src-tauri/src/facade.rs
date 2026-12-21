@@ -256,6 +256,19 @@ impl Facade {
         })
     }
 
+    /// Writes/merges the local client config for `claude`, `codex` or `opencode`.
+    pub fn write_gateway_config(
+        &self,
+        gateway: &str,
+        model: Option<&str>,
+    ) -> Result<String, String> {
+        self.rt.block_on(commands::write_gateway_config_for(
+            &self.state,
+            gateway,
+            model,
+        ))
+    }
+
     pub fn list_chats(&self) -> Result<Vec<ChatSummary>, String> {
         self.state().db.list_chats()
     }
