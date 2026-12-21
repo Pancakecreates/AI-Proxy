@@ -33,7 +33,7 @@ fn mask_token(token: &str) -> String {
     if chars.len() > 10 {
         let head: String = chars.iter().take(5).collect();
         let tail: String = chars.iter().skip(chars.len() - 4).collect();
-        format!("{head}.{tail}")
+        format!("{head}…{tail}")
     } else {
         "••••••••".to_string()
     }
@@ -199,8 +199,12 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
         row()
             .key("gateway-grid")
             .w_full()
-            .gap(12.0)
+            .gap(p.hair)
             .auto_fill_columns(300.0)
+            .fill(p.border)
+            .radius(8.0)
+            .border(p.hair, p.border)
+            .clip_rounded(8.0)
             .child(gateway_column(p, s, &claude))
             .child(gateway_column(p, s, &codex))
             .child(gateway_column(p, s, &opencode)),
@@ -290,7 +294,7 @@ fn compact_copy_button(
         .role("button")
         .label(label)
         .focusable(true)
-        .h(26.0)
+        .h(30.0)
         .px(8.0)
         .gap(5.0)
         .center_y()
@@ -338,13 +342,14 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
                         .child(
                             text(card.title)
                                 .font(TextStyle::new(12.5, 600.0))
-                                .color(p.text),
+                                .color(p.text)
+                                .truncate(),
                         )
                         .child(
                             text(card.subtitle)
                                 .font(type_::LABEL)
                                 .color(p.faint)
-                                .wrap(),
+                                .truncate(),
                         ),
                 ),
         )
@@ -380,14 +385,10 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
         .gap(8.0)
         .padding(14.0)
         .fill(card_fill(p))
-        .radius(8.0)
-        .border(p.hair, p.border)
-        .shadow(0.0, 4.0, p.shadow_soft)
         .child(header)
         .child(
             col()
                 .w_full()
-                .gap(1.0)
                 .child(copy_value_row(
                     p,
                     s,
@@ -397,6 +398,7 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
                     card.url_key,
                     format!("{}-row", card.url_key),
                 ))
+                .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
                 .child(copy_value_row(
                     p,
                     s,
@@ -413,18 +415,19 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(
-                    text(truncate_chars(&card.file_label, 42))
-                        .font(file_label_style)
-                        .color(p.faint)
-                        .w_full()
-                        .wrap(),
-                )
-                .child(
                     row()
                         .w_full()
-                        .gap(6.0)
+                        .h(30.0)
+                        .gap(8.0)
                         .center_y()
-                        .child(el().grow(1.0))
+                        .child(
+                            text(card.file_label.clone())
+                                .font(file_label_style)
+                                .color(p.faint)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
                         .child(config_actions),
                 ),
         )
@@ -432,6 +435,8 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
             col()
                 .key(format!("{}-preview", card.config_key))
                 .w_full()
+                .max_h(176.0)
+                .scroll_xy()
                 .padding(8.0)
                 .radius(5.0)
                 .fill(p.bg)

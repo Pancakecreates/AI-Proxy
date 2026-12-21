@@ -5,7 +5,7 @@ use rune::{Color, Cursor, Cx, El, TextStyle, col, el, icon, row, text, Tx};
 
 use crate::common::{
     Btn, button_with_icon, card_title, icon_button, message_line, page_header, page_scroll, panel,
-    stat_card, update_panel,
+    stat_cell, update_panel,
 };
 use crate::gateways::gateway_panel;
 use crate::icons::brand_badge;
@@ -549,9 +549,13 @@ fn overview_stats(p: Paint, s: &State) -> El {
     row()
         .key("overview-stats")
         .w_full()
-        .gap(10.0)
+        .gap(p.hair)
         .auto_fill_columns(230.0)
-        .child(stat_card(
+        .fill(p.border)
+        .radius(8.0)
+        .border(p.hair, p.border)
+        .clip_rounded(8.0)
+        .child(stat_cell(
             p,
             "stat-models",
             "Моделей доступно",
@@ -562,7 +566,7 @@ fn overview_stats(p: Paint, s: &State) -> El {
                 plural_ru(active_sessions, "сессия", "сессии", "сессий")
             )),
         ))
-        .child(stat_card(
+        .child(stat_cell(
             p,
             "stat-requests",
             "Запросов за 30 дней",
@@ -571,14 +575,14 @@ fn overview_stats(p: Paint, s: &State) -> El {
                 "Измерено {measured} · оценено {estimated} · {avg_label}"
             )),
         ))
-        .child(stat_card(
+        .child(stat_cell(
             p,
             "stat-cost",
             "Расходы за 30 дней",
             fmt_usd(cost),
             Some(format!("API-эквивалент ~{}", fmt_usd(eq))),
         ))
-        .child(stat_card(
+        .child(stat_cell(
             p,
             "stat-tokens",
             "Токены",

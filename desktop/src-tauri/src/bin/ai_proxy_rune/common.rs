@@ -306,7 +306,7 @@ pub(crate) fn segmented(
         .child(segs)
 }
 
-pub(crate) fn stat_card(
+pub(crate) fn stat_cell(
     p: Paint,
     key: &'static str,
     label: &str,
@@ -321,15 +321,25 @@ pub(crate) fn stat_card(
         .padding(14.0)
         .gap(4.0)
         .fill(card_fill(p))
-        .radius(radius::LG)
-        .border(p.hair, p.border)
-        .shadow(0.0, 4.0, p.shadow_soft)
         .child(text(label.to_string()).font(type_::SECTION).color(p.muted))
         .child(text(value.into()).font(big).color(p.text));
     if let Some(hint) = hint {
         column = column.child(text(hint).font(type_::LABEL).color(p.faint));
     }
     column
+}
+
+pub(crate) fn stat_card(
+    p: Paint,
+    key: &'static str,
+    label: &str,
+    value: impl Into<String>,
+    hint: Option<String>,
+) -> El {
+    stat_cell(p, key, label, value, hint)
+        .radius(radius::LG)
+        .border(p.hair, p.border)
+        .shadow(0.0, 4.0, p.shadow_soft)
 }
 
 pub(crate) fn message_line(p: Paint, error: bool, message: &str) -> El {
