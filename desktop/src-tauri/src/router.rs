@@ -1292,6 +1292,7 @@ impl BackendRouter {
             let mut env = HashMap::new();
             env.insert("WSL_DISTRO_NAME".into(), Some("OpenBot".into()));
             env.insert("ANTIGRAVITY_CLI_NO_AUTO_UPDATE".into(), Some("1".into()));
+            env.insert("AGY_CLI_NONINTERACTIVE_HEADLESS".into(), Some("true".into()));
             for k in [
                 "ANTIGRAVITY_AGENT",
                 "ANTIGRAVITY_AGENTAPI_EXE",

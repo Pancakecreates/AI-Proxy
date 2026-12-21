@@ -169,6 +169,7 @@ async fn fetch_antigravity_usage_via_cli(
     cmd.env("USERPROFILE", &home);
     cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     cmd.env("ANTIGRAVITY_CLI_NO_AUTO_UPDATE", "1");
+    cmd.env("AGY_CLI_NONINTERACTIVE_HEADLESS", "true");
     cmd.env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
     crate::net::apply_proxy_env(&mut cmd, proxy, &HashMap::new());
 
@@ -808,6 +809,7 @@ pub async fn run_acp_authenticate(
     method_id: &str,
 ) -> Result<String, String> {
     let mut cmd = spawn_hidden_cmd(exe, args, envs);
+    cmd.env_remove("AGY_CLI_NONINTERACTIVE_HEADLESS");
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().ok_or("No stdin")?;
     let stdout = child.stdout.take().ok_or("No stdout")?;
