@@ -4,8 +4,8 @@ use rune::tok::{radius, type_};
 use rune::{Color, El, col, el, row, text, text_input};
 
 use crate::common::{
-    Btn, button, card_title, message_line, page_scroll, panel, segmented, setting_row, toggle_row,
-    update_panel,
+    Btn, button, card_title, message_line, page_header, page_scroll, panel, segmented,
+    setting_row, toggle_row, update_panel,
 };
 use crate::state::{
     State, regenerate_api_key_action, reset_settings_draft, save_settings_action,
@@ -85,33 +85,27 @@ fn swatches(p: Paint, s: &State) -> El {
 
 pub(crate) fn page(p: Paint, s: &State) -> El {
     let save_label = if s.busy.saving { "Сохранение…" } else { "Сохранить" };
-    let header = panel(p)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .justify_between()
-                .child(card_title(
-                    p,
-                    "Настройки",
-                    Some("Общие параметры прокси, запуска, оформления и обновлений"),
-                ))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(button(p, "settings-reset", "Сбросить", Btn::Ghost, |s| {
-                            reset_settings_draft(s)
-                        }))
-                        .child(button(p, "settings-save", save_label, Btn::Primary, |s| {
-                            save_settings_action(s)
-                        })),
-                ),
-        )
-        .children(s.settings_message.as_ref().map(|(ok, msg)| {
-            message_line(p, !*ok, msg)
-        }));
+    let header = col()
+        .w_full()
+        .gap(6.0)
+        .child(page_header(
+            p,
+            "Настройки",
+            "Общие параметры прокси, запуска, оформления и обновлений.",
+            vec![
+                button(p, "settings-reset", "Сбросить", Btn::Ghost, |s| {
+                    reset_settings_draft(s)
+                }),
+                button(p, "settings-save", save_label, Btn::Primary, |s| {
+                    save_settings_action(s)
+                }),
+            ],
+        ))
+        .children(
+            s.settings_message
+                .as_ref()
+                .map(|(ok, msg)| message_line(p, !*ok, msg)),
+        );
 
     // --- Network ------------------------------------------------------------
     let host_input = input_base(

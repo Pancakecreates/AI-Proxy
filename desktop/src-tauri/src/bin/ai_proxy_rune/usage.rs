@@ -5,7 +5,9 @@ use ai_proxy_desktop_lib::facade::UsageBucket;
 use rune::tok::{radius, type_};
 use rune::{El, col, el, row, text};
 
-use crate::common::{Btn, button, card_title, empty_state, page_scroll, panel, stat_card};
+use crate::common::{
+    Btn, button_with_icon, card_title, empty_state, page_header, page_scroll, panel, stat_card,
+};
 use crate::state::{State, request_usage};
 use crate::theme::{Paint, fmt_count, fmt_usd, truncate_chars};
 
@@ -113,20 +115,18 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         ),
     };
 
-    let header = panel(p).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .gap(12.0)
-            .child(card_title(
-                p,
-                "Траты и использование",
-                Some("Сводка запросов, токенов и API-эквивалента за последние 30 дней"),
-            ))
-            .child(button(p, "usage-refresh", refresh_label, Btn::Ghost, |s| {
-                request_usage(s)
-            })),
+    let header = page_header(
+        p,
+        "Траты и использование",
+        "Сводка запросов, токенов и API-эквивалента за последние 30 дней.",
+        vec![button_with_icon(
+            p,
+            "usage-refresh",
+            refresh_label,
+            Btn::Secondary,
+            Some(&crate::icons::REFRESH),
+            |s| request_usage(s),
+        )],
     );
 
     let stats = row()

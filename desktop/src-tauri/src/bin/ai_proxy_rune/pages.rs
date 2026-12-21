@@ -1,19 +1,19 @@
-//! Root layout: sidebar, top bar and the Overview page.
+//! Root layout: titlebar, sidebar and the Overview page.
 
-use rune::tok::{radius, type_};
-use rune::{Align, Color, Cx, El, TextStyle, col, el, icon, row, text};
+use rune::tok::type_;
+use rune::{Color, Cx, El, TextStyle, col, el, icon, row, text, Tx};
 
 use crate::common::{
-    Btn, badge, button, card_title, kv_row, message_line, page_scroll, panel, stat_card,
-    update_panel,
+    Btn, button_with_icon, card_title, icon_button, message_line, page_header, page_scroll, panel,
+    stat_card, update_panel,
 };
 use crate::gateways::gateway_panel;
+use crate::icons::brand_badge;
 use crate::state::{
-    APP_VERSION, State, Tab, cycle_theme, install_update, refresh_accounts_page, refresh_chats,
-    refresh_logs_page, request_models, request_status, request_usage, restart_proxy, start_proxy,
-    stop_proxy, toggle_proxy,
+    APP_VERSION, State, Tab, install_update, refresh_accounts_page, refresh_chats,
+    request_models, request_status, request_usage,
 };
-use crate::theme::{Paint, fmt_count, mask_key, paint, plural_ru};
+use crate::theme::{Paint, fmt_count, fmt_usd, paint, plural_ru, truncate_chars};
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (theme_key, accent_key) = if s.tab == Tab::Settings {
@@ -29,14 +29,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = paint(dark, accent_key, cx.env().scale);
     let [top, right, bottom, left] = cx.safe_area();
 
-    let content = match s.tab {
-        Tab::Overview => overview_full(p, s),
-        Tab::Chat => crate::chat::page(p, s),
-        Tab::Models => crate::models::page(p, s),
-        Tab::Accounts => crate::accounts::page(p, s),
-        Tab::Usage => crate::usage::page(p, s),
-        Tab::Logs => crate::logs::page(p, s),
-        Tab::Settings => crate::settings::page(p, s),
+    let (content, content_key) = match s.tab {
+        Tab::Overview => (overview_full(p, s), "page-overview"),
+        Tab::Chat => (crate::chat::page(p, s), "page-chat"),
+        Tab::Models => (crate::models::page(p, s), "page-models"),
+        Tab::Accounts => (crate::accounts::page(p, s), "page-accounts"),
+        Tab::Usage => (crate::usage::page(p, s), "page-usage"),
+        Tab::Logs => (crate::logs::page(p, s), "page-logs"),
+        Tab::Settings => (crate::settings::page(p, s), "page-settings"),
     };
 
     col()
@@ -49,7 +49,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pr(right)
         .pb(bottom)
         .pl(left)
-        .child(titlebar(p, s, theme_key))
+        .child(titlebar(p, s, theme_key, cx.is_maximized()))
         .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
         .child(
             row()
@@ -65,20 +65,19 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.0)
                         .min_h(0.0)
                         .fill(p.bg)
-                        .child(topbar(p, s))
                         .children(s.fatal_error.as_ref().map(|err| {
-                            row().w_full().px(24.0).pt(4.0).pb(8.0).child(message_line(
+                            row().w_full().px(24.0).pt(12.0).child(message_line(
                                 p,
                                 true,
                                 &format!("Бэкенд недоступен: {err}"),
                             ))
                         }))
-                        .child(content),
+                        .child(content.key(content_key)),
                 ),
         )
 }
 
-fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
+fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
     let running = s.status.as_ref().is_some_and(|st| st.running);
     let starting = s.status.as_ref().is_some_and(|st| st.starting);
     let theme_icon = match theme_key {
@@ -87,23 +86,25 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
         _ => &crate::icons::MONITOR,
     };
 
-    let mut right = row().h_full().gap(6.0).center_y();
+    let mut right = row().h_full().gap(4.0).center_y();
     if let Some(dl) = &s.update_download {
         if dl.ready {
             right = right.child(
                 row()
                     .key("titlebar-update-ready")
                     .role("button")
-                    .label("Перезапустить для обновления")
+                    .label("Перезапустить и обновить")
                     .focusable(true)
                     .h(26.0)
-                    .px(9.0)
+                    .px(8.0)
                     .gap(5.0)
                     .center_y()
-                    .radius(radius::SM)
+                    .radius(5.0)
                     .fill(p.accent)
+                    .hover(p.accent.alpha(0.90))
                     .on_press(|s: &mut State| install_update(s))
-                    .child(text("Обновить").font(type_::LABEL).color(p.accent_fg)),
+                    .child(icon(&crate::icons::RESTORE, 12.0).color(p.accent_fg).a11y_hidden())
+                    .child(text("Перезапустить").font(type_::LABEL).color(p.accent_fg).a11y_hidden()),
             );
         } else if dl.downloading {
             right = right.child(
@@ -111,7 +112,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
                     .h(26.0)
                     .px(8.0)
                     .center_y()
-                    .radius(radius::SM)
+                    .radius(5.0)
                     .fill(p.accent_soft)
                     .child(
                         text(format!("{:.0}%", dl.percent))
@@ -122,28 +123,30 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
         }
     }
 
+    let toggle_fill = if running { p.subtle } else { p.accent };
+    let toggle_fg = if running { p.text } else { p.accent_fg };
     right = right
         .child(
             row()
                 .key("titlebar-toggle-proxy")
                 .role("button")
                 .label(if running { "Остановить прокси" } else { "Запустить прокси" })
+                .checked(running)
                 .focusable(true)
                 .h(26.0)
-                .px(10.0)
+                .px(8.0)
                 .gap(6.0)
                 .center_y()
-                .radius(radius::SM)
-                .fill(if running { p.subtle } else { p.accent })
-                .border(p.hair, if running { p.border_strong } else { Color::TRANSPARENT })
-                .hover(if running { p.hover } else { p.accent.alpha(0.9) })
-                .on_press(|s: &mut State| toggle_proxy(s))
+                .radius(5.0)
+                .fill(toggle_fill)
+                .hover(if running { p.hover } else { p.accent.alpha(0.90) })
+                .on_press(|s: &mut State| crate::state::toggle_proxy(s))
                 .child(
                     icon(
                         if running { &crate::icons::STOP } else { &crate::icons::PLAY },
                         10.0,
                     )
-                    .color(if running { p.text } else { p.accent_fg })
+                    .color(toggle_fg)
                     .a11y_hidden(),
                 )
                 .child(
@@ -155,23 +158,17 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
                         "Старт"
                     })
                     .font(type_::LABEL)
-                    .color(if running { p.text } else { p.accent_fg })
+                    .color(toggle_fg)
                     .a11y_hidden(),
                 ),
         )
-        .child(
-            el()
-                .key("titlebar-restart-proxy")
-                .role("button")
-                .label("Перезапустить прокси")
-                .focusable(true)
-                .size(28.0, 28.0)
-                .radius(radius::SM)
-                .center()
-                .hover(p.hover)
-                .on_press(|s: &mut State| restart_proxy(s))
-                .child(icon(&crate::icons::REFRESH, 12.0).color(p.muted).a11y_hidden()),
-        )
+        .child(icon_button(
+            p,
+            "titlebar-restart-proxy",
+            "Перезапустить прокси",
+            &crate::icons::REFRESH,
+            |s: &mut State| crate::state::restart_proxy(s),
+        ))
         .child(
             el()
                 .key("titlebar-theme")
@@ -179,38 +176,45 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
                 .label("Переключить тему")
                 .focusable(true)
                 .size(28.0, 28.0)
-                .radius(radius::SM)
                 .center()
-                .hover(p.hover)
-                .on_press(|s: &mut State| cycle_theme(s))
+                .radius(6.0)
+                .hover(p.subtle)
+                .on_press(|s: &mut State| crate::state::cycle_theme(s))
                 .child(icon(theme_icon, 14.0).color(p.muted).a11y_hidden()),
         )
-        .child(el().w(p.hair).h(18.0).fill(p.border).a11y_hidden())
+        .child(el().w(p.hair).h(18.0).ml(4.0).fill(p.border).a11y_hidden())
         .child(
             el()
                 .key("win-minimize")
                 .role("button")
                 .label("Свернуть")
                 .focusable(true)
-                .w(42.0)
+                .w(46.0)
                 .h_full()
                 .center()
-                .hover(p.hover)
-                .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.minimize())
+                .hover(p.subtle)
+                .on_press(|_s: &mut State, tx: &mut Tx| tx.minimize())
                 .child(icon(&crate::icons::MINUS, 13.0).color(p.muted).a11y_hidden()),
         )
         .child(
             el()
                 .key("win-maximize")
                 .role("button")
-                .label("Развернуть")
+                .label(if maximized { "Восстановить" } else { "Развернуть" })
                 .focusable(true)
-                .w(42.0)
+                .w(46.0)
                 .h_full()
                 .center()
-                .hover(p.hover)
-                .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.toggle_maximized())
-                .child(icon(&crate::icons::SQUARE, 11.0).color(p.muted).a11y_hidden()),
+                .hover(p.subtle)
+                .on_press(|_s: &mut State, tx: &mut Tx| tx.toggle_maximized())
+                .child(
+                    icon(
+                        if maximized { &crate::icons::RESTORE } else { &crate::icons::SQUARE },
+                        11.0,
+                    )
+                    .color(p.muted)
+                    .a11y_hidden(),
+                ),
         )
         .child(
             el()
@@ -218,18 +222,18 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
                 .role("button")
                 .label("Закрыть")
                 .focusable(true)
-                .w(44.0)
+                .w(46.0)
                 .h_full()
                 .center()
                 .hover(Color::srgb(0xc42b1c))
-                .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.close_window())
+                .on_press(|_s: &mut State, tx: &mut Tx| tx.close_window())
                 .child(icon(&crate::icons::CLOSE, 13.0).color(p.muted).a11y_hidden()),
         );
 
     row()
         .key("titlebar")
         .w_full()
-        .h(40.0)
+        .h(44.0)
         .pl(14.0)
         .fill(p.sidebar)
         .center_y()
@@ -239,23 +243,36 @@ fn titlebar(p: Paint, s: &State, theme_key: &str) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(icon(&crate::icons::LOGO_MARK, 18.0).color(p.accent).a11y_hidden())
-                .child(text("AI Proxy").font(type_::LABEL).color(p.text)),
+                .child(icon(&crate::icons::LOGO_MARK, 17.0).color(p.accent).a11y_hidden())
+                .child(
+                    text("AI Proxy")
+                        .font(TextStyle::new(12.5, 600.0))
+                        .color(p.text),
+                ),
         )
         .child(right)
 }
 
 fn sidebar(p: Paint, s: &State) -> El {
     let running = s.status.as_ref().is_some_and(|st| st.running);
+    let starting = s.status.as_ref().is_some_and(|st| st.starting);
+    let state_label = if starting {
+        "Запуск…"
+    } else if running {
+        "Работает"
+    } else {
+        "Остановлен"
+    };
+
     col()
         .key("sidebar")
-        .w(212.0)
+        .w(208.0)
         .h_full()
         .fill(p.sidebar)
-        .px(10.0)
-        .pt(12.0)
-        .pb(12.0)
-        .gap(3.0)
+        .px(8.0)
+        .pt(10.0)
+        .pb(10.0)
+        .gap(1.0)
         .child(nav_item(p, s, Tab::Overview, "overview-nav", &crate::icons::OVERVIEW))
         .child(nav_item(p, s, Tab::Chat, "chat-nav", &crate::icons::CHAT))
         .child(nav_item(p, s, Tab::Models, "models-nav", &crate::icons::MODELS))
@@ -266,55 +283,152 @@ fn sidebar(p: Paint, s: &State) -> El {
         .child(el().grow(1.0))
         .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
         .child(
-            row()
+            col()
                 .w_full()
-                .px(8.0)
                 .pt(8.0)
-                .center_y()
-                .justify_between()
+                .px(4.0)
+                .gap(4.0)
                 .child(
                     row()
-                        .gap(6.0)
+                        .w_full()
+                        .h(20.0)
+                        .px(2.0)
                         .center_y()
+                        .justify_between()
                         .child(
-                            el()
-                                .size(6.0, 6.0)
-                                .radius(3.0)
-                                .fill(if running { p.success } else { p.faint })
-                                .a11y_hidden(),
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .child(
+                                    el()
+                                        .size(6.0, 6.0)
+                                        .radius(3.0)
+                                        .fill(if starting {
+                                            p.warning
+                                        } else if running {
+                                            p.success
+                                        } else {
+                                            p.border_strong
+                                        })
+                                        .a11y_hidden(),
+                                )
+                                .child(text("Прокси").font(type_::LABEL).color(p.faint)),
                         )
+                        .child(text(state_label).font(type_::LABEL).color(p.muted)),
+                )
+                .child(sidebar_port_row(
+                    p,
+                    s,
+                    "Anthropic",
+                    &s.settings.host,
+                    s.settings.anthropic_port,
+                    "",
+                    running && s.settings.enable_anthropic,
+                    "sidebar-copy-anthropic",
+                ))
+                .child(sidebar_port_row(
+                    p,
+                    s,
+                    "OpenAI",
+                    &s.settings.host,
+                    s.settings.openai_port,
+                    "/v1",
+                    running && s.settings.enable_openai,
+                    "sidebar-copy-openai",
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .h(20.0)
+                        .px(2.0)
+                        .pt(2.0)
+                        .center_y()
+                        .justify_between()
+                        .child(text("Версия").font(type_::LABEL).color(p.faint))
                         .child(
-                            text(if running { "В сети" } else { "Оффлайн" })
+                            text(format!("v{APP_VERSION}"))
                                 .font(type_::LABEL)
                                 .color(p.faint),
                         ),
-                )
-                .child(
-                    text(format!("v{APP_VERSION}"))
-                        .font(type_::MONO_CAPTION)
-                        .color(p.faint),
                 ),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sidebar_port_row(
+    p: Paint,
+    s: &State,
+    name: &'static str,
+    host: &str,
+    port: u16,
+    suffix: &'static str,
+    active: bool,
+    key: &'static str,
+) -> El {
+    let url = format!("http://{host}:{port}{suffix}");
+    let copied = s.copied_link == Some(key);
+    let copy_for_press = url.clone();
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("Скопировать адрес {name}"))
+        .checked(copied)
+        .focusable(true)
+        .w_full()
+        .h(22.0)
+        .px(2.0)
+        .gap(6.0)
+        .center_y()
+        .justify_between()
+        .radius(5.0)
+        .hover(p.subtle)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.copy(copy_for_press.clone());
+            s.copied_link = Some(key);
+        })
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    el()
+                        .size(6.0, 6.0)
+                        .radius(3.0)
+                        .fill(if active { p.success } else { p.border_strong })
+                        .a11y_hidden(),
+                )
+                .child(text(name).font(type_::LABEL).color(p.faint)),
+        )
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    icon(if copied { &crate::icons::CHECK } else { &crate::icons::COPY }, 11.0)
+                        .color(if copied { p.success } else { p.faint })
+                        .a11y_hidden(),
+                )
+                .child(text(format!(":{port}")).font(type_::LABEL).color(p.muted)),
         )
 }
 
 fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune::Icon) -> El {
     let active = s.tab == tab;
     let title = tab.title();
-    row()
+    let mut item = row()
         .key(key)
         .role("button")
         .label(title)
         .checked(active)
         .focusable(true)
         .w_full()
-        .h(34.0)
-        .px(10.0)
+        .h(32.0)
+        .px(8.0)
         .gap(10.0)
         .center_y()
-        .radius(radius::MD)
-        .fill(if active { p.accent_soft } else { Color::TRANSPARENT })
-        .hover(if active { p.accent_soft } else { p.hover })
-        .press(p.hover)
+        .radius(6.0)
+        .fill(if active { p.nav_active } else { Color::TRANSPARENT })
+        .hover(if active { p.nav_active } else { p.subtle })
         .on_press(move |s: &mut State| {
             s.tab = tab;
             if tab == Tab::Accounts && s.runtimes.is_none() {
@@ -326,275 +440,136 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune:
             }
         })
         .child(
-            icon(ic, 14.0)
+            icon(ic, 15.0)
                 .color(if active { p.accent } else { p.faint })
                 .a11y_hidden(),
         )
         .child(
             text(title)
                 .key("label")
-                .font(type_::BODY)
+                .font(TextStyle::new(12.5, if active { 600.0 } else { 400.0 }))
                 .color(if active { p.text } else { p.muted })
                 .a11y_hidden(),
-        )
-}
-
-fn topbar(p: Paint, s: &State) -> El {
-    let title_style = TextStyle::new(18.0, 600.0);
-    let (dot, label, label_color) = match &s.status {
-        Some(st) if st.starting => (p.warning, "Запуск…".to_string(), p.warning),
-        Some(st) if st.running => (p.success, "Прокси работает".to_string(), p.muted),
-        Some(_) => (p.faint, "Прокси остановлен".to_string(), p.muted),
-        None => (p.faint, "Подключение…".to_string(), p.muted),
-    };
-    row()
-        .key("topbar")
-        .h(56.0)
-        .w_full()
-        .px(24.0)
-        .center_y()
-        .justify_between()
-        .window_drag()
-        .child(
-            col()
-                .gap(1.0)
-                .child(text(s.tab.title()).font(title_style).color(p.text))
-                .child(
-                    text("Локальный шлюз к AI CLI · Anthropic и OpenAI API")
-                        .font(type_::LABEL)
-                        .color(p.faint),
-                ),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    row()
-                        .h(26.0)
-                        .px(10.0)
-                        .gap(6.0)
-                        .center_y()
-                        .radius(13.0)
-                        .fill(p.subtle)
-                        .border(p.hair, p.border)
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(dot).a11y_hidden())
-                        .child(
-                            text(label)
-                                .font(type_::LABEL)
-                                .color(label_color)
-                                .a11y_hidden(),
-                        ),
-                )
-                .child(button(p, "topbar-refresh", "Обновить", Btn::Ghost, refresh_current)),
-        )
-}
-
-pub(crate) fn refresh_current(s: &mut State) {
-    match s.tab {
-        Tab::Overview => {
-            request_status(s);
-            request_models(s);
-        }
-        Tab::Chat => refresh_chats(s),
-        Tab::Models => request_models(s),
-        Tab::Accounts => refresh_accounts_page(s),
-        Tab::Usage => request_usage(s),
-        Tab::Logs => refresh_logs_page(s),
-        Tab::Settings => {
-            request_status(s);
-            request_usage(s);
-        }
-    }
-}
-
-fn overview_page(p: Paint, s: &State) -> El {
-    let scroll = page_scroll(p);
-
-    // --- Proxy control card -------------------------------------------------
-    let status = s.status.as_ref();
-    let running = status.is_some_and(|st| st.running);
-    let starting = status.is_some_and(|st| st.starting);
-    let state_title = if starting {
-        "Запуск прокси…"
-    } else if running {
-        "Прокси работает"
-    } else if status.is_some() {
-        "Прокси остановлен"
-    } else {
-        "Подключение к ядру…"
-    };
-    let state_sub = if running {
-        "Локальные слушатели принимают запросы от Anthropic- и OpenAI-совместимых клиентов."
-    } else {
-        "Запустите прокси, чтобы подключить Claude Code, Codex, OpenCode и другие клиенты."
-    };
-
-    let mut hero = panel(p).child(
-        row()
-            .w_full()
-            .gap(14.0)
-            .center_y()
-            .justify_between()
-            .child(
-                row()
-                    .gap(12.0)
-                    .center_y()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(
-                        el()
-                            .size(38.0, 38.0)
-                            .radius(19.0)
-                            .fill(if running { p.success_soft } else { p.subtle })
-                            .center()
-                            .a11y_hidden()
-                            .child(
-                                el()
-                                    .size(10.0, 10.0)
-                                    .radius(5.0)
-                                    .fill(if starting {
-                                        p.warning
-                                    } else if running {
-                                        p.success
-                                    } else {
-                                        p.faint
-                                    })
-                                    .a11y_hidden(),
-                            ),
-                    )
-                    .child(card_title(p, state_title, Some(state_sub))),
-            )
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .children((!running).then(|| {
-                        let label = if s.busy.action { "Запуск…" } else { "Запустить" };
-                        button(p, "proxy-start", label, Btn::Primary, |s| start_proxy(s))
-                    }))
-                    .children(running.then(|| {
-                        let stop_label = if s.busy.action { "Остановка…" } else { "Остановить" };
-                        button(p, "proxy-stop", stop_label, Btn::Secondary, |s| stop_proxy(s))
-                    }))
-                    .children(running.then(|| {
-                        button(p, "proxy-restart", "Перезапустить", Btn::Secondary, |s| {
-                            restart_proxy(s)
-                        })
-                    })),
-            ),
-    );
-
-    if let Some(err) = &s.action_error {
-        hero = hero.child(message_line(p, true, err));
-    }
-    if let Some(err) = &s.status_error {
-        hero = hero.child(message_line(
-            p,
-            true,
-            &format!("Не удалось получить состояние прокси: {err}"),
-        ));
-    }
-    if let Some(st) = status {
-        if let Some(err) = &st.last_error {
-            hero = hero.child(message_line(p, true, &format!("Последняя ошибка: {err}")));
-        }
-        let mut endpoints = col()
-            .w_full()
-            .gap(2.0)
-            .padding(10.0)
-            .radius(radius::MD)
-            .fill(p.subtle)
-            .border(p.hair, p.border);
-        endpoints = endpoints
-            .child(kv_row(
-                p,
-                "anthropic-url",
-                "Anthropic",
-                st.anthropic_url.as_deref().unwrap_or("—"),
-                true,
-            ))
-            .child(kv_row(
-                p,
-                "openai-url",
-                "OpenAI",
-                st.openai_url.as_deref().unwrap_or("—"),
-                true,
-            ))
-            .child(kv_row(
-                p,
-                "api-key",
-                "API-ключ",
-                &mask_key(s.settings.api_key.as_deref()),
-                true,
-            ));
-        hero = hero.child(endpoints);
-    } else {
-        hero = hero.child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(text("Ядро ещё не ответило.").font(type_::LABEL).color(p.muted))
-                .child(button(p, "overview-status", "Проверить", Btn::Secondary, |s| {
-                    request_status(s)
-                })),
+        );
+    if tab == Tab::Models && !s.models.is_empty() {
+        item = item.child(el().grow(1.0)).child(
+            text(s.models.len().to_string())
+                .font(type_::LABEL)
+                .color(p.faint)
+                .a11y_hidden(),
         );
     }
+    item
+}
 
-    scroll.child(hero).child(overview_stats(p, s))
+fn overview_full(p: Paint, s: &State) -> El {
+    let refresh_label = if s.busy.models || s.busy.status {
+        "Обновление…"
+    } else {
+        "Обновить бэкенды"
+    };
+    let header = page_header(
+        p,
+        "Обзор",
+        "Локальный прокси-шлюз Anthropic Messages и OpenAI Chat / Responses API поверх локальных CLI.",
+        vec![button_with_icon(
+            p,
+            "overview-refresh",
+            refresh_label,
+            Btn::Secondary,
+            Some(&crate::icons::REFRESH),
+            |s| {
+                request_status(s);
+                request_models(s);
+            },
+        )],
+    );
+
+    let mut page = page_scroll(p).child(header);
+    if let Some(err) = s.status.as_ref().and_then(|st| st.last_error.clone()) {
+        page = page.child(message_line(p, true, &format!("Ошибка запуска: {err}")));
+    } else if let Some(err) = &s.status_error {
+        page = page.child(message_line(
+            p,
+            true,
+            &format!("Не удалось получить статус: {err}"),
+        ));
+    }
+    page.child(overview_stats(p, s))
+        .child(gateway_panel(p, s))
+        .child(backends_panel(p, s))
+        .child(update_panel(p, s))
 }
 
 fn overview_stats(p: Paint, s: &State) -> El {
-    let models_count = if s.models.is_empty() {
-        s.status.as_ref().map(|st| st.models_count as u64).unwrap_or(0)
-    } else {
-        s.models.len() as u64
-    };
+    let models_count = s
+        .status
+        .as_ref()
+        .map(|st| st.models_count as u64)
+        .unwrap_or(s.models.len() as u64);
     let active_sessions = s
         .status
         .as_ref()
         .map(|st| st.active_sessions as u64)
         .unwrap_or(0);
-    let requests = s.usage.as_ref().map(|u| u.total_requests).unwrap_or(0);
-    let errors = s.usage.as_ref().map(|u| u.error_requests).unwrap_or(0);
-    let backends_available = s
-        .status
-        .as_ref()
-        .map(|st| st.backends.iter().filter(|b| b.available).count())
-        .unwrap_or(0);
-    let backends_total = s.status.as_ref().map(|st| st.backends.len()).unwrap_or(0);
+    let u = s.usage.as_ref();
+    let requests = u.map(|u| u.total_requests).unwrap_or(0);
+    let measured = u.map(|u| u.measured_count).unwrap_or(0);
+    let estimated = u.map(|u| u.estimated_count).unwrap_or(0);
+    let avg_ms = u.map(|u| u.avg_latency_ms).unwrap_or(0.0);
+    let avg_label = if avg_ms >= 1000.0 {
+        format!("{:.2} s", avg_ms / 1000.0)
+    } else {
+        format!("{avg_ms:.0} ms")
+    };
+    let cost = u.map(|u| u.total_cost_usd).unwrap_or(0.0);
+    let eq = u.map(|u| u.total_api_equivalent_usd).unwrap_or(0.0);
+    let input = u.map(|u| u.total_input_tokens).unwrap_or(0);
+    let output = u.map(|u| u.total_output_tokens).unwrap_or(0);
+    let cache = u.map(|u| u.total_cache_read_tokens).unwrap_or(0);
 
     row()
         .key("overview-stats")
         .w_full()
-        .gap(12.0)
+        .gap(10.0)
         .child(stat_card(
             p,
             "stat-models",
-            "Моделей в каталоге",
+            "Моделей доступно",
             fmt_count(models_count),
-            Some(format!("Бэкендов доступно: {backends_available}/{backends_total}")),
-        ))
-        .child(stat_card(
-            p,
-            "stat-sessions",
-            "Активные сессии",
-            active_sessions.to_string(),
-            Some("Запущенные CLI-процессы".to_string()),
+            Some(format!(
+                "{} {}",
+                active_sessions,
+                plural_ru(active_sessions, "сессия", "сессии", "сессий")
+            )),
         ))
         .child(stat_card(
             p,
             "stat-requests",
             "Запросов за 30 дней",
             fmt_count(requests),
-            Some(format!("Успешных: {}", fmt_count(requests.saturating_sub(errors)))),
+            Some(format!(
+                "Измерено {measured} · оценено {estimated} · {avg_label}"
+            )),
         ))
         .child(stat_card(
             p,
-            "stat-errors",
-            "Ошибок за 30 дней",
-            fmt_count(errors),
-            Some("4xx/5xx ответы API".to_string()),
+            "stat-cost",
+            "Расходы за 30 дней",
+            fmt_usd(cost),
+            Some(format!("API-эквивалент ~{}", fmt_usd(eq))),
+        ))
+        .child(stat_card(
+            p,
+            "stat-tokens",
+            "Токены",
+            fmt_count(input.saturating_add(output)),
+            Some(format!(
+                "Вход {} · выход {} · кэш {}",
+                fmt_count(input),
+                fmt_count(output),
+                fmt_count(cache)
+            )),
         ))
 }
 
@@ -604,15 +579,18 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
         .gap(12.0)
         .center_y()
         .justify_between()
-        .child(card_title(
+        .child(card_title(p, "Бэкенды", None))
+        .child(button_with_icon(
             p,
-            "Бэкенды",
-            Some("Готовность локальных CLI и внешних провайдеров"),
-        ))
-        .child(button(p, "backends-refresh", "Обновить", Btn::Ghost, |s| {
-            request_models(s);
-            request_status(s);
-        }));
+            "backends-accounts",
+            "Аккаунты и CLI",
+            Btn::Ghost,
+            Some(&crate::icons::ACCOUNTS),
+            |s| {
+                s.tab = Tab::Accounts;
+                refresh_accounts_page(s);
+            },
+        ));
     let mut body = panel(p).child(head);
 
     let backends = s
@@ -623,89 +601,140 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
     if backends.is_empty() {
         let hint = if let Some(err) = &s.models_error {
             format!("Не удалось загрузить бэкенды: {err}")
-        } else if let Some(err) = &s.status_error {
-            format!("Не удалось получить статус: {err}")
         } else {
-            "Каталог ещё не прогрет. Запустите прокси — агенты стартуют по мере запросов.".to_string()
+            "Бэкенды не найдены. Запустите прокси и обновите список — агенты стартуют по запросу.".to_string()
         };
-        body = body.child(text(hint).font(type_::BODY).color(p.muted).wrap());
+        body = body.child(
+            text(hint)
+                .font(type_::LABEL)
+                .color(p.muted)
+                .wrap()
+                .w_full(),
+        );
     } else {
+        let count_style = TextStyle::new(11.0, 400.0).mono();
         for b in backends {
-            let (dot, state_text, state_color) = if b.ready {
+            let has_error = b.error.is_some();
+            let (dot, state_text, state_color) = if has_error {
+                (p.danger, "Ошибка", p.danger)
+            } else if b.ready {
                 (p.success, "Готов", p.success)
             } else if b.available {
-                (p.warning, "Доступен · старт по запросу", p.warning)
-            } else if b.error.is_some() {
-                (p.danger, "Ошибка", p.danger)
+                (p.success, "Доступен", p.muted)
+            } else if b.models_count > 0 {
+                (p.warning, "Ожидает", p.warning)
             } else {
-                (p.faint, "Недоступен", p.muted)
+                (p.faint, "Не найден", p.faint)
             };
-            let mut left = col().gap(1.0).grow(1.0).min_w(0.0);
-            left = left.child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(el().size(7.0, 7.0).radius(3.5).fill(dot).a11y_hidden())
-                    .child(text(b.label.clone()).font(type_::BODY).color(p.text))
-                    .child(text(state_text).font(type_::LABEL).color(state_color)),
-            );
-            if let Some(err) = &b.error {
-                left = left.child(
-                    text(err.clone())
-                        .font(type_::LABEL)
-                        .color(p.danger)
-                        .wrap(),
-                );
-            }
-            let right_style = TextStyle::new(12.0, 400.0).mono();
+            let kind_str = b.kind.as_str();
+            let label_str = b.label.as_str();
+            let key_str = b.key.as_str();
+            let exe_str = b.executable.as_deref().unwrap_or("");
+            let hints = [kind_str, label_str, key_str, exe_str];
+            let subtitle = if has_error {
+                b.error.clone().unwrap_or_default()
+            } else {
+                b.executable
+                    .clone()
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or_else(|| b.key.clone())
+            };
+            let refresh_key = format!("backend-refresh-{}", b.key);
+            let refresh_label = format!("Обновить {}", b.label);
             body = body.child(
                 row()
                     .key(format!("backend-{}", b.key))
                     .w_full()
                     .min_h(42.0)
-                    .px(12.0)
+                    .px(10.0)
                     .py(6.0)
-                    .gap(12.0)
+                    .gap(10.0)
                     .center_y()
                     .justify_between()
-                    .radius(radius::MD)
-                    .hover(p.hover)
-                    .child(left)
+                    .radius(6.0)
+                    .hover(p.subtle)
                     .child(
-                        text(format!(
-                            "{} {} · {} {}",
-                            b.models_count,
-                            plural_ru(b.models_count as u64, "модель", "модели", "моделей"),
-                            b.active_sessions,
-                            plural_ru(b.active_sessions as u64, "сессия", "сессии", "сессий"),
-                        ))
-                        .font(right_style)
-                        .color(p.muted)
-                        .align(Align::End),
+                        row()
+                            .gap(10.0)
+                            .center_y()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(brand_badge(p, &hints, 18.0))
+                            .child(
+                                col()
+                                    .gap(1.0)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .child(
+                                        text(b.label.clone())
+                                            .font(TextStyle::new(12.0, 500.0))
+                                            .color(p.text),
+                                    )
+                                    .child(
+                                        text(truncate_chars(&subtitle, 64))
+                                            .font(type_::LABEL)
+                                            .color(if has_error { p.danger } else { p.faint })
+                                            .wrap(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap(14.0)
+                            .center_y()
+                            .child(
+                                text(format!(
+                                    "{} {}",
+                                    b.models_count,
+                                    plural_ru(b.models_count as u64, "модель", "модели", "моделей")
+                                ))
+                                .font(count_style)
+                                .color(p.muted),
+                            )
+                            .child(
+                                text(format!(
+                                    "{} {}",
+                                    b.active_sessions,
+                                    plural_ru(
+                                        b.active_sessions as u64,
+                                        "сессия",
+                                        "сессии",
+                                        "сессий"
+                                    )
+                                ))
+                                .font(count_style)
+                                .color(p.faint),
+                            )
+                            .child(
+                                row()
+                                    .gap(5.0)
+                                    .center_y()
+                                    .child(el().size(6.0, 6.0).radius(3.0).fill(dot).a11y_hidden())
+                                    .child(
+                                        text(state_text)
+                                            .font(type_::LABEL)
+                                            .color(state_color),
+                                    ),
+                            )
+                            .child(
+                                el()
+                                    .key(refresh_key)
+                                    .role("button")
+                                    .label(refresh_label)
+                                    .focusable(true)
+                                    .size(26.0, 26.0)
+                                    .center()
+                                    .radius(5.0)
+                                    .hover(p.subtle)
+                                    .on_press(|s: &mut State| {
+                                        request_status(s);
+                                        request_models(s);
+                                    })
+                                    .child(icon(&crate::icons::REFRESH, 12.0).color(p.faint).a11y_hidden()),
+                            ),
                     ),
             );
         }
     }
     body
-}
-
-// Keep the overview page assembling update panel and backends below the stats.
-pub(crate) fn overview_full(p: Paint, s: &State) -> El {
-    overview_page(p, s)
-        .child(gateway_panel(p, s))
-        .child(backends_panel(p, s))
-        .child(update_panel(p, s))
-        .child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .child(badge(p, "Rune UI", p.accent, p.accent_soft))
-                .child(
-                    text("Экспериментальный интерфейс на Rune. Прокси, настройки, логи и обновления общие с настольным приложением.")
-                        .font(type_::LABEL)
-                        .color(p.faint)
-                        .wrap()
-                        .grow(1.0),
-                ),
-        )
 }

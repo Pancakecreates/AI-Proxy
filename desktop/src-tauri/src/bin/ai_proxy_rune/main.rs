@@ -304,26 +304,20 @@ mod tests {
     }
 
     #[test]
-    fn overview_exposes_proxy_and_update_controls() {
-        let mut state = State::new(None, None, true);
-        state::apply_demo(&mut state);
-        state.tab = Tab::Overview;
-        let rt = runtime(state, (1180.0, 1200.0));
-        assert!(rt.find("proxy-stop").is_some());
-        assert!(rt.find("proxy-restart").is_some());
-        assert!(rt.find("update-check").is_some());
-        assert!(rt.find("update-install").is_some());
-        assert!(rt.find("titlebar-restart-proxy").is_some());
-    }
-
-    #[test]
-    fn overview_exposes_gateway_config_controls() {
+    fn overview_exposes_gateway_configs_and_sidebar_copy_links() {
         let mut state = State::new(None, None, true);
         state::apply_demo(&mut state);
         state.tab = Tab::Overview;
         let rt = runtime(state, (1180.0, 2400.0));
+        assert!(rt.find("overview-refresh").is_some());
+        assert!(rt.find("titlebar-restart-proxy").is_some());
+        assert!(rt.find("backends-accounts").is_some());
+        assert!(rt.find("update-check").is_some());
+        assert!(rt.find("update-install").is_some());
         assert!(rt.find("gw-claude-create").is_some());
         assert!(rt.find("gw-codex-create").is_some());
         assert!(rt.find("gw-opencode-create").is_some());
+        assert!(rt.find("sidebar-copy-anthropic").is_some());
+        assert!(rt.find("sidebar-copy-openai").is_some());
     }
 }

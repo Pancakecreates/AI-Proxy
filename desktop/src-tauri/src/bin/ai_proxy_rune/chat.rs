@@ -4,7 +4,10 @@
 use rune::tok::{radius, type_};
 use rune::{Color, El, col, el, row, text, text_input};
 
-use crate::common::{Btn, badge, button, card_title, empty_state, message_line, page_scroll, panel};
+use crate::common::{
+    Btn, badge, button_with_icon, card_title, empty_state, message_line, page_header, page_scroll,
+    panel,
+};
 use crate::state::{
     State, create_chat_action, delete_chat_action, select_chat_action, send_chat_action,
 };
@@ -81,9 +84,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .justify_between()
                 .gap(8.0)
                 .child(card_title(p, "Чаты", Some("История хранится в SQLite")))
-                .child(button(p, "chat-new", "Новый", Btn::Primary, |s| {
-                    create_chat_action(s)
-                })),
+                .child(button_with_icon(
+                    p,
+                    "chat-new",
+                    "Новый",
+                    Btn::Primary,
+                    Some(&crate::icons::PLUS),
+                    |s| create_chat_action(s),
+                )),
         )
         .child(list_col);
 
@@ -191,9 +199,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .on_edit(|s: &mut State| &mut s.chat_input)
                 .on_submit(|s: &mut State, _tx: &mut rune::Tx| send_chat_action(s)),
         )
-        .child(button(p, "chat-send", send_label, Btn::Primary, |s| {
-            send_chat_action(s)
-        }));
+        .child(button_with_icon(
+            p,
+            "chat-send",
+            send_label,
+            Btn::Primary,
+            Some(&crate::icons::SEND),
+            |s| send_chat_action(s),
+        ));
 
     let right = panel(p)
         .grow(1.0)
@@ -217,5 +230,12 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .child(messages_col)
         .child(composer);
 
-    page_scroll(p).child(row().w_full().gap(14.0).child(left).child(right))
+    page_scroll(p)
+        .child(page_header(
+            p,
+            "Тест-чат",
+            "Проверка моделей и диалогов через локальный прокси. История хранится в SQLite.",
+            vec![],
+        ))
+        .child(row().w_full().gap(14.0).child(left).child(right))
 }

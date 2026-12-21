@@ -4,7 +4,8 @@ use rune::tok::{radius, type_};
 use rune::{Align, Color, El, TextStyle, col, el, row, text, text_input};
 
 use crate::common::{
-    Btn, badge, button, card_title, error_line, page_scroll, panel, segmented, stat_card,
+    Btn, badge, button_with_icon, error_line, page_header, page_scroll, panel, segmented,
+    stat_card,
 };
 use crate::state::{
     LogsTab, State, clear_current_logs, refresh_logs_page, select_logs_tab, set_logs_search,
@@ -119,62 +120,45 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             tx.instant();
         });
 
-    let clear_btn = button(p, "logs-clear", "Очистить", Btn::Danger, |s| {
+    let clear_btn = button_with_icon(p, "logs-clear", "Очистить", Btn::Danger, Some(&crate::icons::TRASH), |s| {
         clear_current_logs(s)
     });
-    let refresh_btn = button(p, "logs-refresh", "Обновить", Btn::Secondary, |s| {
+    let refresh_btn = button_with_icon(p, "logs-refresh", "Обновить", Btn::Secondary, Some(&crate::icons::REFRESH), |s| {
         refresh_logs_page(s)
     });
+    let header = page_header(
+        p,
+        "Логи",
+        "История запросов к локальному прокси, события приложения и расходы за 30 дней.",
+        vec![refresh_btn, clear_btn],
+    );
 
-    let toolbar = panel(p)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .justify_between()
-                .child(card_title(
-                    p,
-                    "Журнал",
-                    Some(match s.logs_tab {
-                        LogsTab::Requests => "История запросов к локальному прокси",
-                        LogsTab::App => "События приложения: HTTP-сервер, роутер, квоты и обновления",
-                    }),
-                ))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(segmented(
-                            p,
-                            "logs-tabs",
-                            92.0,
-                            LOG_TABS,
-                            current,
-                            pick_logs_tab,
-                        ))
-                        .child(refresh_btn)
-                        .child(clear_btn),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(search)
-                .child(
-                    text(if s.busy.logs {
-                        "Загрузка…"
-                    } else {
-                        "Enter — обновить выборку"
-                    })
-                    .font(type_::LABEL)
-                    .color(p.faint),
-                ),
-        );
+    let toolbar = panel(p).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(segmented(
+                p,
+                "logs-tabs",
+                92.0,
+                LOG_TABS,
+                current,
+                pick_logs_tab,
+            ))
+            .child(search)
+            .child(
+                text(if s.busy.logs {
+                    "Загрузка…"
+                } else {
+                    "Enter — обновить выборку"
+                })
+                .font(type_::LABEL)
+                .color(p.faint),
+            ),
+    );
 
-    let mut page = scroll.child(stats).child(toolbar);
+    let mut page = scroll.child(header).child(stats).child(toolbar);
     if let Some(err) = &s.logs_error {
         page = page.child(error_line(p, &format!("Не удалось загрузить журнал: {err}")));
     }

@@ -1,7 +1,7 @@
 //! Shared Rune building blocks styled with the AI-Proxy tokens.
 
 use rune::tok::{motion, radius, type_};
-use rune::{Color, El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
 
 use crate::state::{APP_VERSION, State, check_updates, download_update, install_update};
 use crate::theme::{Paint, card_fill};
@@ -20,10 +20,9 @@ pub(crate) fn panel(p: Paint) -> El {
         .padding(16.0)
         .gap(12.0)
         .fill(card_fill(p))
-        .radius(radius::LG)
+        .radius(8.0)
         .border(p.hair, p.border)
-        .shadow(1.0, 2.0, p.shadow)
-        .shadow(8.0, 24.0, p.shadow_soft)
+        .shadow(0.0, 4.0, p.shadow_soft)
 }
 
 pub(crate) fn page_scroll(p: Paint) -> El {
@@ -33,11 +32,39 @@ pub(crate) fn page_scroll(p: Paint) -> El {
         .w_full()
         .scroll(ScrollSpec::default())
         .px(24.0)
-        .pt(4.0)
-        .pb(24.0)
-        .gap(16.0)
-        .clip_fade(0.0, 8.0, 0.0, 16.0)
+        .pt(22.0)
+        .pb(32.0)
+        .gap(18.0)
+        .clip_fade(0.0, 8.0, 0.0, 18.0)
         .fill(p.bg)
+}
+
+pub(crate) fn page_header(
+    p: Paint,
+    title: &str,
+    description: &str,
+    actions: Vec<El>,
+) -> El {
+    let title_style = TextStyle::new(17.0, 600.0);
+    row()
+        .key("page-header")
+        .w_full()
+        .gap(12.0)
+        .justify_between()
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(title.to_string()).font(title_style).color(p.text))
+                .child(
+                    text(description.to_string())
+                        .font(type_::LABEL)
+                        .color(p.muted)
+                        .wrap(),
+                ),
+        )
+        .child(row().gap(8.0).center_y().children(actions))
 }
 
 pub(crate) fn card_title(p: Paint, title: &str, subtitle: Option<&str>) -> El {
@@ -56,34 +83,67 @@ pub(crate) fn button(
     style: Btn,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
+    button_with_icon(p, key, label, style, None, on_press)
+}
+
+pub(crate) fn button_with_icon(
+    p: Paint,
+    key: &'static str,
+    label: impl Into<String>,
+    style: Btn,
+    leading: Option<&'static Icon>,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
     let label = label.into();
-    let (fill, hover, fg, border) = match style {
-        Btn::Primary => (p.accent, p.accent.alpha(0.86), p.accent_fg, p.accent),
-        Btn::Secondary => (p.subtle, p.hover, p.text, p.border_strong),
-        Btn::Danger => (p.danger_soft, p.danger.alpha(0.22), p.danger, p.danger.alpha(0.35)),
-        Btn::Ghost => (Color::TRANSPARENT, p.hover, p.muted, Color::TRANSPARENT),
+    let (fill, hover, fg) = match style {
+        Btn::Primary => (p.accent, p.accent.alpha(0.90), p.accent_fg),
+        Btn::Secondary => (p.subtle, p.hover, p.text),
+        Btn::Danger => (Color::TRANSPARENT, p.danger_soft, p.danger),
+        Btn::Ghost => (Color::TRANSPARENT, p.subtle, p.muted),
     };
-    el()
+    let mut btn = el()
         .key(key)
         .role("button")
         .label(label.clone())
         .focusable(true)
-        .h(32.0)
-        .px(12.0)
-        .center()
-        .radius(radius::MD)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
         .fill(fill)
-        .border(p.hair, border)
         .hover(hover)
-        .press(p.hover)
+        .on_press(on_press);
+    if let Some(ic) = leading {
+        btn = btn.child(icon(ic, 12.0).color(fg).a11y_hidden());
+    }
+    btn.child(
+        text(label)
+            .key("label")
+            .font(type_::LABEL)
+            .color(fg)
+            .a11y_hidden(),
+    )
+}
+
+pub(crate) fn icon_button(
+    p: Paint,
+    key: &'static str,
+    label: &'static str,
+    ic: &'static Icon,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(26.0, 26.0)
+        .center()
+        .radius(5.0)
+        .hover(p.subtle)
         .on_press(on_press)
-        .child(
-            text(label)
-                .key("label")
-                .font(type_::LABEL)
-                .color(fg)
-                .a11y_hidden(),
-        )
+        .child(icon(ic, 12.0).color(p.faint).a11y_hidden())
 }
 
 pub(crate) fn badge(_p: Paint, label: impl Into<String>, fg: Color, bg: Color) -> El {
@@ -263,36 +323,13 @@ pub(crate) fn stat_card(
         .fill(card_fill(p))
         .radius(radius::LG)
         .border(p.hair, p.border)
+        .shadow(0.0, 4.0, p.shadow_soft)
         .child(text(label.to_string()).font(type_::SECTION).color(p.muted))
         .child(text(value.into()).font(big).color(p.text));
     if let Some(hint) = hint {
         column = column.child(text(hint).font(type_::LABEL).color(p.faint));
     }
     column
-}
-
-pub(crate) fn kv_row(p: Paint, key: &'static str, label: &str, value: &str, mono: bool) -> El {
-    let style = if mono { type_::BODY.mono() } else { type_::BODY };
-    row()
-        .key(key)
-        .w_full()
-        .min_h(34.0)
-        .px(4.0)
-        .center_y()
-        .gap(12.0)
-        .child(
-            text(label.to_string())
-                .w(96.0)
-                .font(type_::LABEL)
-                .color(p.faint),
-        )
-        .child(
-            text(value.to_string())
-                .grow(1.0)
-                .font(style)
-                .color(p.text)
-                .wrap(),
-        )
 }
 
 pub(crate) fn message_line(p: Paint, error: bool, message: &str) -> El {

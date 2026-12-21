@@ -4,8 +4,10 @@ use rune::tok::{radius, type_};
 use rune::{El, col, el, row, text};
 
 use crate::common::{
-    Btn, badge, button, card_title, empty_state, message_line, page_scroll, panel,
+    Btn, badge, button_with_icon, card_title, empty_state, message_line, page_header, page_scroll,
+    panel,
 };
+use crate::icons::brand_badge;
 use crate::state::{State, refresh_accounts_page};
 use crate::theme::{Paint, truncate_chars};
 
@@ -15,15 +17,16 @@ fn runtime_row(p: Paint, name: &str, path: Option<&str>) -> El {
         .w_full()
         .px(12.0)
         .py(9.0)
-        .gap(12.0)
+        .gap(10.0)
         .center_y()
-        .radius(radius::MD)
+        .radius(6.0)
         .fill(p.subtle)
         .border(p.hair, p.border)
+        .child(brand_badge(p, &[name], 18.0))
         .child(
             el()
-                .size(8.0, 8.0)
-                .radius(4.0)
+                .size(6.0, 6.0)
+                .radius(3.0)
                 .fill(if found { p.success } else { p.faint })
                 .a11y_hidden(),
         )
@@ -58,22 +61,22 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         "Обновить"
     };
 
-    let header = panel(p)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(12.0)
-                .child(card_title(
-                    p,
-                    "Аккаунты и CLI",
-                    Some("Локальные CLI-рантаймы, авторизация и текущие лимиты провайдеров"),
-                ))
-                .child(button(p, "accounts-refresh", refresh_label, Btn::Ghost, |s| {
-                    refresh_accounts_page(s)
-                })),
-        )
+    let header = col()
+        .w_full()
+        .gap(6.0)
+        .child(page_header(
+            p,
+            "Аккаунты и CLI",
+            "Локальные CLI-рантаймы, авторизация и текущие лимиты провайдеров.",
+            vec![button_with_icon(
+                p,
+                "accounts-refresh",
+                refresh_label,
+                Btn::Secondary,
+                Some(&crate::icons::REFRESH),
+                |s| refresh_accounts_page(s),
+            )],
+        ))
         .children(s.accounts_error.as_ref().map(|err| message_line(p, true, err)));
 
     let runtimes_panel = panel(p)
