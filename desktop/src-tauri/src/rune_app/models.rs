@@ -66,13 +66,15 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .key("models-search")
         .label("Поиск по моделям")
         .placeholder("Поиск по названию, id или бэкенду…", p.faint)
+        .single_line()
         .color(p.text)
         .grow(1.0)
         .h(34.0)
         .padding(9.0)
         .radius(radius::MD)
         .fill(p.subtle)
-        .border(p.hair, p.border);
+        .border(p.hair, p.border)
+        .on_edit(|s: &mut State| &mut s.model_search);
 
     let filter_panel = panel(p).child(
         row()

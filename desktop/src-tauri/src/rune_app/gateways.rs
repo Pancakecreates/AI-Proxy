@@ -5,7 +5,7 @@ use rune::{El, TextStyle, col, el, icon, row, text};
 
 use crate::common::{Btn, button, message_line};
 use crate::icons::{CHECK, COPY, brand_badge};
-use crate::state::{State, write_gateway_action};
+use crate::state::{State, regenerate_api_key_action, write_gateway_action};
 use crate::theme::{Paint, card_fill, truncate_chars};
 
 struct GatewayCard {
@@ -195,7 +195,43 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
         create_key: "gw-opencode-create",
     };
 
-    let mut section = col().key("gateway-panel").w_full().gap(8.0).child(
+    let regen_label = if s.confirm_regenerate_key {
+        "Нажмите ещё раз"
+    } else {
+        "Перегенерировать токен"
+    };
+    let token_bar = row()
+        .key("gateway-token-bar")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(text("API-токен").font(type_::LABEL).color(p.faint))
+                .child(
+                    text(preview_token.clone())
+                        .font(type_::BODY.mono())
+                        .color(p.text),
+                ),
+        )
+        .child(button(
+            p,
+            "gw-regenerate-token",
+            regen_label,
+            Btn::Secondary,
+            |s| {
+                if s.confirm_regenerate_key {
+                    regenerate_api_key_action(s);
+                } else {
+                    s.confirm_regenerate_key = true;
+                }
+            },
+        ));
+
+    let mut section = col().key("gateway-panel").w_full().gap(8.0).child(token_bar).child(
         row()
             .key("gateway-grid")
             .w_full()

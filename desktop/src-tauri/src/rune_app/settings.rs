@@ -40,6 +40,7 @@ fn field(p: Paint, label: &str, control: El) -> El {
 
 fn input_base(p: Paint, field: El) -> El {
     field
+        .single_line()
         .color(p.text)
         .grow(1.0)
         .h(34.0)
@@ -235,8 +236,15 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     // --- API key ------------------------------------------------------------
     let key_label = if s.busy.regenerating_key {
         "Генерация…"
+    } else if s.confirm_regenerate_key {
+        "Нажмите ещё раз"
     } else {
         "Перегенерировать"
+    };
+    let key_hint = if s.confirm_regenerate_key {
+        "Старый ключ перестанет работать сразу после следующего нажатия."
+    } else {
+        "Старый ключ перестанет работать сразу после генерации нового."
     };
     let security = panel(p)
         .child(card_title(
@@ -261,9 +269,13 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                                 .color(p.text),
                         )
                         .child(
-                            text("Старый ключ перестанет работать сразу после генерации нового.")
+                            text(key_hint)
                                 .font(type_::LABEL)
-                                .color(p.faint)
+                                .color(if s.confirm_regenerate_key {
+                                    p.danger
+                                } else {
+                                    p.faint
+                                })
                                 .wrap(),
                         ),
                 )
@@ -272,7 +284,13 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     "regenerate-key",
                     key_label,
                     Btn::Danger,
-                    |s| regenerate_api_key_action(s),
+                    |s| {
+                        if s.confirm_regenerate_key {
+                            regenerate_api_key_action(s);
+                        } else {
+                            s.confirm_regenerate_key = true;
+                        }
+                    },
                 )),
         );
 

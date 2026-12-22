@@ -5,7 +5,7 @@ use ai_proxy_desktop_lib::facade::{
     BackendModelEntry, ChatMessageRecord, ChatSummary, DetectedRuntimes, Facade,
     ProxyRuntimeStatus, QuotaWindowInfo, RequestLogEntry, UpdateDownloadState, UsageSummary,
 };
-use rune::{Latest, TextEdit, Tx, Waker};
+use rune::{CloseResponse, Latest, TextEdit, Tx, Waker};
 use std::time::Duration;
 
 pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -78,6 +78,12 @@ pub(crate) struct DownloadRequest {
     pub version: String,
 }
 
+#[derive(Default)]
+pub(crate) struct TrayPopupState {
+    pub open: bool,
+    pub auto_download_update: bool,
+}
+
 pub(crate) struct ChatSnapshot {
     pub chats: Vec<ChatSummary>,
     pub active_chat_id: Option<String>,
@@ -86,7 +92,10 @@ pub(crate) struct ChatSnapshot {
 
 pub(crate) struct State {
     pub facade: Option<std::sync::Arc<Facade>>,
+    pub main_handle: Option<rune::AppHandle<State>>,
     pub headless: bool,
+    pub shutting_down: bool,
+    pub tray_popup: TrayPopupState,
     pub fatal_error: Option<String>,
     pub tab: Tab,
     pub logs_tab: LogsTab,
@@ -100,6 +109,9 @@ pub(crate) struct State {
     pub log_search: TextEdit,
     pub chat_input: TextEdit,
     pub autostart_enabled: bool,
+    pub confirm_regenerate_key: bool,
+    pub confirm_clear_logs: bool,
+    pub confirm_delete_chat: Option<String>,
     pub copied_link: Option<&'static str>,
     pub gateway_busy: Option<&'static str>,
     pub gateway_message: Option<(bool, String)>,
@@ -157,7 +169,10 @@ impl State {
         let draft = settings.clone();
         Self {
             facade,
+            main_handle: None,
             headless,
+            shutting_down: false,
+            tray_popup: TrayPopupState::default(),
             fatal_error,
             tab: Tab::Overview,
             logs_tab: LogsTab::Requests,
@@ -168,6 +183,9 @@ impl State {
             log_search: TextEdit::new(""),
             chat_input: TextEdit::new(""),
             autostart_enabled: !headless && Facade::autostart_enabled(),
+            confirm_regenerate_key: false,
+            confirm_clear_logs: false,
+            confirm_delete_chat: None,
             copied_link: None,
             gateway_busy: None,
             gateway_message: None,
@@ -660,6 +678,107 @@ pub(crate) fn toggle_proxy(s: &mut State) {
     }
 }
 
+pub(crate) fn shutdown_once(s: &mut State) {
+    if s.shutting_down {
+        return;
+    }
+    s.shutting_down = true;
+    if let Some(f) = &s.facade {
+        f.shutdown();
+    }
+}
+
+pub(crate) fn quit_gracefully(s: &mut State, tx: &mut Tx) {
+    shutdown_once(s);
+    tx.quit();
+}
+
+pub(crate) fn close_main_window(s: &mut State, tx: &mut Tx) {
+    if s.settings.minimize_to_tray {
+        tx.close_window();
+    } else {
+        quit_gracefully(s, tx);
+    }
+}
+
+pub(crate) fn on_close_request(s: &mut State, tx: &mut Tx) -> CloseResponse {
+    if !s.settings.minimize_to_tray {
+        tx.quit();
+    }
+    CloseResponse::Close
+}
+
+pub(crate) fn on_quit(s: &mut State, _tx: &mut Tx) {
+    shutdown_once(s);
+}
+
+pub(crate) fn close_tray_popup(s: &mut State, tx: &mut Tx) {
+    s.tray_popup.open = false;
+    s.tray_popup.auto_download_update = false;
+    let keep_download = s
+        .update_download
+        .as_ref()
+        .is_some_and(|dl| dl.ready || dl.downloading || s.busy.update_download);
+    if !keep_download {
+        s.update_error = None;
+        s.update_message = None;
+    }
+    tx.close_window();
+}
+
+pub(crate) fn open_tray_popup(
+    s: &mut State,
+    popup: &rune::WindowHandle,
+    tray_rect: Option<[i32; 4]>,
+) {
+    s.tray_popup.open = true;
+    s.tray_popup.auto_download_update = false;
+    if let Some(f) = &s.facade {
+        if let Some(dl) = f.get_update_download_state() {
+            s.update_download = Some(dl);
+        }
+    }
+    request_status(s);
+    request_models(s);
+
+    let displays = rune::displays();
+    let display = tray_rect
+        .and_then(|[x, y, w, h]| {
+            let cx = x + w / 2;
+            let cy = y + h / 2;
+            displays.iter().find(|d| {
+                let (dx, dy) = d.position;
+                cx >= dx
+                    && cx < dx + d.size.0 as i32
+                    && cy >= dy
+                    && cy < dy + d.size.1 as i32
+            })
+        })
+        .or_else(|| displays.iter().find(|d| d.primary))
+        .or_else(|| displays.first());
+    let (work_area, scale) = match display {
+        Some(d) => {
+            let ((x, y), (w, h)) = d.work_area();
+            ([x, y, w as i32, h as i32], d.scale.max(0.5) as f32)
+        }
+        None => ([0, 0, 1920, 1080], 1.0),
+    };
+    let popup_size = (
+        (crate::tray_popup::POPUP_WIDTH * scale).round() as i32,
+        (crate::tray_popup::POPUP_HEIGHT * scale).round() as i32,
+    );
+    let (px, py) = crate::tray_popup::popup_position(tray_rect, popup_size, work_area);
+    popup.resize_instant((crate::tray_popup::POPUP_WIDTH, crate::tray_popup::POPUP_HEIGHT));
+    popup.set_position((px, py));
+    popup.open();
+    popup.focus();
+}
+
+pub(crate) fn check_updates_from_tray(s: &mut State) {
+    s.tray_popup.auto_download_update = true;
+    check_updates(s);
+}
+
 pub(crate) fn cycle_theme(s: &mut State) {
     let next = match s.settings.theme.as_str() {
         "auto" => "dark",
@@ -772,6 +891,7 @@ pub(crate) fn select_chat_action(s: &mut State, chat_id: String) {
 }
 
 pub(crate) fn delete_chat_action(s: &mut State, chat_id: String) {
+    s.confirm_delete_chat = None;
     let Some(f) = &s.facade else { return };
     if let Err(err) = f.delete_chat(&chat_id) {
         s.chat_error = Some(err);
@@ -899,6 +1019,7 @@ pub(crate) fn reset_settings_draft(s: &mut State) {
 }
 
 pub(crate) fn regenerate_api_key_action(s: &mut State) {
+    s.confirm_regenerate_key = false;
     if s.busy.regenerating_key {
         return;
     }
@@ -968,6 +1089,7 @@ pub(crate) fn install_update(s: &mut State) {
 }
 
 pub(crate) fn clear_current_logs(s: &mut State) {
+    s.confirm_clear_logs = false;
     let Some(f) = &s.facade else { return };
     let kind = if s.logs_tab == LogsTab::Requests {
         "requests"
@@ -1207,6 +1329,7 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
 
     if let Some(res) = s.latest_update_check.take() {
         s.busy.update_check = false;
+        let auto_download = std::mem::take(&mut s.tray_popup.auto_download_update);
         match res {
             Ok(info) => {
                 if !info.has_update {
@@ -1226,7 +1349,11 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                     }
                 }
                 s.update_error = None;
+                let has_update = info.has_update;
                 s.update_info = Some(info);
+                if auto_download && has_update {
+                    download_update(s);
+                }
             }
             Err(err) => s.update_error = Some(err),
         }
@@ -1258,9 +1385,7 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
             Ok((message, should_restart)) => {
                 s.update_message = Some(message);
                 if should_restart {
-                    if let Some(f) = &s.facade {
-                        f.shutdown();
-                    }
+                    shutdown_once(s);
                     std::process::exit(0);
                 }
             }

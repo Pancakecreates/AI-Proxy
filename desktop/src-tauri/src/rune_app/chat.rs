@@ -23,6 +23,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     } else {
         for c in &s.chats {
             let selected = s.active_chat_id.as_deref() == Some(c.id.as_str());
+            let confirming_delete = s.confirm_delete_chat.as_deref() == Some(c.id.as_str());
             let cid = c.id.clone();
             let cid_del = c.id.clone();
             list_col = list_col.child(
@@ -62,14 +63,34 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                         el()
                             .key(format!("chat-del-{}", c.id))
                             .role("button")
-                            .label("Удалить чат")
+                            .label(if confirming_delete {
+                                "Подтвердить удаление чата"
+                            } else {
+                                "Удалить чат"
+                            })
+                            .checked(confirming_delete)
                             .focusable(true)
                             .size(24.0, 24.0)
                             .radius(radius::SM)
                             .center()
+                            .fill(if confirming_delete {
+                                p.danger_soft
+                            } else {
+                                Color::TRANSPARENT
+                            })
                             .hover(p.danger_soft)
-                            .on_press(move |s: &mut State| delete_chat_action(s, cid_del.clone()))
-                            .child(rune::icon(&crate::icons::TRASH, 12.0).color(p.faint).a11y_hidden()),
+                            .on_press(move |s: &mut State| {
+                                if s.confirm_delete_chat.as_deref() == Some(cid_del.as_str()) {
+                                    delete_chat_action(s, cid_del.clone());
+                                } else {
+                                    s.confirm_delete_chat = Some(cid_del.clone());
+                                }
+                            })
+                            .child(
+                                rune::icon(&crate::icons::TRASH, 12.0)
+                                    .color(if confirming_delete { p.danger } else { p.faint })
+                                    .a11y_hidden(),
+                            ),
                     ),
             );
         }
@@ -191,7 +212,8 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .placeholder("Напишите тестовый запрос…", p.faint)
                 .color(p.text)
                 .grow(1.0)
-                .h(38.0)
+                .min_h(40.0)
+                .max_h(140.0)
                 .padding(10.0)
                 .radius(radius::MD)
                 .fill(p.subtle)

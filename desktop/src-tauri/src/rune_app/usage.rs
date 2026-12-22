@@ -3,7 +3,7 @@
 
 use ai_proxy_desktop_lib::facade::UsageBucket;
 use rune::tok::{radius, type_};
-use rune::{El, col, el, row, text};
+use rune::{El, GridTrack, col, el, row, text};
 
 use crate::common::{
     Btn, button_with_icon, card_title, empty_state, page_header, page_scroll, panel, stat_card,
@@ -129,10 +129,15 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         )],
     );
 
-    let stats = row()
+    let stats = el()
         .w_full()
         .gap(12.0)
-        .auto_fill_columns(230.0)
+        .grid_columns(&[
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+        ])
         .child(stat_card(
             p,
             "usage-stat-req",

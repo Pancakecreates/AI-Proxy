@@ -1,7 +1,7 @@
 //! Root layout: titlebar, sidebar and the Overview page.
 
 use rune::tok::type_;
-use rune::{Color, Cursor, Cx, El, TextStyle, col, el, icon, row, text, Tx};
+use rune::{Color, Cursor, Cx, El, GridTrack, TextStyle, col, el, icon, row, text, Tx};
 
 use crate::common::{
     Btn, button_with_icon, card_title, icon_button, message_line, page_header, page_scroll, panel,
@@ -94,7 +94,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                 row()
                     .key("titlebar-update-ready")
                     .role("button")
-                    .label("Перезапустить и обновить")
+                    .label("Обновить")
                     .focusable(true)
                     .h(26.0)
                     .px(8.0)
@@ -105,7 +105,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                     .hover(p.accent.alpha(0.90))
                     .on_press(|s: &mut State| install_update(s))
                     .child(icon(&crate::icons::RESTORE, 12.0).color(p.accent_fg).a11y_hidden())
-                    .child(text("Перезапустить").font(type_::LABEL).color(p.accent_fg).a11y_hidden()),
+                    .child(text("Обновить").font(type_::LABEL).color(p.accent_fg).a11y_hidden()),
             );
         } else if dl.downloading {
             right = right.child(
@@ -227,7 +227,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                 .h_full()
                 .center()
                 .hover(Color::srgb(0xc42b1c))
-                .on_press(|_s: &mut State, tx: &mut Tx| tx.close_window())
+                .on_press(|s: &mut State, tx: &mut Tx| crate::state::close_main_window(s, tx))
                 .child(icon(&crate::icons::CLOSE, 13.0).color(p.muted).a11y_hidden()),
         );
 
@@ -546,11 +546,16 @@ fn overview_stats(p: Paint, s: &State) -> El {
     let output = u.map(|u| u.total_output_tokens).unwrap_or(0);
     let cache = u.map(|u| u.total_cache_read_tokens).unwrap_or(0);
 
-    row()
+    el()
         .key("overview-stats")
         .w_full()
         .gap(p.hair)
-        .auto_fill_columns(230.0)
+        .grid_columns(&[
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+        ])
         .fill(p.border)
         .radius(8.0)
         .border(p.hair, p.border)

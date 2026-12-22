@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use ai_proxy_desktop_lib::facade::{AppLogEntry, RequestLogEntry};
 use rune::tok::{radius, type_};
-use rune::{Align, Color, El, GrowthSpec, TextStyle, col, el, row, text, text_input};
+use rune::{Align, Color, El, GrowthSpec, GridTrack, TextStyle, col, el, row, text, text_input};
 
 use crate::common::{
     Btn, badge, button_with_icon, error_line, page_header, page_scroll, panel, segmented,
@@ -50,11 +50,16 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
 
     // --- Usage summary ------------------------------------------------------
     let u = s.usage.as_ref();
-    let stats = row()
+    let stats = el()
         .key("usage-stats")
         .w_full()
         .gap(12.0)
-        .auto_fill_columns(230.0)
+        .grid_columns(&[
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+            GridTrack::fr(1.0),
+        ])
         .child(stat_card(
             p,
             "usage-requests",
@@ -112,6 +117,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .key("logs-search")
         .label("Поиск по журналу")
         .placeholder("Поиск по модели, пути или тексту…", p.faint)
+        .single_line()
         .color(p.text)
         .grow(1.0)
         .h(34.0)
@@ -119,13 +125,23 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .radius(radius::MD)
         .fill(p.subtle)
         .border(p.hair, p.border)
+        .on_edit(|s: &mut State| &mut s.log_search)
         .on_submit(|s: &mut State, tx: &mut rune::Tx| {
             set_logs_search(s);
             tx.instant();
         });
 
-    let clear_btn = button_with_icon(p, "logs-clear", "Очистить", Btn::Danger, Some(&crate::icons::TRASH), |s| {
-        clear_current_logs(s)
+    let clear_label = if s.confirm_clear_logs {
+        "Нажмите ещё раз"
+    } else {
+        "Очистить"
+    };
+    let clear_btn = button_with_icon(p, "logs-clear", clear_label, Btn::Danger, Some(&crate::icons::TRASH), |s| {
+        if s.confirm_clear_logs {
+            clear_current_logs(s);
+        } else {
+            s.confirm_clear_logs = true;
+        }
     });
     let refresh_btn = button_with_icon(p, "logs-refresh", "Обновить", Btn::Secondary, Some(&crate::icons::REFRESH), |s| {
         refresh_logs_page(s)

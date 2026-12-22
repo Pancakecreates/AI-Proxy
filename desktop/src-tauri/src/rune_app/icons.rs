@@ -68,6 +68,12 @@ pub static REFRESH: Icon = Icon {
     body: r#"<path d="M13 8A5 5 0 1 1 11.5 4.4L13 5.8M13 2.5V5.8H9.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+pub static POWER: Icon = Icon {
+    name: "ai-proxy-power",
+    view: 16.0,
+    body: r#"<path d="M8 2.2V7.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.9 4.4A4.3 4.3 0 1 0 11.1 4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
 pub static SUN: Icon = Icon {
     name: "ai-proxy-sun",
     view: 16.0,

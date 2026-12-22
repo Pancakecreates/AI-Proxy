@@ -3,7 +3,7 @@
 use rune::tok::{motion, radius, type_};
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
 
-use crate::state::{APP_VERSION, State, check_updates, download_update, install_update};
+use crate::state::{State, check_updates, download_update, install_update};
 use crate::theme::{Paint, card_fill};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -321,10 +321,21 @@ pub(crate) fn stat_cell(
         .padding(14.0)
         .gap(4.0)
         .fill(card_fill(p))
-        .child(text(label.to_string()).font(type_::SECTION).color(p.muted))
-        .child(text(value.into()).font(big).color(p.text));
+        .child(
+            text(label.to_string())
+                .font(type_::SECTION)
+                .color(p.muted)
+                .wrap(),
+        )
+        .child(text(value.into()).font(big).color(p.text).wrap());
     if let Some(hint) = hint {
-        column = column.child(text(hint).font(type_::LABEL).color(p.faint));
+        column = column.child(
+            text(hint)
+                .font(type_::LABEL)
+                .color(p.faint)
+                .wrap()
+                .min_w(0.0),
+        );
     }
     column
 }
@@ -428,12 +439,9 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
             }
             block = block.child(title_row);
             block = block.child(
-                text(format!(
-                    "Текущая версия {} · {}",
-                    APP_VERSION, info.current_version
-                ))
-                .font(type_::LABEL)
-                .color(p.muted),
+                text(format!("Текущая версия {}", info.current_version))
+                    .font(type_::LABEL)
+                    .color(p.muted),
             );
             if !info.release_notes.trim().is_empty() {
                 block = block.child(
