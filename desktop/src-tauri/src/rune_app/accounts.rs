@@ -226,9 +226,13 @@ fn quota_bars(p: Paint, report: &AccountQuotaReport) -> El {
                             .min_w(0.0),
                     )
                     .child(
-                        text(format!("Осталось {:.0}%", w.remaining_percent))
-                            .font(type_::MONO_CAPTION)
-                            .color(p.text),
+                        text(if p.lang == crate::i18n::Lang::En {
+                            format!("Remaining {:.0}%", w.remaining_percent)
+                        } else {
+                            format!("Осталось {:.0}%", w.remaining_percent)
+                        })
+                        .font(type_::MONO_CAPTION)
+                        .color(p.text),
                     ),
             )
             .child(
@@ -247,8 +251,13 @@ fn quota_bars(p: Paint, report: &AccountQuotaReport) -> El {
                     .child(el().grow(((1.0 - pct) * 100.0).max(0.0)).h_full()),
             );
         if let Some(reset) = &w.resets_at {
+            let reset_label = if p.lang == crate::i18n::Lang::En {
+                format!("Resets: {}", crate::theme::short_time(reset))
+            } else {
+                format!("Сброс: {}", crate::theme::short_time(reset))
+            };
             win = win.child(
-                text(format!("Сброс: {}", crate::theme::short_time(reset)))
+                text(reset_label)
                     .font(type_::LABEL)
                     .color(p.faint),
             );
@@ -312,11 +321,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .as_ref()
                 .map(|(ok, msg)| message_line(p, !*ok, msg)),
         )
-        .children(
-            s.accounts_error
-                .as_ref()
-                .map(|err| message_line(p, true, &format!("Не удалось получить данные: {err}"))),
-        );
+        .children(s.accounts_error.as_ref().map(|err| {
+            let msg = if p.lang == crate::i18n::Lang::En {
+                format!("Failed to load data: {err}")
+            } else {
+                format!("Не удалось получить данные: {err}")
+            };
+            message_line(p, true, &msg)
+        }));
 
     // --- Providers and managed accounts -----------------------------------
     let mut providers_col = col().w_full().gap(0.0);
@@ -391,7 +403,11 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         let switch = el()
             .key(format!("provider-toggle-{}", info.key))
             .role("switch")
-            .label(format!("Включить провайдера {}", info.label))
+            .label(if p.lang == crate::i18n::Lang::En {
+                format!("Enable provider {}", info.label)
+            } else {
+                format!("Включить провайдера {}", info.label)
+            })
             .checked(enabled)
             .focusable(true)
             .size(38.0, 22.0)
@@ -816,7 +832,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     None => "Статус входа неизвестен".to_string(),
                 };
                 card = card.child(
-                    text(label)
+                    text(crate::i18n::tr(p, &label))
                         .font(type_::LABEL)
                         .color(if st.signed_in == Some(false) {
                             p.warning
@@ -1244,8 +1260,13 @@ fn runtime_row(p: Paint, name: &str, path: Option<&str>) -> El {
         )
         .child(
             text(
-                path.map(|s| truncate_chars(s, 72))
-                    .unwrap_or_else(|| "Не найден".to_string()),
+                path.map(|s| truncate_chars(s, 72)).unwrap_or_else(|| {
+                    if p.lang == crate::i18n::Lang::En {
+                        "Not found".to_string()
+                    } else {
+                        "Не найден".to_string()
+                    }
+                }),
             )
             .grow(1.0)
             .min_w(0.0)

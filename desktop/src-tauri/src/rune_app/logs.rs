@@ -247,14 +247,15 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         }
         toolbar_row = toolbar_row.child(levels);
     }
+    let toolbar_hint = if s.busy.logs {
+        "Загрузка…"
+    } else if s.logs_tab == LogsTab::Requests {
+        "Enter — обновить выборку"
+    } else {
+        "Автообновление каждые 5 с"
+    };
     toolbar_row = toolbar_row.child(
-        text(if s.busy.logs {
-            "Загрузка…"
-        } else if s.logs_tab == LogsTab::Requests {
-            "Enter — обновить выборку"
-        } else {
-            "Автообновление каждые 5 с"
-        })
+        text(crate::i18n::tr(p, toolbar_hint))
         .font(type_::LABEL)
         .color(p.faint),
     );
@@ -262,7 +263,12 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
 
     let mut page = scroll.child(header).child(stats).child(toolbar);
     if let Some(err) = &s.logs_error {
-        page = page.child(error_line(p, &format!("Не удалось загрузить журнал: {err}")));
+        let msg = if p.lang == crate::i18n::Lang::En {
+            format!("Failed to load logs: {err}")
+        } else {
+            format!("Не удалось загрузить журнал: {err}")
+        };
+        page = page.child(error_line(p, &msg));
     }
 
     let mut list = panel(p);
@@ -298,14 +304,15 @@ fn request_log_rows(p: Paint, s: &State, list: El) -> El {
         .collect();
 
     if indexes.is_empty() {
+        let msg = if s.busy.logs {
+            "Загружаем историю запросов…"
+        } else if query.is_empty() {
+            "Запросов пока нет. Запустите прокси и отправьте первый запрос из клиента."
+        } else {
+            "По этому запросу записей нет."
+        };
         return list.child(
-            text(if s.busy.logs {
-                "Загружаем историю запросов…"
-            } else if query.is_empty() {
-                "Запросов пока нет. Запустите прокси и отправьте первый запрос из клиента."
-            } else {
-                "По этому запросу записей нет."
-            })
+            text(crate::i18n::tr(p, msg))
             .key("request-logs-empty")
             .font(type_::BODY)
             .color(p.muted)
@@ -347,17 +354,19 @@ fn request_log_rows(p: Paint, s: &State, list: El) -> El {
 }
 
 fn detail_item(p: Paint, label: &str, value: &str) -> El {
+    let label = crate::i18n::tr(p, label).into_owned();
+    let value = crate::i18n::tr(p, value).into_owned();
     col()
         .gap(1.0)
         .min_w(120.0)
         .max_w(300.0)
         .child(
-            text(label.to_string())
+            text(label)
                 .font(type_::LABEL)
                 .color(p.faint),
         )
         .child(
-            text(value.to_string())
+            text(value)
                 .font(type_::MONO_CAPTION)
                 .color(p.text)
                 .wrap(),
@@ -365,11 +374,12 @@ fn detail_item(p: Paint, label: &str, value: &str) -> El {
 }
 
 fn preview_block(p: Paint, label: &str, body: &str) -> El {
+    let label = crate::i18n::tr(p, label).into_owned();
     col()
         .w_full()
         .gap(3.0)
         .child(
-            text(label.to_string())
+            text(label)
                 .font(type_::LABEL)
                 .color(p.faint),
         )
@@ -455,8 +465,13 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
         );
     }
     if r.resolved_model.is_some() && r.resolved_model.as_deref() != Some(r.model.as_str()) {
+        let requested = if p.lang == crate::i18n::Lang::En {
+            format!("Requested: {}", r.model)
+        } else {
+            format!("Запрошено: {}", r.model)
+        };
         left = left.child(
-            text(format!("Запрошено: {}", r.model))
+            text(requested)
                 .font(type_::MONO_CAPTION)
                 .color(p.faint),
         );
@@ -469,9 +484,10 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
             .align(Align::End),
     );
     if r.input_tokens > 0 || r.output_tokens > 0 {
+        let tok = if p.lang == crate::i18n::Lang::En { "tok." } else { "ток." };
         right = right.child(
             text(format!(
-                "{} → {} ток.",
+                "{} → {} {tok}",
                 fmt_count(r.input_tokens),
                 fmt_count(r.output_tokens)
             ))
@@ -510,16 +526,26 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
         .child(right);
 
     let request_id = r.id;
-    let mut block = col()
-        .key(format!("request-{}", r.id))
-        .w_full()
-        .role("button")
-        .label(format!(
+    let row_label = if p.lang == crate::i18n::Lang::En {
+        format!(
+            "Request {} {} {}",
+            r.status,
+            r.resolved_model.as_deref().unwrap_or(&r.model),
+            if expanded { "collapse" } else { "details" }
+        )
+    } else {
+        format!(
             "Запрос {} {} {}",
             r.status,
             r.resolved_model.as_deref().unwrap_or(&r.model),
             if expanded { "свернуть" } else { "подробнее" }
-        ))
+        )
+    };
+    let mut block = col()
+        .key(format!("request-{}", r.id))
+        .w_full()
+        .role("button")
+        .label(row_label)
         .checked(expanded)
         .focusable(true)
         .on_press(move |s: &mut State| {
@@ -644,14 +670,15 @@ fn app_log_rows(p: Paint, s: &State, list: El) -> El {
         })
         .collect();
     if indexes.is_empty() {
+        let msg = if s.busy.logs {
+            "Загружаем журнал приложения…"
+        } else if query.is_empty() {
+            "Событий пока нет."
+        } else {
+            "По этому запросу записей нет."
+        };
         return list.child(
-            text(if s.busy.logs {
-                "Загружаем журнал приложения…"
-            } else if query.is_empty() {
-                "Событий пока нет."
-            } else {
-                "По этому запросу записей нет."
-            })
+            text(crate::i18n::tr(p, msg))
             .key("app-logs-empty")
             .font(type_::BODY)
             .color(p.muted)

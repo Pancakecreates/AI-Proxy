@@ -3,7 +3,7 @@
 use rune::tok::{motion, radius, type_};
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
 
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_message};
 use crate::state::{State, check_updates, download_update, install_update};
 use crate::theme::{Paint, card_fill};
 
@@ -144,6 +144,7 @@ pub(crate) fn icon_button(
     ic: &'static Icon,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
+    let label = tr(p, label).into_owned();
     el()
         .key(key)
         .role("button")
@@ -372,7 +373,7 @@ pub(crate) fn stat_card(
 }
 
 pub(crate) fn message_line(p: Paint, error: bool, message: &str) -> El {
-    let message = tr(p, message).into_owned();
+    let message = tr_message(p, message).into_owned();
     let mut line = row()
         .w_full()
         .padding(10.0)
@@ -389,7 +390,7 @@ pub(crate) fn message_line(p: Paint, error: bool, message: &str) -> El {
 }
 
 pub(crate) fn error_line(p: Paint, message: &str) -> El {
-    let message = tr(p, message).into_owned();
+    let message = tr_message(p, message).into_owned();
     text(message)
         .font(type_::LABEL)
         .color(p.danger)
@@ -432,10 +433,14 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
 
     let mut body = panel(p).key("update-panel").child(head);
 
+    let en = p.lang == crate::i18n::Lang::En;
     if let Some(err) = &s.update_error {
-        body = body.child(
-            message_line(p, true, &format!("Ошибка обновления: {err}")).key("update-error"),
-        );
+        let msg = if en {
+            format!("Update error: {err}")
+        } else {
+            format!("Ошибка обновления: {err}")
+        };
+        body = body.child(message_line(p, true, &msg).key("update-error"));
     }
 
     if let Some(info) = &s.update_info {
@@ -450,18 +455,26 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
                 .border(p.hair, p.accent.alpha(0.28));
             let mut title_row = row().w_full().gap(8.0).center_y();
             title_row = title_row.child(
-                text(format!("Доступна версия {}", info.latest_version))
-                    .font(type_::TITLE)
-                    .color(p.text),
+                text(if en {
+                    format!("Version {} available", info.latest_version)
+                } else {
+                    format!("Доступна версия {}", info.latest_version)
+                })
+                .font(type_::TITLE)
+                .color(p.text),
             );
             if info.is_prerelease {
                 title_row = title_row.child(badge(p, "PRE-RELEASE", p.accent, p.dark_or_white(0.12)));
             }
             block = block.child(title_row);
             block = block.child(
-                text(format!("Текущая версия {}", info.current_version))
-                    .font(type_::LABEL)
-                    .color(p.muted),
+                text(if en {
+                    format!("Current version {}", info.current_version)
+                } else {
+                    format!("Текущая версия {}", info.current_version)
+                })
+                .font(type_::LABEL)
+                .color(p.muted),
             );
             if !info.release_notes.trim().is_empty() {
                 block = block.child(
@@ -549,6 +562,7 @@ impl PaintExt for Paint {
 }
 
 pub(crate) fn empty_state(p: Paint, message: &str) -> El {
+    let message = tr_message(p, message).into_owned();
     row()
         .w_full()
         .px(12.0)
@@ -556,5 +570,5 @@ pub(crate) fn empty_state(p: Paint, message: &str) -> El {
         .radius(radius::MD)
         .fill(p.subtle)
         .border(p.hair, p.border)
-        .child(text(message.to_string()).font(type_::LABEL).color(p.faint).wrap())
+        .child(text(message).font(type_::LABEL).color(p.faint).wrap())
 }

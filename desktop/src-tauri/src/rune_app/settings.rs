@@ -151,7 +151,7 @@ fn swatches(p: Paint, s: &State) -> El {
             el()
                 .key(format!("accent-{key}"))
                 .role("radio")
-                .label(label)
+                .label(crate::i18n::tr(p, label))
                 .checked(selected)
                 .focusable(true)
                 .size(24.0, 24.0)
@@ -668,14 +668,22 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                         .justify_between()
                         .center_y()
                         .child(
-                            text(format!("Активных правил: {}", parsed_map.len()))
-                                .font(type_::LABEL)
-                                .color(p.faint),
+                            text(if p.lang == crate::i18n::Lang::En {
+                                format!("Active rules: {}", parsed_map.len())
+                            } else {
+                                format!("Активных правил: {}", parsed_map.len())
+                            })
+                            .font(type_::LABEL)
+                            .color(p.faint),
                         )
                         .children((invalid_map > 0).then(|| {
-                            text(format!("Строк без «=»: {invalid_map} — игнорируются"))
-                                .font(type_::LABEL)
-                                .color(p.warning)
+                            text(if p.lang == crate::i18n::Lang::En {
+                                format!("Lines without «=»: {invalid_map} — ignored")
+                            } else {
+                                format!("Строк без «=»: {invalid_map} — игнорируются")
+                            })
+                            .font(type_::LABEL)
+                            .color(p.warning)
                         })),
                 ),
         );
@@ -725,6 +733,12 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         } else {
             el()
         };
+        let en = p.lang == crate::i18n::Lang::En;
+        let rule_toggle_label = if en {
+            format!("Enable rule {rule_pattern}")
+        } else {
+            format!("Включить правило {rule_pattern}")
+        };
         router_rules_col = router_rules_col.child(
             row()
                 .w_full()
@@ -735,7 +749,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     el()
                         .key(format!("router-rule-toggle-{i}"))
                         .role("switch")
-                        .label(format!("Включить правило {rule_pattern}"))
+                        .label(rule_toggle_label)
                         .checked(rule.enabled)
                         .focusable(true)
                         .size(38.0, 22.0)
@@ -780,7 +794,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                         .min_w(0.0)
                         .child(text(crate::i18n::tr(p, "Системный прокси Windows")).font(type_::BODY).color(p.text))
                         .child(
-                            text(system_proxy_summary(state.as_ref()))
+                            text(system_proxy_summary(p, state.as_ref()))
                                 .font(type_::LABEL)
                                 .color(p.muted)
                                 .wrap(),
@@ -877,10 +891,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .justify_between()
                 .flex_wrap()
                 .child(
-                    text(format!(
-                        "Правила роутер-прокси · включено {}",
-                        s.draft.router_rules.iter().filter(|r| r.enabled).count()
-                    ))
+                    text(if p.lang == crate::i18n::Lang::En {
+                        format!("Router proxy rules · enabled {}", s.draft.router_rules.iter().filter(|r| r.enabled).count())
+                    } else {
+                        format!(
+                            "Правила роутер-прокси · включено {}",
+                            s.draft.router_rules.iter().filter(|r| r.enabled).count()
+                        )
+                    })
                     .font(type_::LABEL)
                     .color(p.muted),
                 )
@@ -945,9 +963,11 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         "Перегенерировать"
     };
     let key_hint = if s.confirm_regenerate_key {
-        "Старый ключ перестанет работать сразу после следующего нажатия."
+        crate::i18n::tr(p, "Старый ключ перестанет работать сразу после следующего нажатия.")
+            .into_owned()
     } else {
-        "Старый ключ перестанет работать сразу после генерации нового."
+        crate::i18n::tr(p, "Старый ключ перестанет работать сразу после генерации нового.")
+            .into_owned()
     };
     let security = panel(p)
         .child(card_title(
@@ -1026,26 +1046,44 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .child(footer)
 }
 
-fn system_proxy_summary(state: Option<&SystemProxyState>) -> String {
+fn system_proxy_summary(p: Paint, state: Option<&SystemProxyState>) -> String {
+    let en = p.lang == crate::i18n::Lang::En;
     let Some(st) = state else {
-        return "Состояние не загружено — нажмите «Проверить».".to_string();
+        return if en {
+            "State not loaded — press Check.".to_string()
+        } else {
+            "Состояние не загружено — нажмите «Проверить».".to_string()
+        };
     };
     if !st.supported {
-        return "Доступно только в Windows.".to_string();
+        return if en {
+            "Available on Windows only.".to_string()
+        } else {
+            "Доступно только в Windows.".to_string()
+        };
     }
     let mut text = if st.enabled {
-        format!(
-            "Включён{}",
-            st.server
-                .as_deref()
-                .map(|s| format!(": {s}"))
-                .unwrap_or_default()
-        )
+        let server = st
+            .server
+            .as_deref()
+            .map(|s| format!(": {s}"))
+            .unwrap_or_default();
+        if en {
+            format!("Enabled{server}")
+        } else {
+            format!("Включён{server}")
+        }
+    } else if en {
+        "Disabled".to_string()
     } else {
         "Выключен".to_string()
     };
     if st.applied_by_us {
-        text.push_str(" · применён AI Proxy");
+        text.push_str(if en {
+            " · applied by AI Proxy"
+        } else {
+            " · применён AI Proxy"
+        });
     }
     text
 }
@@ -1086,11 +1124,12 @@ fn provider_proxy_rows(p: Paint, s: &State) -> El {
         if mode == ProxyMode::Custom {
             if let Some(input) = s.provider_proxy_inputs.get(*key) {
                 let input_key = (*key).to_string();
+                let label_tr = crate::i18n::tr(p, &format!("Прокси для {label}")).into_owned();
                 let custom_input = input_base(
                     p,
                     text_input(input, type_::BODY)
                         .key(format!("provider-proxy-url-{key}"))
-                        .label(format!("Прокси для {label}"))
+                        .label(label_tr)
                         .placeholder("http://host:8080", p.faint),
                 )
                 .on_edit(move |s: &mut State| {
@@ -1099,15 +1138,18 @@ fn provider_proxy_rows(p: Paint, s: &State) -> El {
                 row_el = row_el.child(custom_input);
             }
         }
-        row_el = row_el.child(
-            small_action(
-                p,
-                format!("provider-identity-cycle-{key}"),
-                format!("Подмена: {}", identity_label(identity)),
-                Btn::Ghost,
-                move |s| cycle_provider_identity_mode(s, identity_key.clone(), false),
-            ),
-        );
+        let identity_text = if p.lang == crate::i18n::Lang::En {
+            format!("Spoof: {}", crate::i18n::tr(p, identity_label(identity)))
+        } else {
+            format!("Подмена: {}", identity_label(identity))
+        };
+        row_el = row_el.child(small_action(
+            p,
+            format!("provider-identity-cycle-{key}"),
+            identity_text,
+            Btn::Ghost,
+            move |s| cycle_provider_identity_mode(s, identity_key.clone(), false),
+        ));
         rows = rows.child(row_el);
 
         let account_rows: Vec<(String, String)> = {
@@ -1170,11 +1212,13 @@ fn provider_proxy_rows(p: Paint, s: &State) -> El {
             if mode == ProxyMode::Custom {
                 if let Some(input) = s.provider_proxy_inputs.get(&row_key) {
                     let input_key = row_key.clone();
+                    let label_tr =
+                        crate::i18n::tr(p, &format!("Прокси для {row_label}")).into_owned();
                     let custom_input = input_base(
                         p,
                         text_input(input, type_::BODY)
                             .key(format!("account-proxy-url-{row_key}"))
-                            .label(format!("Прокси для {row_label}"))
+                            .label(label_tr)
                             .placeholder("http://host:8080", p.faint),
                     )
                     .on_edit(move |s: &mut State| {
@@ -1183,10 +1227,15 @@ fn provider_proxy_rows(p: Paint, s: &State) -> El {
                     acc_row = acc_row.child(custom_input);
                 }
             }
+            let identity_text = if p.lang == crate::i18n::Lang::En {
+                format!("Spoof: {}", crate::i18n::tr(p, identity_label(identity)))
+            } else {
+                format!("Подмена: {}", identity_label(identity))
+            };
             acc_row = acc_row.child(small_action(
                 p,
                 format!("account-identity-cycle-{row_key}"),
-                format!("Подмена: {}", identity_label(identity)),
+                identity_text,
                 Btn::Ghost,
                 move |s| cycle_provider_identity_mode(s, identity_key.clone(), true),
             ));
@@ -1210,10 +1259,15 @@ fn external_providers_panel(p: Paint, s: &State) -> El {
             let toggle_id = cfg.id.clone();
             let edit_id = cfg.id.clone();
             let remove_id = cfg.id.clone();
+            let switch_label = if p.lang == crate::i18n::Lang::En {
+                format!("Enable provider {}", cfg.display_name)
+            } else {
+                format!("Включить провайдера {}", cfg.display_name)
+            };
             let switch = el()
                 .key(format!("ext-toggle-{}", cfg.id))
                 .role("switch")
-                .label(format!("Включить провайдера {}", cfg.display_name))
+                .label(switch_label)
                 .checked(cfg.enabled)
                 .focusable(true)
                 .size(38.0, 22.0)
@@ -1479,11 +1533,11 @@ fn external_providers_panel(p: Paint, s: &State) -> El {
         ))
         .child(list)
         .child(
-            text(if s.ext_edit_id.is_some() {
+            text(crate::i18n::tr(p, if s.ext_edit_id.is_some() {
                 "Редактирование провайдера"
             } else {
                 "Добавить провайдера"
-            })
+            }))
             .font(type_::LABEL)
             .color(p.muted),
         )

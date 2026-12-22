@@ -66,6 +66,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Custom ACP агенты" => Some("Custom ACP agents"),
         "Custom ACP агенты не добавлены. Добавьте свой CLI или установите агента из реестра." => Some("No custom ACP agents. Add your CLI or install an agent from the registry."),
         "Enter отправит, Shift+Enter перенесёт строку" => Some("Enter to send, Shift+Enter for a new line"),
+        "Enter — обновить выборку" => Some("Enter to reload"),
         "Go и бесплатные" => Some("Go and free"),
         "HTTP, HTTPS или SOCKS5: используется для запросов AI-Proxy к провайдерам и для обхода блокировок приложениями. Локальные адреса всегда идут напрямую." => Some("HTTP, HTTPS or SOCKS5: used for AI-Proxy requests to providers and for bypassing blocks in apps. Local addresses always go direct."),
         "HTTP-Referer: https://… (Key: Value построчно)" => Some("HTTP-Referer: https://… (Key: Value per line)"),
@@ -94,6 +95,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Автозапуск прокси при старте" => Some("Start the proxy on launch"),
         "Автообновление каждые 5 с" => Some("Auto refresh every 5s"),
         "Агенты по запросу не найдены." => Some("No agents match the query."),
+        "Адрес прокси" => Some("Proxy address"),
         "Аккаунт" => Some("Account"),
         "Аккаунт {provider} отключён" => Some("{provider} account disconnected"),
         "Аккаунты вне каталога CLI — например, подписка Claude, найденная на этом компьютере." => Some("Accounts outside the CLI catalog — for example, a Claude subscription found on this computer."),
@@ -183,6 +185,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Добавить агента" => Some("Add agent"),
         "Добавить аккаунт" => Some("Add account"),
         "Добавить модель" => Some("Add model"),
+        "Добавить провайдера" => Some("Add provider"),
         "Добавлен" => Some("Added"),
         "Добавлен аккаунт" => Some("Account added"),
         "Добавлен аккаунт {provider}: {label}" => Some("Added an account for {provider}: {label}"),
@@ -196,13 +199,17 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Другие лимиты" => Some("Other limits"),
         "Есть несохранённые изменения" => Some("Unsaved changes"),
         "За выбранный период запросов пока нет." => Some("No requests in the selected period yet."),
+        "Загружаем журнал приложения…" => Some("Loading application log…"),
+        "Загружаем историю запросов…" => Some("Loading request history…"),
         "Загрузка и прогрев бэкендов…" => Some("Loading and warming up backends…"),
         "Загрузка каталога…" => Some("Loading catalog…"),
+        "Загрузка…" => Some("Loading…"),
         "Закрыть" => Some("Close"),
         "Запрашиваем каталог у ядра…" => Some("Requesting catalog from the core…"),
         "Запрос" => Some("Request"),
         "Запросов" => Some("Requests"),
         "Запросов за 30 дней" => Some("Requests in 30 days"),
+        "Запросов пока нет. Запустите прокси и отправьте первый запрос из клиента." => Some("No requests yet. Start the proxy and send the first request from a client."),
         "Запросы" => Some("Requests"),
         "Запросы шлюза и системные события CLI." => Some("Gateway requests and CLI system events."),
         "Запрошено" => Some("Requested"),
@@ -230,9 +237,12 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Как везде" => Some("Inherit"),
         "Как глобально" => Some("Same as global"),
         "Как у провайдера" => Some("Same as provider"),
+        "Канал обновлений изменён — проверьте обновления снова" => Some("Update channel changed — check for updates again"),
+        "Канал обновлений: стабильные + бета-версии" => Some("Update channel: stable + beta"),
         "Каталог пока пуст. Запустите прокси или нажмите «Обновить»: модели появятся после прогрева бэкендов." => Some("Catalog is empty. Start the proxy or press Refresh: models appear after backends warm up."),
         "Кеш прочитан" => Some("Cache read"),
         "Ключ XAI для Grok" => Some("XAI key for Grok"),
+        "Ключ проверяется локальным прокси при каждом запросе клиентов" => Some("The key is checked by the local proxy on every client request"),
         "Команда ACP-агента" => Some("ACP agent command"),
         "Команда агента" => Some("Agent command"),
         "Команда или путь к exe" => Some("Command or path to exe"),
@@ -384,8 +394,10 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "По всем проксированным запросам" => Some("Across all proxied requests"),
         "По выбору клиента" => Some("Client's choice"),
         "По умолчанию" => Some("Default"),
+        "По этому запросу записей нет." => Some("No records match this query."),
         "Повторить" => Some("Retry"),
         "Подключение ACP-совместимых CLI: команда, аргументы, окружение и вход." => Some("Connect ACP-compatible CLIs: command, arguments, environment and sign-in."),
+        "Подключение к GitHub Releases…" => Some("Connecting to GitHub Releases…"),
         "Подключение работает: {count} моделей за {latency} мс." => Some("Connection works: {count} models in {latency} ms."),
         "Подмена id моделей" => Some("Model ID remapping"),
         "Подмена идентификаторов для {label}" => Some("Identity spoofing for {label}"),
@@ -394,6 +406,8 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Подмена: как у провайдера" => Some("Spoofing: same as provider"),
         "Подробные debug-логи stderr и RPC" => Some("Verbose debug logs for stderr and RPC"),
         "Подтвердить" => Some("Verify"),
+        "Подтвердить ID" => Some("Confirm ID"),
+        "Подтвердить удаление чата" => Some("Confirm chat deletion"),
         "Поиск и фильтр применяются сразу; выключенные модели скрываются из API прокси." => Some("Search and filters apply instantly; disabled models are hidden from the proxy API."),
         "Поиск модели" => Some("Model search"),
         "Поиск модели или провайдера" => Some("Search model or provider"),
@@ -474,10 +488,12 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Расчётный эквивалент по публичным тарифам" => Some("Estimated equivalent at public API rates"),
         "Расчётный эквивалент стоимости API — реальное списание неизвестно" => Some("Estimated API cost equivalent — actual charge unknown"),
         "Расчётный эквивалент стоимости публичного API" => Some("Estimated public API cost equivalent"),
+        "Редактирование провайдера" => Some("Edit provider"),
         "Реестр ACP" => Some("ACP registry"),
         "Реестр ещё не загружен. Нажмите «Обновить реестр»." => Some("Registry not loaded yet. Press Reload registry."),
         "Режим прав" => Some("Permission mode"),
         "Русский" => Some("Russian"),
+        "Ручные модели" => Some("Manual models"),
         "Ручные модели провайдера" => Some("Provider manual models"),
         "Самые используемые модели" => Some("Most used models"),
         "Сбросить" => Some("Reset"),
@@ -515,6 +531,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Скопировать ID для OpenAI и Codex" => Some("Copy ID for OpenAI and Codex"),
         "Скопировать URL" => Some("Copy URL"),
         "Скопировать {url}" => Some("Copy {url}"),
+        "Скопировать Токен" => Some("Copy token"),
         "Скопировать адрес Anthropic" => Some("Copy Anthropic URL"),
         "Скопировать адрес OpenAI" => Some("Copy OpenAI URL"),
         "Скопировать адрес {name}" => Some("Copy {name} address"),
@@ -525,8 +542,10 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Скопировать токен" => Some("Copy token"),
         "Скорость" => Some("Speed"),
         "Скрывать" => Some("Hide"),
+        "Скрыть форму" => Some("Hide form"),
         "Сначала включите прокси для обхода блокировок выше" => Some("First enable the bypass proxy above"),
         "Сначала укажите глобальный прокси выше" => Some("Set the global proxy above first"),
+        "Событий пока нет." => Some("No events yet."),
         "Совпавшие домены идут через прокси (их IP становится вашим), остальное — напрямую. Паттерн *.example.com покрывает и сам домен, и поддомены; при нескольких совпадениях побеждает самое длинное правило." => Some("Matching domains go through the proxy (their IP becomes yours), everything else goes direct. The *.example.com pattern covers both the domain itself and subdomains; the longest matching rule wins."),
         "Создание…" => Some("Creating…"),
         "Создать файл" => Some("Create file"),
@@ -537,6 +556,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Сохранено" => Some("Saved"),
         "Сохранить" => Some("Save"),
         "Сохранить и применить" => Some("Save and apply"),
+        "Сохранить провайдера в черновик" => Some("Save provider draft"),
         "Списано" => Some("Charged"),
         "Списано за токены" => Some("Charged for tokens"),
         "Спрашивать" => Some("Ask"),
@@ -548,8 +568,11 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Стандартная" => Some("Standard"),
         "Старт" => Some("Start"),
         "Стартует свёрнутым в трей через корневой лаунчер — всегда открывает новую версию" => Some("Starts minimized to tray through the root launcher — always opens the newest version"),
+        "Старый ключ перестанет работать сразу после генерации нового." => Some("The old key stops working as soon as a new one is generated."),
+        "Старый ключ перестанет работать сразу после следующего нажатия." => Some("The old key will stop working after the next click."),
         "Статус" => Some("Status"),
         "Статус авторизации" => Some("Authorization status"),
+        "Статус входа неизвестен" => Some("Sign-in status unknown"),
         "Стоимость" => Some("Cost"),
         "Стоп" => Some("Stop"),
         "Сторонние API" => Some("Third-party APIs"),
@@ -576,6 +599,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Траты" => Some("Usage"),
         "Траты и использование" => Some("Usage & spend"),
         "Траты и токены" => Some("Usage and tokens"),
+        "Требуется вход в аккаунт" => Some("Sign-in required"),
         "Тёмная" => Some("Dark"),
         "У вас последняя версия" => Some("You have the latest version"),
         "У выбранного провайдера нет моделей." => Some("The selected provider has no models."),
@@ -675,6 +699,8 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "точно" => Some("exact"),
         "требуется вход" => Some("sign-in required"),
         "через прокси" => Some("through the proxy"),
+        "▸ Ход мыслей" => Some("▸ Thinking"),
+        "▾ Ход мыслей" => Some("▾ Thinking"),
         _ => None,
     }
 }
@@ -683,6 +709,51 @@ pub(crate) fn tr<'a>(p: Paint, source: &'a str) -> Cow<'a, str> {
     if p.lang == Lang::En {
         if let Some(en) = lookup(source) {
             return Cow::Borrowed(en);
+        }
+    }
+    Cow::Borrowed(source)
+}
+
+const MESSAGE_PREFIXES: &[(&str, &str)] = &[
+    ("Бэкенд недоступен: ", "Backend unavailable: "),
+    ("Ошибка запуска: ", "Startup error: "),
+    ("Не удалось получить статус: ", "Failed to get status: "),
+    ("Не удалось загрузить бэкенды: ", "Failed to load backends: "),
+    ("Не удалось загрузить модели: ", "Failed to load models: "),
+    ("Не удалось загрузить журнал: ", "Failed to load logs: "),
+    ("Не удалось загрузить реестр: ", "Failed to load registry: "),
+    ("Не удалось получить данные: ", "Failed to load data: "),
+    ("Не удалось сохранить модели: ", "Failed to save models: "),
+    ("Не удалось сохранить: ", "Failed to save: "),
+    ("Не удалось обновить ключ: ", "Failed to update API key: "),
+    ("Не удалось изменить автозапуск: ", "Failed to change autostart: "),
+    ("Не удалось запустить прокси: ", "Failed to start proxy: "),
+    ("Не удалось остановить прокси: ", "Failed to stop proxy: "),
+    ("Не удалось перезапустить прокси: ", "Failed to restart proxy: "),
+    ("Не удалось создать файл: ", "Failed to create file: "),
+    ("Ошибка обновления: ", "Update error: "),
+    ("Ошибка проверки прокси: ", "Proxy check error: "),
+    ("Ошибка проверки провайдера: ", "Provider check error: "),
+    ("Системный прокси: ", "System proxy: "),
+    ("Прокси работает: ", "Proxy works: "),
+    ("Провайдер доступен: ", "Provider reachable: "),
+    ("Добавлен аккаунт ", "Account added: "),
+    ("Аккаунт ", "Account "),
+    ("Провайдер добавлен в черновик — нажмите «Сохранить»", "Provider added to draft — press Save"),
+    ("Установлена последняя версия · канал: стабильные и бета-версии", "Up to date · channel: stable + beta"),
+    ("Установлена последняя версия · канал: стабильные версии", "Up to date · channel: stable"),
+];
+
+pub(crate) fn tr_message<'a>(p: Paint, source: &'a str) -> Cow<'a, str> {
+    if p.lang != Lang::En {
+        return Cow::Borrowed(source);
+    }
+    if let Some(en) = lookup(source) {
+        return Cow::Borrowed(en);
+    }
+    for (ru, en) in MESSAGE_PREFIXES {
+        if let Some(rest) = source.strip_prefix(ru) {
+            return Cow::Owned(format!("{en}{rest}"));
         }
     }
     Cow::Borrowed(source)

@@ -37,11 +37,11 @@ fn effort_label(level: &str) -> &'static str {
     }
 }
 
-fn fmt_latency(ms: u64) -> String {
+fn fmt_latency(ms: u64, en: bool) -> String {
     if ms >= 1000 {
-        format!("{:.2} с", ms as f64 / 1000.0)
+        format!("{:.2} {}", ms as f64 / 1000.0, if en { "s" } else { "с" })
     } else {
-        format!("{ms} мс")
+        format!("{ms} {}", if en { "ms" } else { "мс" })
     }
 }
 
@@ -106,7 +106,13 @@ fn history_panel(p: Paint, s: &State) -> El {
                 .key(format!("chat-del-{}", c.id))
                 .role("button")
                 .label(if confirming_delete {
-                    "Подтвердить удаление чата"
+                    if p.lang == crate::i18n::Lang::En {
+                        "Confirm chat deletion"
+                    } else {
+                        "Подтвердить удаление чата"
+                    }
+                } else if p.lang == crate::i18n::Lang::En {
+                    "Delete chat"
                 } else {
                     "Удалить чат"
                 })
@@ -322,7 +328,13 @@ fn message_card(p: Paint, s: &State, m: &ChatMessageRecord) -> El {
         );
     if !m.thinking.trim().is_empty() {
         let mid = m.id.clone();
-        card = card.child(
+            let thinking_label = match (p.lang == crate::i18n::Lang::En, thinking_open) {
+                (true, true) => "▾ Thinking",
+                (true, false) => "▸ Thinking",
+                (false, true) => "▾ Ход мыслей",
+                (false, false) => "▸ Ход мыслей",
+            };
+            card = card.child(
             row()
                 .key(format!("chat-thinking-{}", m.id))
                 .role("button")
@@ -335,11 +347,7 @@ fn message_card(p: Paint, s: &State, m: &ChatMessageRecord) -> El {
                 .hover(p.hover)
                 .on_press(move |s: &mut State| toggle_chat_thinking(s, &mid))
                 .child(
-                    text(if thinking_open {
-                        "▾ Ход мыслей"
-                    } else {
-                        "▸ Ход мыслей"
-                    })
+                    text(thinking_label)
                     .font(type_::LABEL)
                     .color(p.muted),
                 ),
@@ -406,7 +414,7 @@ fn message_card(p: Paint, s: &State, m: &ChatMessageRecord) -> El {
             .color(p.faint),
         )
         .child(
-            text(fmt_latency(m.latency_ms))
+            text(fmt_latency(m.latency_ms, p.lang == crate::i18n::Lang::En))
                 .font(type_::MONO_CAPTION)
                 .color(p.faint),
         );
@@ -444,7 +452,11 @@ fn conversation_panel(p: Paint, s: &State) -> El {
         row()
             .key("chat-model-toggle")
             .role("button")
-            .label(format!("Модель: {model_label}"))
+            .label(if p.lang == crate::i18n::Lang::En {
+                format!("Model: {model_label}")
+            } else {
+                format!("Модель: {model_label}")
+            })
             .checked(s.chat_picker_open)
             .focusable(true)
             .grow(1.0)

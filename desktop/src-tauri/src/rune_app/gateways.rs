@@ -262,10 +262,12 @@ fn copy_value_row(
 ) -> El {
     let copied = s.copied_link == Some(key);
     let copy_for_value = copy_text.clone();
+    let role_label = crate::i18n::tr(p, &format!("Скопировать {label}")).into_owned();
+    let display_label = crate::i18n::tr(p, label).into_owned();
     let value = row()
         .key(format!("{prefix}-value"))
         .role("button")
-        .label(format!("Скопировать {label}"))
+        .label(role_label.clone())
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
@@ -285,7 +287,7 @@ fn copy_value_row(
     let copy_button = el()
         .key(key)
         .role("button")
-        .label(format!("Скопировать {label}"))
+        .label(role_label)
         .focusable(true)
         .size(24.0, 24.0)
         .center()
@@ -307,7 +309,7 @@ fn copy_value_row(
         .gap(8.0)
         .center_y()
         .child(
-            text(label.to_string())
+            text(display_label)
                 .w(42.0)
                 .font(type_::LABEL)
                 .color(p.faint),
@@ -323,12 +325,13 @@ fn compact_copy_button(
     copied_text: String,
 ) -> El {
     let copied = s.copied_link == Some(key);
-    let label = if copied { "Готово" } else { "Копировать" };
+    let raw_label = if copied { "Готово" } else { "Копировать" };
+    let label = crate::i18n::tr(p, raw_label).into_owned();
     let text_for_click = copied_text.clone();
     el()
         .key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .focusable(true)
         .h(30.0)
         .px(8.0)
@@ -386,7 +389,7 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
                                 .truncate(),
                         )
                         .child(
-                            text(card.subtitle)
+                            text(crate::i18n::tr(p, card.subtitle))
                                 .font(type_::LABEL)
                                 .color(p.faint)
                                 .truncate(),

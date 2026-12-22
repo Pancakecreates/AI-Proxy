@@ -80,10 +80,15 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .min_h(0.0)
                         .fill(p.bg)
                         .children(s.fatal_error.as_ref().map(|err| {
+                            let msg = if p.lang == crate::i18n::Lang::En {
+                                format!("Backend unavailable: {err}")
+                            } else {
+                                format!("Бэкенд недоступен: {err}")
+                            };
                             row().key("fatal-error").w_full().px(24.0).pt(12.0).child(message_line(
                                 p,
                                 true,
-                                &format!("Бэкенд недоступен: {err}"),
+                                &msg,
                             ))
                         }))
                         .child(content.key(content_key)),
@@ -234,7 +239,10 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
             el()
                 .key("win-maximize")
                 .role("button")
-                .label(if maximized { "Восстановить" } else { "Развернуть" })
+                .label(crate::i18n::tr(
+                    p,
+                    if maximized { "Восстановить" } else { "Развернуть" },
+                ))
                 .focusable(true)
                 .w(46.0)
                 .h_full()
@@ -419,10 +427,11 @@ fn sidebar_port_row(
     let url = format!("http://{host}:{port}{suffix}");
     let copied = s.copied_link == Some(key);
     let copy_for_press = url.clone();
+    let label = crate::i18n::tr(p, &format!("Скопировать адрес {name}")).into_owned();
     row()
         .key(key)
         .role("button")
-        .label(format!("Скопировать адрес {name}"))
+        .label(label)
         .checked(copied)
         .focusable(true)
         .w_full()
@@ -577,6 +586,49 @@ fn overview_stats(p: Paint, s: &State) -> El {
     let input = u.map(|u| u.total_input_tokens).unwrap_or(0);
     let output = u.map(|u| u.total_output_tokens).unwrap_or(0);
     let cache = u.map(|u| u.total_cache_read_tokens).unwrap_or(0);
+    let en = p.lang == crate::i18n::Lang::En;
+    let size_label = if en {
+        format!(
+            "{} {}",
+            active_sessions,
+            if active_sessions == 1 {
+                "session"
+            } else {
+                "sessions"
+            }
+        )
+    } else {
+        format!(
+            "{} {}",
+            active_sessions,
+            plural_ru(active_sessions, "сессия", "сессии", "сессий")
+        )
+    };
+    let requests_hint = if en {
+        format!("Measured {measured} · estimated {estimated} · {avg_label}")
+    } else {
+        format!("Измерено {measured} · оценено {estimated} · {avg_label}")
+    };
+    let cost_hint = if en {
+        format!("API equivalent ~{}", fmt_usd(eq))
+    } else {
+        format!("API-эквивалент ~{}", fmt_usd(eq))
+    };
+    let tokens_hint = if en {
+        format!(
+            "Input {} · output {} · cache {}",
+            fmt_count(input),
+            fmt_count(output),
+            fmt_count(cache)
+        )
+    } else {
+        format!(
+            "Вход {} · выход {} · кэш {}",
+            fmt_count(input),
+            fmt_count(output),
+            fmt_count(cache)
+        )
+    };
 
     el()
         .key("overview-stats")
@@ -597,39 +649,28 @@ fn overview_stats(p: Paint, s: &State) -> El {
             "stat-models",
             "Моделей доступно",
             fmt_count(models_count),
-            Some(format!(
-                "{} {}",
-                active_sessions,
-                plural_ru(active_sessions, "сессия", "сессии", "сессий")
-            )),
+            Some(size_label),
         ))
         .child(stat_cell(
             p,
             "stat-requests",
             "Запросов за 30 дней",
             fmt_count(requests),
-            Some(format!(
-                "Измерено {measured} · оценено {estimated} · {avg_label}"
-            )),
+            Some(requests_hint),
         ))
         .child(stat_cell(
             p,
             "stat-cost",
             "Расходы за 30 дней",
             fmt_usd(cost),
-            Some(format!("API-эквивалент ~{}", fmt_usd(eq))),
+            Some(cost_hint),
         ))
         .child(stat_cell(
             p,
             "stat-tokens",
             "Токены",
             fmt_count(input.saturating_add(output)),
-            Some(format!(
-                "Вход {} · выход {} · кэш {}",
-                fmt_count(input),
-                fmt_count(output),
-                fmt_count(cache)
-            )),
+            Some(tokens_hint),
         ))
 }
 
@@ -659,13 +700,22 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
         .map(|st| st.backends.as_slice())
         .unwrap_or(&[]);
     if backends.is_empty() {
+        let en = p.lang == crate::i18n::Lang::En;
         let hint = if let Some(err) = &s.models_error {
-            format!("Не удалось загрузить бэкенды: {err}")
+            if en {
+                format!("Failed to load backends: {err}")
+            } else {
+                format!("Не удалось загрузить бэкенды: {err}")
+            }
+        } else if en {
+            "No backends found. Start the proxy and refresh — agents start on demand."
+                .to_string()
         } else {
-            "Бэкенды не найдены. Запустите прокси и обновите список — агенты стартуют по запросу.".to_string()
+            "Бэкенды не найдены. Запустите прокси и обновите список — агенты стартуют по запросу."
+                .to_string()
         };
         body = body.child(
-            text(hint)
+            text(crate::i18n::tr(p, &hint))
                 .key("backends-empty")
                 .font(type_::LABEL)
                 .color(p.muted)
@@ -700,8 +750,13 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
                     .filter(|e| !e.is_empty())
                     .unwrap_or_else(|| b.key.clone())
             };
+            let subtitle = crate::i18n::tr(p, &subtitle).into_owned();
             let refresh_key = format!("backend-refresh-{}", b.key);
-            let refresh_label = format!("Обновить {}", b.label);
+            let refresh_label = if p.lang == crate::i18n::Lang::En {
+                format!("Warm up {}", b.label)
+            } else {
+                format!("Обновить {}", b.label)
+            };
             let refresh_backend = b.key.clone();
             body = body.child(
                 row()
@@ -745,25 +800,54 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
                             .gap(14.0)
                             .center_y()
                             .child(
-                                text(format!(
-                                    "{} {}",
-                                    b.models_count,
-                                    plural_ru(b.models_count as u64, "модель", "модели", "моделей")
-                                ))
+                                text(if p.lang == crate::i18n::Lang::En {
+                                    format!(
+                                        "{} {}",
+                                        b.models_count,
+                                        if b.models_count == 1 {
+                                            "model"
+                                        } else {
+                                            "models"
+                                        }
+                                    )
+                                } else {
+                                    format!(
+                                        "{} {}",
+                                        b.models_count,
+                                        plural_ru(
+                                            b.models_count as u64,
+                                            "модель",
+                                            "модели",
+                                            "моделей"
+                                        )
+                                    )
+                                })
                                 .font(count_style)
                                 .color(p.muted),
                             )
                             .child(
-                                text(format!(
-                                    "{} {}",
-                                    b.active_sessions,
-                                    plural_ru(
-                                        b.active_sessions as u64,
-                                        "сессия",
-                                        "сессии",
-                                        "сессий"
+                                text(if p.lang == crate::i18n::Lang::En {
+                                    format!(
+                                        "{} {}",
+                                        b.active_sessions,
+                                        if b.active_sessions == 1 {
+                                            "session"
+                                        } else {
+                                            "sessions"
+                                        }
                                     )
-                                ))
+                                } else {
+                                    format!(
+                                        "{} {}",
+                                        b.active_sessions,
+                                        plural_ru(
+                                            b.active_sessions as u64,
+                                            "сессия",
+                                            "сессии",
+                                            "сессий"
+                                        )
+                                    )
+                                })
                                 .font(count_style)
                                 .color(p.faint),
                             )
@@ -773,7 +857,7 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
                                     .center_y()
                                     .child(el().size(6.0, 6.0).radius(3.0).fill(dot).a11y_hidden())
                                     .child(
-                                        text(state_text)
+                                        text(crate::i18n::tr(p, state_text))
                                             .font(type_::LABEL)
                                             .color(state_color),
                                     ),

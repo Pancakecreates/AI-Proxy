@@ -245,36 +245,52 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     let mut page = page_scroll(p).child(header).child(filter_panel);
 
     if let Some(err) = &s.models_error {
-        page = page.child(message_line(
-            p,
-            true,
-            &format!("Не удалось загрузить модели: {err}"),
-        ));
+        let msg = if p.lang == crate::i18n::Lang::En {
+            format!("Failed to load models: {err}")
+        } else {
+            format!("Не удалось загрузить модели: {err}")
+        };
+        page = page.child(message_line(p, true, &msg));
     }
 
     let mono = TextStyle::new(11.5, 400.0).mono();
     let mut list = panel(p).gap(0.0);
+    let en = p.lang == crate::i18n::Lang::En;
     if s.models.is_empty() {
-        list = list.child(
-            text(if s.warming_up || s.busy.models {
-                "Запрашиваем каталог у ядра…"
+        let msg = if s.warming_up || s.busy.models {
+            if en {
+                "Requesting catalog from the core…"
             } else {
-                "Каталог пока пуст. Запустите прокси или нажмите «Обновить»: модели появятся после прогрева бэкендов."
-            })
-            .font(type_::BODY)
-            .color(p.muted)
-            .wrap()
-            .w_full(),
+                "Запрашиваем каталог у ядра…"
+            }
+        } else if en {
+            "Catalog is empty. Start the proxy or press Refresh: models appear after backends warm up."
+        } else {
+            "Каталог пока пуст. Запустите прокси или нажмите «Обновить»: модели появятся после прогрева бэкендов."
+        };
+        list = list.child(
+            text(msg)
+                .font(type_::BODY)
+                .color(p.muted)
+                .wrap()
+                .w_full(),
         );
     } else if filtered.is_empty() {
-        list = list.child(
-            text(if query.is_empty() {
-                "У выбранного провайдера нет моделей.".to_string()
+        let msg = if query.is_empty() {
+            if en {
+                "The selected provider has no models.".to_string()
             } else {
-                format!("По запросу «{}» ничего не найдено.", s.model_search.text.trim())
-            })
-            .font(type_::BODY)
-            .color(p.muted),
+                "У выбранного провайдера нет моделей.".to_string()
+            }
+        } else if en {
+            format!("Nothing matches «{}».", s.model_search.text.trim())
+        } else {
+            format!("По запросу «{}» ничего не найдено.", s.model_search.text.trim())
+        };
+        list = list.child(
+            text(msg)
+                .font(type_::BODY)
+                .color(p.muted),
         );
     } else {
         for (i, m) in filtered.iter().enumerate() {
@@ -415,7 +431,11 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             info = info.child(ids);
 
             let toggle_key = format!("model-toggle-{}", m.qualified_id);
-            let toggle_label = format!("Показывать модель {}", m.display_name);
+            let toggle_label = if en {
+                format!("Show model {}", m.display_name)
+            } else {
+                format!("Показывать модель {}", m.display_name)
+            };
             let toggle_id = m.qualified_id.clone();
             let switch = el()
                 .key(toggle_key)

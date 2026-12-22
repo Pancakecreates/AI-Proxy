@@ -350,10 +350,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let update_error = s.update_error.clone();
 
-    let mut actions = col().w_full().gap(0.0).px(6.0).py(6.0);
-    actions = actions.child(
-        row()
-            .key("tray-proxy-toggle")
+    let mut actions = col().w_full().gap(0.0).px(6.0).py(0.0);
+    actions = actions
+        .child(el().w_full().h(6.0).a11y_hidden())
+        .child(
+            row()
+                .key("tray-proxy-toggle")
             .role("switch")
             .label(crate::i18n::tr(p, "Прокси"))
             .checked(running)
@@ -381,8 +383,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .a11y_hidden(),
             )
             .child(toggle(p, running).a11y_hidden()),
-    );
-    actions = actions.child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden());
+        )
+        .child(el().w_full().h(6.0).a11y_hidden())
+        .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden());
     if running {
         actions = actions.child(action_button(
             p,
