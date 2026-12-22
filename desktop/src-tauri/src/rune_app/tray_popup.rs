@@ -11,7 +11,16 @@ use crate::state::{
 use crate::theme::{Paint, paint, truncate_chars};
 
 pub(crate) const POPUP_WIDTH: f32 = 264.0;
-pub(crate) const POPUP_HEIGHT: f32 = 314.0;
+pub(crate) const POPUP_HEIGHT: f32 = 306.0;
+
+const HEADER_HEIGHT: f32 = 36.0;
+const ENDPOINT_ROW_HEIGHT: f32 = 30.0;
+const ENDPOINT_SECTION_HEIGHT: f32 = ENDPOINT_ROW_HEIGHT * 2.0;
+const ACTIONS_PADDING: f32 = 12.0;
+const ACTION_HEIGHT: f32 = 32.0;
+const TOGGLE_HEIGHT: f32 = 34.0;
+const STATUS_LINE_HEIGHT: f32 = 22.0;
+const HAIRLINE: f32 = 1.0;
 
 pub(crate) fn popup_position(
     tray_rect: Option<[i32; 4]>,
@@ -55,6 +64,51 @@ pub(crate) fn popup_position(
     }
 }
 
+fn update_state(s: &State) -> (bool, bool, bool, bool, bool) {
+    let checking = s.busy.update_check;
+    let downloading = s.busy.update_download
+        || s.update_download.as_ref().is_some_and(|dl| dl.downloading);
+    let ready = s
+        .update_download
+        .as_ref()
+        .is_some_and(|dl| dl.ready && !dl.downloading);
+    let update_busy = checking || downloading;
+    let up_to_date = s.update_info.as_ref().is_some_and(|info| !info.has_update)
+        && !update_busy
+        && !ready;
+    (checking, downloading, ready, update_busy, up_to_date)
+}
+
+pub(crate) fn popup_height(s: &State) -> f32 {
+    let running = s.status.as_ref().is_some_and(|st| st.running);
+    let (_, _, ready, _, up_to_date) = update_state(s);
+    let has_error = s.update_error.is_some();
+    let mut height = HEADER_HEIGHT
+        + HAIRLINE
+        + ENDPOINT_SECTION_HEIGHT
+        + HAIRLINE
+        + ACTIONS_PADDING;
+    height += TOGGLE_HEIGHT;
+    if running {
+        height += ACTION_HEIGHT;
+    }
+    height += HAIRLINE;
+    height += ACTION_HEIGHT;
+    height += ACTION_HEIGHT;
+    if up_to_date {
+        height += STATUS_LINE_HEIGHT;
+    }
+    if has_error {
+        height += STATUS_LINE_HEIGHT;
+    }
+    if ready {
+        height += ACTION_HEIGHT;
+    }
+    height += HAIRLINE;
+    height += ACTION_HEIGHT;
+    height
+}
+
 fn action_button(
     p: Paint,
     key: &'static str,
@@ -70,7 +124,7 @@ fn action_button(
         .label(label.clone())
         .focusable(true)
         .w_full()
-        .h(32.0)
+        .h(ACTION_HEIGHT)
         .px(10.0)
         .gap(9.0)
         .center_y()
@@ -79,7 +133,7 @@ fn action_button(
         .on_press(on_press)
         .child(icon(ic, 13.0).color(color).a11y_hidden())
         .child(
-            text(label.to_string())
+            text(label)
                 .key("label")
                 .font(TextStyle::new(12.0, 500.0))
                 .color(color)
@@ -87,25 +141,73 @@ fn action_button(
         )
 }
 
-fn endpoint(p: Paint, name: &'static str, port: u16, active: bool) -> El {
+fn endpoint_row(
+    p: Paint,
+    s: &State,
+    name: &'static str,
+    port: u16,
+    suffix: &'static str,
+    active: bool,
+    key: &'static str,
+    url: String,
+) -> El {
+    let copied = s.copied_link == Some(key);
+    let label = crate::i18n::tr(p, &format!("Скопировать адрес {name}")).into_owned();
     row()
-        .gap(6.0)
+        .key(key)
+        .role("button")
+        .label(label)
+        .checked(copied)
+        .focusable(true)
+        .w_full()
+        .h(ENDPOINT_ROW_HEIGHT)
+        .px(12.0)
+        .gap(8.0)
         .center_y()
-        .grow(1.0)
-        .min_w(0.0)
+        .justify_between()
+        .hover(p.subtle)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.copy(url.clone());
+            s.copied_link = Some(key);
+        })
         .child(
-            el()
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(if active { p.success } else { p.border_strong })
-                .a11y_hidden(),
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el()
+                        .size(6.0, 6.0)
+                        .radius(3.0)
+                        .fill(if active { p.success } else { p.border_strong })
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(name)
+                        .font(TextStyle::new(11.5, 500.0))
+                        .color(p.text),
+                ),
         )
-        .child(text(name).font(TextStyle::new(11.0, 400.0)).color(p.text))
-        .child(el().grow(1.0))
         .child(
-            text(format!(":{port}"))
-                .font(TextStyle::new(11.0, 400.0).mono())
-                .color(p.muted),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    icon(
+                        if copied {
+                            &crate::icons::CHECK
+                        } else {
+                            &crate::icons::COPY
+                        },
+                        11.0,
+                    )
+                    .color(if copied { p.success } else { p.faint })
+                    .a11y_hidden(),
+                )
+                .child(
+                    text(format!(":{port}{suffix}"))
+                        .font(TextStyle::new(11.0, 400.0).mono())
+                        .color(p.muted),
+                ),
         )
 }
 
@@ -153,7 +255,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let header = row()
         .w_full()
-        .h(36.0)
+        .h(HEADER_HEIGHT)
         .px(12.0)
         .gap(8.0)
         .center_y()
@@ -190,7 +292,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             row()
                 .gap(6.0)
                 .center_y()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(status_color).a11y_hidden())
+                .child(
+                    el()
+                        .size(6.0, 6.0)
+                        .radius(3.0)
+                        .fill(status_color)
+                        .a11y_hidden(),
+                )
                 .child(
                     text(status_label)
                         .font(TextStyle::new(11.0, 500.0))
@@ -198,112 +306,51 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
 
-    let endpoints = row()
+    let host = s.settings.host.as_str();
+    let endpoints = col()
         .w_full()
-        .px(12.0)
-        .py(7.0)
-        .gap(16.0)
-        .child(endpoint(
+        .key("tray-endpoints")
+        .child(endpoint_row(
             p,
+            s,
             "Anthropic",
             s.settings.anthropic_port,
+            "",
             running && s.settings.enable_anthropic,
+            "tray-copy-anthropic",
+            format!("http://{host}:{}", s.settings.anthropic_port),
         ))
-        .child(endpoint(
+        .child(endpoint_row(
             p,
+            s,
             "OpenAI",
             s.settings.openai_port,
+            "/v1",
             running && s.settings.enable_openai,
+            "tray-copy-openai",
+            format!("http://{host}:{}/v1", s.settings.openai_port),
         ));
 
-    let checking = s.busy.update_check;
-    let downloading = s.busy.update_download
-        || s.update_download.as_ref().is_some_and(|dl| dl.downloading);
-    let ready = s
-        .update_download
-        .as_ref()
-        .is_some_and(|dl| dl.ready && !dl.downloading);
+    let (checking, downloading, ready, update_busy, up_to_date) = update_state(s);
     let percent = s
         .update_download
         .as_ref()
         .map(|dl| dl.percent.clamp(0.0, 100.0))
         .unwrap_or(0.0);
-    let update_busy = checking || downloading;
     let update_label = if checking {
-        "Проверяем обновления…".to_string()
+        crate::i18n::tr(p, "Проверяем обновления…").into_owned()
     } else if downloading {
-        format!("Скачивание… {percent:.0}%")
+        if p.lang == crate::i18n::Lang::En {
+            format!("Downloading… {percent:.0}%")
+        } else {
+            format!("Скачивание… {percent:.0}%")
+        }
     } else {
-        "Проверить обновления".to_string()
+        crate::i18n::tr(p, "Проверить обновления").into_owned()
     };
-    let up_to_date = s.update_info.as_ref().is_some_and(|info| !info.has_update)
-        && !update_busy
-        && !ready;
     let update_error = s.update_error.clone();
 
-    let mut actions = col().w_full().gap(1.0).px(6.0).py(6.0);
-    actions = actions.child(action_button(
-        p,
-        "tray-open-window",
-        "Открыть окно",
-        &crate::icons::MONITOR,
-        p.text,
-        |s: &mut State, tx: &mut Tx| {
-            if let Some(handle) = &s.main_handle {
-                handle.open();
-            }
-            close_tray_popup(s, tx);
-        },
-    ));
-    actions = actions.child(action_button(
-        p,
-        "tray-check-updates",
-        &update_label,
-        &crate::icons::REFRESH,
-        if update_busy { p.muted } else { p.text },
-        |s: &mut State, _tx: &mut Tx| {
-            if s.busy.update_check || s.busy.update_download || s.busy.update_install {
-                return;
-            }
-            check_updates_from_tray(s);
-        },
-    ));
-    if up_to_date {
-        actions = actions.child(
-            text(crate::i18n::tr(p, "У вас последняя версия"))
-                .key("tray-update-none")
-                .px(10.0)
-                .pb(4.0)
-                .font(TextStyle::new(11.0, 400.0))
-                .color(p.success),
-        );
-    }
-    if let Some(err) = update_error {
-        actions = actions.child(
-            text(truncate_chars(&err, 120))
-                .key("tray-update-error")
-                .px(10.0)
-                .pb(4.0)
-                .font(TextStyle::new(11.0, 400.0))
-                .color(p.danger)
-                .wrap(),
-        );
-    }
-    if ready {
-        let version = s.update_download.as_ref().map(|dl| dl.version.clone());
-        let install_label = version
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| format!("Обновить до v{v}"))
-            .unwrap_or_else(|| "Установить обновление".to_string());
-        actions = actions.child(action_button(
-            p,
-            "tray-install-update",
-            &install_label,
-            &crate::icons::ROTATE_CCW,
-            p.accent,
-            |s: &mut State, _tx: &mut Tx| install_update(s),
-        ));
-    }
+    let mut actions = col().w_full().gap(0.0).px(6.0).py(6.0);
     actions = actions.child(
         row()
             .key("tray-proxy-toggle")
@@ -312,7 +359,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .checked(running)
             .focusable(true)
             .w_full()
-            .h(34.0)
+            .h(TOGGLE_HEIGHT)
             .px(10.0)
             .gap(8.0)
             .center_y()
@@ -352,7 +399,88 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     actions = actions
-        .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+        .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())
+        .child(action_button(
+            p,
+            "tray-open-window",
+            "Открыть окно",
+            &crate::icons::MONITOR,
+            p.text,
+            |s: &mut State, tx: &mut Tx| {
+                if let Some(handle) = &s.main_handle {
+                    handle.open();
+                }
+                close_tray_popup(s, tx);
+            },
+        ))
+        .child(action_button(
+            p,
+            "tray-check-updates",
+            &update_label,
+            &crate::icons::REFRESH,
+            if update_busy { p.muted } else { p.text },
+            |s: &mut State, _tx: &mut Tx| {
+                if s.busy.update_check || s.busy.update_download || s.busy.update_install {
+                    return;
+                }
+                check_updates_from_tray(s);
+            },
+        ));
+    if up_to_date {
+        actions = actions.child(
+            row()
+                .key("tray-update-none")
+                .w_full()
+                .h(STATUS_LINE_HEIGHT)
+                .px(10.0)
+                .center_y()
+                .child(
+                    text(crate::i18n::tr(p, "У вас последняя версия"))
+                        .font(TextStyle::new(11.0, 400.0))
+                        .color(p.success),
+                ),
+        );
+    }
+    if let Some(err) = update_error {
+        actions = actions.child(
+            row()
+                .key("tray-update-error")
+                .w_full()
+                .h(STATUS_LINE_HEIGHT)
+                .px(10.0)
+                .center_y()
+                .child(
+                    text(truncate_chars(&err, 52))
+                        .font(TextStyle::new(11.0, 400.0))
+                        .color(p.danger),
+                ),
+        );
+    }
+    if ready {
+        let version = s.update_download.as_ref().map(|dl| dl.version.clone());
+        let install_label = version
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                if p.lang == crate::i18n::Lang::En {
+                    format!("Update to v{v}")
+                } else {
+                    format!("Обновить до v{v}")
+                }
+            })
+            .unwrap_or_else(|| {
+                crate::i18n::tr(p, "Установить обновление").into_owned()
+            });
+        actions = actions.child(action_button(
+            p,
+            "tray-install-update",
+            &install_label,
+            &crate::icons::ROTATE_CCW,
+            p.accent,
+            |s: &mut State, _tx: &mut Tx| install_update(s),
+        ));
+    }
+    actions = actions
+        .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())
         .child(action_button(
             p,
             "tray-quit",
@@ -369,7 +497,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("tray-popup-root")
         .w_full()
         .h_full()
-        .padding(1.0)
         .fill(Color::TRANSPARENT)
         .child(
             col()
@@ -380,9 +507,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .border(p.hair, p.border)
                 .clip_rounded(10.0)
                 .child(header)
-                .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+                .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())
                 .child(endpoints)
-                .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+                .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())
                 .child(actions),
         )
 }
@@ -395,31 +522,43 @@ mod tests {
     fn popup_opens_above_bottom_taskbar_and_clamps_to_work_area() {
         let work_area = [0, 0, 1920, 1040];
         let tray = Some([1850, 1044, 24, 32]);
-        let pos = popup_position(tray, (264, 314), work_area);
-        assert!(pos.1 + 314 <= 1040, "popup must stay inside work area: {pos:?}");
+        let pos = popup_position(tray, (264, 306), work_area);
+        assert!(pos.1 + 306 <= 1040, "popup must stay inside work area: {pos:?}");
         assert!(pos.0 + 264 <= 1920, "popup must stay inside work area: {pos:?}");
-        assert!(pos.1 < 1040 - 314);
+        assert!(pos.1 < 1040 - 306);
     }
 
     #[test]
     fn popup_opens_below_top_taskbar() {
         let work_area = [0, 40, 1920, 1040];
         let tray = Some([900, 4, 24, 32]);
-        let pos = popup_position(tray, (264, 314), work_area);
+        let pos = popup_position(tray, (264, 306), work_area);
         assert_eq!(pos.1, 48);
     }
 
     #[test]
     fn popup_handles_side_taskbar_and_tiny_work_area() {
-        let left = popup_position(Some([2, 500, 32, 24]), (264, 314), [40, 0, 1000, 800]);
+        let left = popup_position(Some([2, 500, 32, 24]), (264, 306), [40, 0, 1000, 800]);
         assert_eq!(left.0, 48);
-        let tiny = popup_position(Some([10, 10, 8, 8]), (264, 314), [0, 0, 100, 100]);
+        let tiny = popup_position(Some([10, 10, 8, 8]), (264, 306), [0, 0, 100, 100]);
         assert_eq!(tiny, (8, 8));
     }
 
     #[test]
     fn popup_falls_back_to_bottom_right_without_tray_rect() {
-        let pos = popup_position(None, (264, 314), [0, 0, 1920, 1040]);
-        assert_eq!(pos, (1920 - 264 - 8, 1040 - 314 - 8));
+        let pos = popup_position(None, (264, 306), [0, 0, 1920, 1040]);
+        assert_eq!(pos, (1920 - 264 - 8, 1040 - 306 - 8));
+    }
+
+    #[test]
+    fn popup_height_tracks_visible_rows_without_bottom_gap() {
+        let mut state = State::new(None, None, true);
+        crate::state::apply_demo(&mut state);
+        let with_running_ready = popup_height(&state);
+        assert_eq!(with_running_ready, 306.0);
+        state.status = None;
+        state.update_download = None;
+        let compact = popup_height(&state);
+        assert_eq!(compact, 242.0);
     }
 }

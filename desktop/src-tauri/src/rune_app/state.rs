@@ -162,6 +162,8 @@ pub(crate) enum AccountOutcome {
 pub(crate) struct TrayPopupState {
     pub open: bool,
     pub auto_download_update: bool,
+    pub anchor: Option<[i32; 4]>,
+    pub height: f32,
 }
 
 #[derive(Default)]
@@ -190,6 +192,7 @@ pub(crate) struct ChatSnapshot {
 pub(crate) struct State {
     pub facade: Option<std::sync::Arc<Facade>>,
     pub main_handle: Option<rune::AppHandle<State>>,
+    pub popup_handle: Option<rune::WindowHandle>,
     pub headless: bool,
     pub shutting_down: bool,
     pub tray_popup: TrayPopupState,
@@ -338,6 +341,7 @@ impl State {
         Self {
             facade,
             main_handle: None,
+            popup_handle: None,
             headless,
             shutting_down: false,
             tray_popup: TrayPopupState::default(),
@@ -1169,6 +1173,13 @@ pub(crate) fn on_quit(s: &mut State, _tx: &mut Tx) {
 pub(crate) fn close_tray_popup(s: &mut State, tx: &mut Tx) {
     s.tray_popup.open = false;
     s.tray_popup.auto_download_update = false;
+    s.tray_popup.anchor = None;
+    if matches!(
+        s.copied_link,
+        Some("tray-copy-anthropic") | Some("tray-copy-openai")
+    ) {
+        s.copied_link = None;
+    }
     let keep_download = s
         .update_download
         .as_ref()
@@ -1180,21 +1191,7 @@ pub(crate) fn close_tray_popup(s: &mut State, tx: &mut Tx) {
     tx.close_window();
 }
 
-pub(crate) fn open_tray_popup(
-    s: &mut State,
-    popup: &rune::WindowHandle,
-    tray_rect: Option<[i32; 4]>,
-) {
-    s.tray_popup.open = true;
-    s.tray_popup.auto_download_update = false;
-    if let Some(f) = &s.facade {
-        if let Some(dl) = f.get_update_download_state() {
-            s.update_download = Some(dl);
-        }
-    }
-    request_status(s);
-    request_models(s);
-
+fn tray_popup_screen_position(tray_rect: Option<[i32; 4]>, height: f32) -> (i32, i32) {
     let displays = rune::displays();
     let display = tray_rect
         .and_then(|[x, y, w, h]| {
@@ -1219,13 +1216,57 @@ pub(crate) fn open_tray_popup(
     };
     let popup_size = (
         (crate::tray_popup::POPUP_WIDTH * scale).round() as i32,
-        (crate::tray_popup::POPUP_HEIGHT * scale).round() as i32,
+        (height * scale).round() as i32,
     );
-    let (px, py) = crate::tray_popup::popup_position(tray_rect, popup_size, work_area);
-    popup.resize_instant((crate::tray_popup::POPUP_WIDTH, crate::tray_popup::POPUP_HEIGHT));
+    crate::tray_popup::popup_position(tray_rect, popup_size, work_area)
+}
+
+pub(crate) fn open_tray_popup(
+    s: &mut State,
+    popup: &rune::WindowHandle,
+    tray_rect: Option<[i32; 4]>,
+) {
+    s.tray_popup.open = true;
+    s.tray_popup.auto_download_update = false;
+    s.tray_popup.anchor = tray_rect;
+    if matches!(
+        s.copied_link,
+        Some("tray-copy-anthropic") | Some("tray-copy-openai")
+    ) {
+        s.copied_link = None;
+    }
+    if let Some(f) = &s.facade {
+        if let Some(dl) = f.get_update_download_state() {
+            s.update_download = Some(dl);
+        }
+    }
+    request_status(s);
+    request_models(s);
+
+    let height = crate::tray_popup::popup_height(s);
+    s.tray_popup.height = height;
+    let (px, py) = tray_popup_screen_position(tray_rect, height);
+    popup.resize_instant((crate::tray_popup::POPUP_WIDTH, height));
     popup.set_position((px, py));
     popup.open();
     popup.focus();
+}
+
+pub(crate) fn resize_tray_popup_if_needed(s: &mut State) -> bool {
+    if !s.tray_popup.open {
+        return false;
+    }
+    let height = crate::tray_popup::popup_height(s);
+    if (height - s.tray_popup.height).abs() <= 0.5 {
+        return false;
+    }
+    s.tray_popup.height = height;
+    if let Some(handle) = s.popup_handle.clone() {
+        let (px, py) = tray_popup_screen_position(s.tray_popup.anchor, height);
+        handle.resize_instant((crate::tray_popup::POPUP_WIDTH, height));
+        handle.set_position((px, py));
+    }
+    true
 }
 
 pub(crate) fn check_updates_from_tray(s: &mut State) {
@@ -3316,6 +3357,9 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
         dirty = true;
     }
 
+    if resize_tray_popup_if_needed(s) {
+        dirty = true;
+    }
     if dirty {
         tx.instant();
     }

@@ -238,6 +238,7 @@ fn main() {
 
     let handle = app.handle();
     let init_handle = handle.clone();
+    let init_popup = popup_handle.clone();
     let ready_handle = handle.clone();
     let periodic_handle = handle.clone();
 
@@ -288,6 +289,7 @@ fn main() {
     app.init(move || {
         let mut state = initial_state();
         state.main_handle = Some(init_handle.clone());
+        state.popup_handle = Some(init_popup.clone());
         state
     })
     .on_ready(move |_| {
