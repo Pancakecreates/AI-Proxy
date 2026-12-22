@@ -459,7 +459,7 @@ fn sidebar_port_row(
                         .color(if copied { p.success } else { p.faint })
                         .a11y_hidden(),
                 )
-                .child(text(format!(":{port}")).font(type_::LABEL).color(p.muted)),
+                .child(text(format!(":{port}{suffix}")).font(type_::LABEL).color(p.muted)),
         )
 }
 

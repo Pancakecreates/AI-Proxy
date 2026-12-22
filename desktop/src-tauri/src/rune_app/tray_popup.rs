@@ -89,10 +89,10 @@ pub(crate) fn popup_height(s: &State) -> f32 {
         + HAIRLINE
         + ACTIONS_PADDING;
     height += TOGGLE_HEIGHT;
+    height += HAIRLINE;
     if running {
         height += ACTION_HEIGHT;
     }
-    height += HAIRLINE;
     height += ACTION_HEIGHT;
     height += ACTION_HEIGHT;
     if up_to_date {
@@ -382,6 +382,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(toggle(p, running).a11y_hidden()),
     );
+    actions = actions.child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden());
     if running {
         actions = actions.child(action_button(
             p,
@@ -399,7 +400,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     actions = actions
-        .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())
         .child(action_button(
             p,
             "tray-open-window",
