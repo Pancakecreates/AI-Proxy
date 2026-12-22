@@ -6,6 +6,8 @@ name: Release Rune Preview
 # build up from the regular update banner. Stable /releases/latest is unchanged.
 
 on:
+  push:
+    branches: [devin/trigger-beta-build]
   workflow_dispatch:
     inputs:
       version:
@@ -46,9 +48,9 @@ jobs:
       - name: Create or update release before parallel uploads
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ inputs.version || '1.0.0-beta.4' }}
           INPUT_NOTES: ${{ inputs.notes }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease || 'true' }}
         run: |
           set -euo pipefail
           TAG="v$INPUT_VERSION"
@@ -93,7 +95,7 @@ jobs:
 
   build-windows:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'windows') }}
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || contains(inputs.platforms, 'windows') }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -117,7 +119,7 @@ jobs:
       - name: Sync version into manifests
         shell: bash
         run: |
-          VER="${{ inputs.version }}"
+          VER="${{ inputs.version || '1.0.0-beta.4' }}"
           node -e '
             const fs = require("fs");
             const ver = process.argv[1];
@@ -150,7 +152,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ inputs.version }}
+          VER: ${{ inputs.version || '1.0.0-beta.4' }}
         run: |
           $ver = $env:VER
           $exe = "desktop/src-tauri/target/release/ai-proxy-rune.exe"
@@ -189,7 +191,7 @@ jobs:
 
   build-macos:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -215,7 +217,7 @@ jobs:
       - name: Sync version into manifests
         shell: bash
         run: |
-          VER="${{ inputs.version }}"
+          VER="${{ inputs.version || '1.0.0-beta.4' }}"
           node -e '
             const fs = require("fs");
             const ver = process.argv[1];
@@ -252,7 +254,7 @@ jobs:
       - name: Package and upload macOS DMG
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ inputs.version }}
+          VER: ${{ inputs.version || '1.0.0-beta.4' }}
         run: |
           set -euo pipefail
           VER="$VER"
@@ -291,7 +293,7 @@ jobs:
 
   build-linux:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -336,7 +338,7 @@ jobs:
       - name: Sync version into manifests
         shell: bash
         run: |
-          VER="${{ inputs.version }}"
+          VER="${{ inputs.version || '1.0.0-beta.4' }}"
           node -e '
             const fs = require("fs");
             const ver = process.argv[1];
@@ -363,7 +365,7 @@ jobs:
       - name: Package and upload Linux DEB
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ inputs.version }}
+          VER: ${{ inputs.version || '1.0.0-beta.4' }}
         run: |
           set -euo pipefail
           BIN="desktop/src-tauri/target/release/ai-proxy-rune"
