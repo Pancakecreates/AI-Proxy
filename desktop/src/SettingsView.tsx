@@ -284,7 +284,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Switch
                 checked={draft.showThinkingInChat}
                 onCheckedChange={(val) => setDraft({ ...draft, showThinkingInChat: val })}
-                label={t("Раскрывать блок мыслей в тест-чате")}
+                label={t("Раскрывать блок мыслей в плейграунде")}
               />
               <Switch
                 checked={draft.checkUpdatesOnStart ?? true}

@@ -1,11 +1,16 @@
 //! Application state and the window-free async bridge to the proxy backend.
 
 use ai_proxy_desktop_lib::facade::{
-    AccountQuotaReport, AppLogEntry, AppSettings, AppUpdateInfo, BackendHealthStatus, BackendKind,
-    BackendModelEntry, ChatMessageRecord, ChatSummary, DetectedRuntimes, Facade,
-    ProxyRuntimeStatus, QuotaWindowInfo, RequestLogEntry, UpdateDownloadState, UsageSummary,
+    AccountQuotaReport, AcpRegistryAgentInfo, AppLogEntry, AppSettings, AppUpdateInfo,
+    BackendHealthStatus, BackendKind, BackendModelEntry, ChatMessageRecord, ChatStreamEvent,
+    ChatSummary, CustomAcpAgentConfig, CustomAcpAuthStatus, CustomAcpLoginStart, DetectedRuntimes,
+    DevinMode, ExternalApiFormat, ExternalManualModel, ExternalProviderConfig, Facade, IdentityMode,
+    InstalledAcpBinary, KiloFilterMode, OpenCodeFilterMode, ProcessModel, ProxyMode, ProxyRuntimeStatus, QuotaWindowInfo, RequestLogEntry, RouteAction, RouteRule,
+    ShowToolsMode, SpeedMode, SystemProxyState, ThoughtLevel, UpdateDownloadState, UsageSummary,
 };
 use rune::{CloseResponse, Latest, TextEdit, Tx, Waker};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -25,7 +30,7 @@ impl Tab {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Overview => "Шлюзы",
-            Self::Chat => "Тест-чат",
+            Self::Chat => "Плейграунд",
             Self::Models => "Модели",
             Self::Accounts => "Аккаунты и CLI",
             Self::Usage => "Траты",
@@ -51,6 +56,7 @@ pub(crate) enum ProxyOp {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsOp {
     Save,
+    SaveModels,
     RegenerateKey,
 }
 
@@ -78,10 +84,101 @@ pub(crate) struct DownloadRequest {
     pub version: String,
 }
 
+#[derive(Clone)]
+pub(crate) struct AcpLoginFlowState {
+    pub phase: String,
+    pub verification_url: Option<String>,
+    pub code: Option<String>,
+    pub message: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for AcpLoginFlowState {
+    fn default() -> Self {
+        Self {
+            phase: "starting".to_string(),
+            verification_url: None,
+            code: None,
+            message: None,
+            error: None,
+        }
+    }
+}
+
+pub(crate) enum AccountAction {
+    AddProvider {
+        provider: String,
+    },
+    LoginProvider {
+        provider: String,
+        account_id: Option<String>,
+    },
+    RemoveProvider {
+        provider: String,
+        account_id: Option<String>,
+        delete_files: bool,
+    },
+    RegenerateMachine {
+        provider: String,
+        account_id: String,
+    },
+    DownloadRuntime {
+        provider: String,
+    },
+    InstallRegistryAgent {
+        agent: AcpRegistryAgentInfo,
+    },
+    AcpLoginStart {
+        agent_id: String,
+    },
+    AcpLogout {
+        agent_id: String,
+    },
+}
+
+pub(crate) enum SysProxyAction {
+    Apply(String),
+    Restore,
+}
+
+pub(crate) enum AccountOutcome {
+    Message(String),
+    AddedProvider {
+        provider: String,
+        account_id: String,
+        label: String,
+    },
+    InstalledAcp {
+        agent: AcpRegistryAgentInfo,
+        binary: InstalledAcpBinary,
+    },
+    AcpLoginStarted {
+        agent_id: String,
+        start: CustomAcpLoginStart,
+    },
+}
+
 #[derive(Default)]
 pub(crate) struct TrayPopupState {
     pub open: bool,
     pub auto_download_update: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ChatStreamBuffer {
+    pub text: String,
+    pub thinking: String,
+    pub rev: u64,
+}
+
+pub(crate) struct ChatSendRequest {
+    pub chat_id: String,
+    pub content: String,
+    pub model_id: String,
+    pub effort: String,
+    pub protocol: String,
+    pub system_prompt: String,
+    pub on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
 }
 
 pub(crate) struct ChatSnapshot {
@@ -105,9 +202,57 @@ pub(crate) struct State {
     pub host_input: TextEdit,
     pub anthropic_port_input: TextEdit,
     pub openai_port_input: TextEdit,
+    pub api_key_input: TextEdit,
+    pub cwd_input: TextEdit,
+    pub request_timeout_min_input: TextEdit,
+    pub max_sessions_input: TextEdit,
+    pub idle_ttl_min_input: TextEdit,
+    pub xai_key_input: TextEdit,
+    pub proxy_url_input: TextEdit,
+    pub router_port_input: TextEdit,
+    pub router_new_rule_input: TextEdit,
+    pub router_rule_inputs: Vec<TextEdit>,
+    pub opencode_providers_input: TextEdit,
+    pub model_map_input: TextEdit,
+    pub provider_proxy_inputs: HashMap<String, TextEdit>,
+    pub proxy_test_message: Option<(bool, String)>,
+    pub external_test_message: Option<(bool, String)>,
+    pub ext_edit_id: Option<String>,
+    pub ext_name_input: TextEdit,
+    pub ext_base_url_input: TextEdit,
+    pub ext_api_key_input: TextEdit,
+    pub ext_models_input: TextEdit,
+    pub ext_proxy_url_input: TextEdit,
+    pub ext_max_tokens_input: TextEdit,
+    pub ext_headers_input: TextEdit,
+    pub ext_format: ExternalApiFormat,
+    pub ext_proxy_mode: ProxyMode,
+    pub ext_conversation_memory: bool,
+    pub ext_free_only: bool,
+    pub system_proxy_state: Option<SystemProxyState>,
     pub model_search: TextEdit,
+    pub model_backend_filter: String,
+    pub copied_model: Option<String>,
     pub log_search: TextEdit,
+    pub log_level_filter: String,
+    pub expanded_request_id: Option<i64>,
     pub chat_input: TextEdit,
+    pub chat_system_prompt: TextEdit,
+    pub chat_model_search: TextEdit,
+    pub chat_model: String,
+    pub chat_effort: String,
+    pub chat_protocol: String,
+    pub chat_show_system: bool,
+    pub chat_picker_open: bool,
+    pub chat_stream: Arc<StdMutex<ChatStreamBuffer>>,
+    pub chat_stream_seen: u64,
+    pub chat_stream_text: String,
+    pub chat_stream_thinking: String,
+    pub chat_generating_chat_id: Option<String>,
+    pub chat_open_thinking: HashMap<String, bool>,
+    pub stream_waker: Option<Waker>,
+    pub warming_up: bool,
+    pub warming_backend: Option<String>,
     pub autostart_enabled: bool,
     pub confirm_regenerate_key: bool,
     pub confirm_clear_logs: bool,
@@ -124,9 +269,26 @@ pub(crate) struct State {
     pub app_logs: Vec<AppLogEntry>,
     pub logs_error: Option<String>,
     pub usage: Option<UsageSummary>,
+    pub usage_days: i64,
     pub runtimes: Option<DetectedRuntimes>,
     pub accounts: Vec<AccountQuotaReport>,
     pub accounts_error: Option<String>,
+    pub accounts_feedback: Option<(bool, String)>,
+    pub account_busy: Option<String>,
+    pub confirm_account_action: Option<String>,
+    pub acp_registry: Vec<AcpRegistryAgentInfo>,
+    pub acp_registry_error: Option<String>,
+    pub acp_registry_loaded: bool,
+    pub acp_registry_search: TextEdit,
+    pub acp_auth: HashMap<String, CustomAcpAuthStatus>,
+    pub acp_login: HashMap<String, AcpLoginFlowState>,
+    pub acp_form_open: bool,
+    pub acp_new_name: TextEdit,
+    pub acp_new_command: TextEdit,
+    pub acp_new_args: TextEdit,
+    pub acp_new_cwd: TextEdit,
+    pub acp_new_env: TextEdit,
+    pub acp_new_auth: TextEdit,
     pub chats: Vec<ChatSummary>,
     pub active_chat_id: Option<String>,
     pub chat_messages: Vec<ChatMessageRecord>,
@@ -146,6 +308,12 @@ pub(crate) struct State {
     pub latest_app_logs: Latest<Result<Vec<AppLogEntry>, String>>,
     pub latest_usage: Latest<Result<UsageSummary, String>>,
     pub latest_accounts: Latest<Result<(DetectedRuntimes, Vec<AccountQuotaReport>), String>>,
+    pub latest_account_action: Latest<(AccountAction, Result<AccountOutcome, String>)>,
+    pub latest_acp_registry: Latest<Result<Vec<AcpRegistryAgentInfo>, String>>,
+    pub latest_acp_auth: Latest<Result<HashMap<String, CustomAcpAuthStatus>, String>>,
+    pub latest_proxy_test: Latest<Result<String, String>>,
+    pub latest_external_test: Latest<Result<String, String>>,
+    pub latest_system_proxy: Latest<(SysProxyAction, Result<SystemProxyState, String>)>,
     pub latest_chats: Latest<Result<ChatSnapshot, String>>,
     pub latest_chat_send: Latest<Result<ChatMessageRecord, String>>,
     pub latest_gateway: Latest<(String, Result<String, String>)>,
@@ -179,9 +347,65 @@ impl State {
             host_input: TextEdit::new(settings.host.clone()),
             anthropic_port_input: TextEdit::new(settings.anthropic_port.to_string()),
             openai_port_input: TextEdit::new(settings.openai_port.to_string()),
+            api_key_input: TextEdit::new(settings.api_key.clone().unwrap_or_default()),
+            cwd_input: TextEdit::new(settings.cwd.clone()),
+            request_timeout_min_input: TextEdit::new(
+                ((settings.request_timeout_ms / 60_000).max(1)).to_string(),
+            ),
+            max_sessions_input: TextEdit::new(settings.max_sessions.max(1).to_string()),
+            idle_ttl_min_input: TextEdit::new(
+                ((settings.idle_session_ttl_ms / 60_000).max(1)).to_string(),
+            ),
+            xai_key_input: TextEdit::new(settings.xai_api_key.clone().unwrap_or_default()),
+            proxy_url_input: TextEdit::new(settings.proxy_url.clone().unwrap_or_default()),
+            router_port_input: TextEdit::new(settings.router_proxy_port.to_string()),
+            router_new_rule_input: TextEdit::new(""),
+            router_rule_inputs: settings
+                .router_rules
+                .iter()
+                .map(|r| TextEdit::new(r.pattern.clone()))
+                .collect(),
+            opencode_providers_input: TextEdit::new(settings.opencode_providers.join(", ")),
+            model_map_input: TextEdit::new(serialize_model_map(&settings.model_map)),
+            provider_proxy_inputs: build_provider_proxy_inputs(&settings),
+            proxy_test_message: None,
+            external_test_message: None,
+            ext_edit_id: None,
+            ext_name_input: TextEdit::new(""),
+            ext_base_url_input: TextEdit::new(""),
+            ext_api_key_input: TextEdit::new(""),
+            ext_models_input: TextEdit::new(""),
+            ext_proxy_url_input: TextEdit::new(""),
+            ext_max_tokens_input: TextEdit::new(""),
+            ext_headers_input: TextEdit::new(""),
+            ext_format: ExternalApiFormat::Openai,
+            ext_proxy_mode: ProxyMode::Inherit,
+            ext_conversation_memory: false,
+            ext_free_only: false,
+            system_proxy_state: None,
             model_search: TextEdit::new(""),
+            model_backend_filter: "all".to_string(),
+            copied_model: None,
             log_search: TextEdit::new(""),
+            log_level_filter: "all".to_string(),
+            expanded_request_id: None,
             chat_input: TextEdit::new(""),
+            chat_system_prompt: TextEdit::new(""),
+            chat_model_search: TextEdit::new(""),
+            chat_model: String::new(),
+            chat_effort: "high".to_string(),
+            chat_protocol: "anthropic".to_string(),
+            chat_show_system: false,
+            chat_picker_open: false,
+            chat_stream: Arc::new(StdMutex::new(ChatStreamBuffer::default())),
+            chat_stream_seen: 0,
+            chat_stream_text: String::new(),
+            chat_stream_thinking: String::new(),
+            chat_generating_chat_id: None,
+            chat_open_thinking: HashMap::new(),
+            stream_waker: None,
+            warming_up: false,
+            warming_backend: None,
             autostart_enabled: !headless && Facade::autostart_enabled(),
             confirm_regenerate_key: false,
             confirm_clear_logs: false,
@@ -199,9 +423,26 @@ impl State {
             app_logs: Vec::new(),
             logs_error: None,
             usage: None,
+            usage_days: 30,
             runtimes: None,
             accounts: Vec::new(),
             accounts_error: None,
+            accounts_feedback: None,
+            account_busy: None,
+            confirm_account_action: None,
+            acp_registry: Vec::new(),
+            acp_registry_error: None,
+            acp_registry_loaded: false,
+            acp_registry_search: TextEdit::new(""),
+            acp_auth: HashMap::new(),
+            acp_login: HashMap::new(),
+            acp_form_open: false,
+            acp_new_name: TextEdit::new(""),
+            acp_new_command: TextEdit::new(""),
+            acp_new_args: TextEdit::new("acp"),
+            acp_new_cwd: TextEdit::new(""),
+            acp_new_env: TextEdit::new(""),
+            acp_new_auth: TextEdit::new(""),
             chats: Vec::new(),
             active_chat_id: None,
             chat_messages: Vec::new(),
@@ -219,6 +460,12 @@ impl State {
             latest_app_logs: Latest::default(),
             latest_usage: Latest::default(),
             latest_accounts: Latest::default(),
+            latest_account_action: Latest::default(),
+            latest_acp_registry: Latest::default(),
+            latest_acp_auth: Latest::default(),
+            latest_proxy_test: Latest::default(),
+            latest_external_test: Latest::default(),
+            latest_system_proxy: Latest::default(),
             latest_chats: Latest::default(),
             latest_chat_send: Latest::default(),
             latest_gateway: Latest::default(),
@@ -234,7 +481,108 @@ impl State {
         self.host_input = TextEdit::new(s.host.clone());
         self.anthropic_port_input = TextEdit::new(s.anthropic_port.to_string());
         self.openai_port_input = TextEdit::new(s.openai_port.to_string());
+        self.api_key_input = TextEdit::new(s.api_key.clone().unwrap_or_default());
+        self.cwd_input = TextEdit::new(s.cwd.clone());
+        self.request_timeout_min_input =
+            TextEdit::new(((s.request_timeout_ms / 60_000).max(1)).to_string());
+        self.max_sessions_input = TextEdit::new(s.max_sessions.max(1).to_string());
+        self.idle_ttl_min_input =
+            TextEdit::new(((s.idle_session_ttl_ms / 60_000).max(1)).to_string());
+        self.xai_key_input = TextEdit::new(s.xai_api_key.clone().unwrap_or_default());
+        self.proxy_url_input = TextEdit::new(s.proxy_url.clone().unwrap_or_default());
+        self.router_port_input = TextEdit::new(s.router_proxy_port.to_string());
+        self.router_rule_inputs = s
+            .router_rules
+            .iter()
+            .map(|r| TextEdit::new(r.pattern.clone()))
+            .collect();
+        self.opencode_providers_input = TextEdit::new(s.opencode_providers.join(", "));
+        self.model_map_input = TextEdit::new(serialize_model_map(&s.model_map));
+        self.provider_proxy_inputs = build_provider_proxy_inputs(s);
+        self.external_test_message = None;
     }
+}
+
+pub(crate) const CLI_PROXY_PROVIDERS: &[(&str, &str, &str)] = &[
+    ("devin", "Devin", "devin"),
+    ("antigravity", "Antigravity", "gemini"),
+    ("opencode", "OpenCode", "opencode"),
+    ("grok", "Grok Build", "grok"),
+    ("codex", "Codex", "openai"),
+    ("copilot", "GitHub Copilot", "copilot"),
+    ("cline", "Cline", "cline"),
+    ("mistral", "Mistral Vibe", "mistral"),
+    ("kimi", "Kimi", "kimi"),
+    ("hermes", "Hermes", "hermes"),
+    ("claude", "Claude Code", "claude"),
+    ("custom", "Custom ACP", "agent"),
+];
+
+pub(crate) fn serialize_model_map(map: &HashMap<String, String>) -> String {
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    keys.into_iter()
+        .map(|k| format!("{k} = {}", map[k]))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn parse_model_map(raw: &str) -> (HashMap<String, String>, usize) {
+    let mut map = HashMap::new();
+    let mut invalid = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((from, to)) = trimmed.split_once('=') else {
+            invalid += 1;
+            continue;
+        };
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() {
+            invalid += 1;
+            continue;
+        }
+        map.insert(from.to_string(), to.to_string());
+    }
+    (map, invalid)
+}
+
+fn build_provider_proxy_inputs(settings: &AppSettings) -> HashMap<String, TextEdit> {
+    let mut inputs = HashMap::new();
+    for (key, _, _) in CLI_PROXY_PROVIDERS {
+        let url = settings
+            .provider_proxies
+            .get(*key)
+            .and_then(|p| p.proxy_url.clone())
+            .unwrap_or_default();
+        inputs.insert((*key).to_string(), TextEdit::new(url));
+    }
+    let mut account_keys: Vec<String> = settings
+        .provider_accounts
+        .iter()
+        .flat_map(|(provider, list)| {
+            list.iter()
+                .map(move |a| format!("{provider}:{}", a.id))
+        })
+        .collect();
+    for a in &settings.antigravity_accounts {
+        let key = format!("antigravity:{}", a.id);
+        if !account_keys.contains(&key) {
+            account_keys.push(key);
+        }
+    }
+    for key in account_keys {
+        let url = settings
+            .provider_proxies
+            .get(&key)
+            .and_then(|p| p.proxy_url.clone())
+            .unwrap_or_default();
+        inputs.insert(key, TextEdit::new(url));
+    }
+    inputs
 }
 
 fn demo_model(
@@ -461,6 +809,10 @@ pub(crate) fn apply_demo(s: &mut State) {
         message_count: 2,
     }];
     s.active_chat_id = Some("demo-1".into());
+    s.chat_model = "gpt-5.2-codex".into();
+    s.chat_effort = "medium".into();
+    s.chat_protocol = "openai".into();
+    s.chat_system_prompt = TextEdit::new("");
     s.chat_messages = vec![
         ChatMessageRecord {
             id: "m-1".into(),
@@ -605,12 +957,19 @@ fn demo_log(id: i64, level: &str, source: &str, message: &str) -> AppLogEntry {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn setup(s: &mut State, waker: Waker) {
+    s.stream_waker = Some(waker.clone());
     s.latest_status.set_waker(waker.clone());
     s.latest_models.set_waker(waker.clone());
     s.latest_req_logs.set_waker(waker.clone());
     s.latest_app_logs.set_waker(waker.clone());
     s.latest_usage.set_waker(waker.clone());
     s.latest_accounts.set_waker(waker.clone());
+    s.latest_account_action.set_waker(waker.clone());
+    s.latest_acp_registry.set_waker(waker.clone());
+    s.latest_acp_auth.set_waker(waker.clone());
+    s.latest_proxy_test.set_waker(waker.clone());
+    s.latest_external_test.set_waker(waker.clone());
+    s.latest_system_proxy.set_waker(waker.clone());
     s.latest_chats.set_waker(waker.clone());
     s.latest_chat_send.set_waker(waker.clone());
     s.latest_gateway.set_waker(waker.clone());
@@ -633,6 +992,97 @@ pub(crate) fn request_models(s: &mut State) {
     s.latest_models.request((), move |_| f.list_models());
 }
 
+pub(crate) fn warm_up_backends_action(s: &mut State) {
+    if s.busy.models || s.warming_up || s.warming_backend.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else {
+        request_status(s);
+        request_models(s);
+        return;
+    };
+    s.warming_up = true;
+    s.busy.models = true;
+    s.models_error = None;
+    s.latest_models.request((), move |_| f.warm_up_backends(true));
+}
+
+pub(crate) fn warm_up_backend_action(s: &mut State, backend_key: String) {
+    if s.busy.models || s.warming_up || s.warming_backend.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else {
+        request_status(s);
+        return;
+    };
+    s.warming_backend = Some(backend_key.clone());
+    s.busy.models = true;
+    s.models_error = None;
+    s.latest_models.request(backend_key, move |key| {
+        f.warm_up_backend(&key, true)
+    });
+}
+
+pub(crate) fn model_is_disabled(settings: &AppSettings, m: &BackendModelEntry) -> bool {
+    let qualified = m.qualified_id.to_lowercase();
+    let gateway = m.gateway_id.to_lowercase();
+    settings.disabled_models.iter().any(|d| {
+        let d = d.to_lowercase();
+        d == qualified || d == gateway
+    })
+}
+
+pub(crate) fn toggle_model_enabled_action(s: &mut State, qualified_id: String) {
+    let Some(model) = s
+        .models
+        .iter()
+        .find(|m| m.qualified_id == qualified_id)
+        .cloned()
+    else {
+        return;
+    };
+    let disabled_now = model_is_disabled(&s.settings, &model);
+    let qualified = model.qualified_id.to_lowercase();
+    let gateway = model.gateway_id.to_lowercase();
+    let mut disabled = s.settings.disabled_models.clone();
+    if disabled_now {
+        disabled.retain(|d| {
+            let d = d.to_lowercase();
+            d != qualified && d != gateway
+        });
+    } else if !disabled.iter().any(|d| d.to_lowercase() == qualified) {
+        disabled.push(model.qualified_id.clone());
+    }
+
+    let mut next = s.settings.clone();
+    next.disabled_models = disabled.clone();
+    s.settings.disabled_models = disabled.clone();
+    s.draft.disabled_models = disabled;
+
+    if let Some(f) = s.facade.clone() {
+        s.latest_settings_action
+            .request((SettingsOp::SaveModels, f), move |(op, f)| {
+                (op, f.save_settings(next, true))
+            });
+    }
+}
+
+pub(crate) fn open_chat_for_model_action(s: &mut State, qualified_id: String) {
+    s.chat_model = qualified_id;
+    let options = chat_effort_options(s);
+    if !options.contains(&s.chat_effort.as_str()) {
+        if let Some(last) = options.last() {
+            s.chat_effort = (*last).to_string();
+        }
+    }
+    s.chat_picker_open = false;
+    s.chat_model_search = TextEdit::new("");
+    s.tab = Tab::Chat;
+    if s.chats.is_empty() {
+        refresh_chats(s);
+    }
+}
+
 pub(crate) fn request_logs(s: &mut State) {
     let Some(f) = s.facade.clone() else { return };
     let search = s.log_search.text.trim().to_string();
@@ -644,14 +1094,18 @@ pub(crate) fn request_logs(s: &mut State) {
             f.query_request_logs(Some(300), search)
         });
     } else {
-        s.latest_app_logs.request((), move |_| f.query_app_logs(Some(400), None));
+        let level = (s.log_level_filter != "all").then(|| s.log_level_filter.clone());
+        s.latest_app_logs
+            .request((), move |_| f.query_app_logs(Some(400), level));
     }
 }
 
 pub(crate) fn request_usage(s: &mut State) {
     let Some(f) = s.facade.clone() else { return };
+    let days = s.usage_days;
     s.busy.usage = true;
-    s.latest_usage.request((), move |_| f.usage_summary(Some(30)));
+    s.latest_usage
+        .request(days, move |days| f.usage_summary(Some(days)));
 }
 
 pub(crate) fn refresh_logs_page(s: &mut State) {
@@ -800,11 +1254,16 @@ pub(crate) fn toggle_autostart(s: &mut State) {
     let target = !s.autostart_enabled;
     if s.headless || s.facade.is_none() {
         s.autostart_enabled = target;
+        s.draft.autostart_os = target;
+        s.settings.autostart_os = target;
         return;
     }
     match Facade::set_autostart(target) {
         Ok(enabled) => {
             s.autostart_enabled = enabled;
+            s.draft.autostart_os = enabled;
+            let mut next = s.settings.clone();
+            next.autostart_os = enabled;
             s.settings_message = Some((
                 true,
                 if enabled {
@@ -813,6 +1272,7 @@ pub(crate) fn toggle_autostart(s: &mut State) {
                     "Автозапуск с Windows отключён".to_string()
                 },
             ));
+            persist_settings_live(s, next);
         }
         Err(err) => {
             s.settings_message = Some((false, format!("Не удалось изменить автозапуск: {err}")));
@@ -828,6 +1288,485 @@ pub(crate) fn refresh_accounts_page(s: &mut State) {
         let rt = f.detect_runtimes()?;
         let accounts = f.accounts_and_quotas()?;
         Ok((rt, accounts))
+    });
+    let ids: Vec<String> = s
+        .settings
+        .custom_acp_agents
+        .iter()
+        .map(|a| a.id.clone())
+        .collect();
+    if !ids.is_empty() {
+        request_acp_auth_for(s, ids);
+    }
+}
+
+pub(crate) fn persist_settings_live(s: &mut State, next: AppSettings) {
+    s.settings = next.clone();
+    let Some(f) = s.facade.clone() else { return };
+    s.latest_settings_action
+        .request((SettingsOp::SaveModels, f), move |(op, f)| {
+            (op, f.save_settings(next, true))
+        });
+}
+
+pub(crate) fn toggle_provider_enabled_action(s: &mut State, provider: &str) {
+    let mut next = s.settings.clone();
+    match provider {
+        "devin" => {
+            next.enable_devin = !next.enable_devin;
+            s.draft.enable_devin = next.enable_devin;
+        }
+        "antigravity" => {
+            next.enable_antigravity = !next.enable_antigravity;
+            s.draft.enable_antigravity = next.enable_antigravity;
+        }
+        "opencode" => {
+            next.enable_opencode = !next.enable_opencode;
+            s.draft.enable_opencode = next.enable_opencode;
+        }
+        "grok" => {
+            next.enable_grok = !next.enable_grok;
+            s.draft.enable_grok = next.enable_grok;
+        }
+        "codex" => {
+            next.enable_codex = !next.enable_codex;
+            s.draft.enable_codex = next.enable_codex;
+        }
+        "copilot" => {
+            next.enable_copilot = !next.enable_copilot;
+            s.draft.enable_copilot = next.enable_copilot;
+        }
+        "cursor" => {
+            next.enable_cursor = !next.enable_cursor;
+            s.draft.enable_cursor = next.enable_cursor;
+        }
+        "cline" => {
+            next.enable_cline = !next.enable_cline;
+            s.draft.enable_cline = next.enable_cline;
+        }
+        "mistral" => {
+            next.enable_mistral = !next.enable_mistral;
+            s.draft.enable_mistral = next.enable_mistral;
+        }
+        "kimi" => {
+            next.enable_kimi = !next.enable_kimi;
+            s.draft.enable_kimi = next.enable_kimi;
+        }
+        "hermes" => {
+            next.enable_hermes = !next.enable_hermes;
+            s.draft.enable_hermes = next.enable_hermes;
+        }
+        "claude" => {
+            next.enable_claude = !next.enable_claude;
+            s.draft.enable_claude = next.enable_claude;
+        }
+        _ => return,
+    }
+    persist_settings_live(s, next);
+}
+
+fn begin_account_action(s: &mut State, busy_key: String) {
+    s.account_busy = Some(busy_key);
+    s.accounts_feedback = None;
+}
+
+pub(crate) fn download_runtime_action(s: &mut State, provider: String) {
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    begin_account_action(s, format!("dl-{provider}"));
+    let action = AccountAction::DownloadRuntime {
+        provider: provider.clone(),
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::DownloadRuntime { provider } = &action else {
+            unreachable!()
+        };
+        let result = f
+            .download_provider_runtime(provider)
+            .map(|path| AccountOutcome::Message(format!("CLI {provider} установлен: {path}")));
+        (action, result)
+    });
+}
+
+pub(crate) fn login_provider_action(s: &mut State, provider: String, account_id: Option<String>) {
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    let busy = match &account_id {
+        Some(id) => format!("login-{provider}-{id}"),
+        None => format!("login-{provider}-"),
+    };
+    begin_account_action(s, busy);
+    let action = AccountAction::LoginProvider {
+        provider: provider.clone(),
+        account_id: account_id.clone(),
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::LoginProvider {
+            provider,
+            account_id,
+        } = &action
+        else {
+            unreachable!()
+        };
+        let result = f
+            .login_provider_account(provider, account_id.clone())
+            .map(|msg| AccountOutcome::Message(format!("{provider}: {msg}")));
+        (action, result)
+    });
+}
+
+pub(crate) fn add_provider_account_action(s: &mut State, provider: String) {
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    begin_account_action(s, format!("add-{provider}"));
+    let action = AccountAction::AddProvider {
+        provider: provider.clone(),
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::AddProvider { provider } = &action else {
+            unreachable!()
+        };
+        let result = f.add_provider_account(provider, None).map(|acc| {
+            AccountOutcome::AddedProvider {
+                provider: provider.clone(),
+                account_id: acc.id,
+                label: acc.label,
+            }
+        });
+        (action, result)
+    });
+}
+
+pub(crate) fn remove_account_action(
+    s: &mut State,
+    provider: String,
+    account_id: Option<String>,
+    delete_files: bool,
+) {
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    s.confirm_account_action = None;
+    let busy = match &account_id {
+        Some(id) => format!("out-{provider}-{id}"),
+        None => format!("out-{provider}-"),
+    };
+    begin_account_action(s, busy);
+    let action = AccountAction::RemoveProvider {
+        provider: provider.clone(),
+        account_id: account_id.clone(),
+        delete_files,
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::RemoveProvider {
+            provider,
+            account_id,
+            delete_files,
+        } = &action
+        else {
+            unreachable!()
+        };
+        let result = f
+            .remove_or_logout_account(provider, account_id.clone(), *delete_files)
+            .map(|_| AccountOutcome::Message(format!("Аккаунт {provider} отключён")));
+        (action, result)
+    });
+}
+
+pub(crate) fn regenerate_machine_action(
+    s: &mut State,
+    provider: String,
+    account_id: String,
+) {
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    s.confirm_account_action = None;
+    begin_account_action(s, format!("regen-{provider}-{account_id}"));
+    let action = AccountAction::RegenerateMachine {
+        provider: provider.clone(),
+        account_id: account_id.clone(),
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::RegenerateMachine {
+            provider,
+            account_id,
+        } = &action
+        else {
+            unreachable!()
+        };
+        let result = f.regenerate_machine_ids(provider, account_id).map(|_| {
+            AccountOutcome::Message(
+                "Machine-id перегенерирован: аккаунт теперь выглядит новым устройством".to_string(),
+            )
+        });
+        (action, result)
+    });
+}
+
+pub(crate) fn request_acp_registry(s: &mut State) {
+    let Some(f) = s.facade.clone() else { return };
+    s.acp_registry_error = None;
+    s.latest_acp_registry.request((), move |_| f.get_acp_registry());
+}
+
+pub(crate) fn request_acp_auth_for(s: &mut State, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    s.latest_acp_auth.request(ids, move |ids| {
+        let mut map = HashMap::new();
+        for id in ids {
+            if let Ok(status) = f.custom_acp_auth_status(&id) {
+                map.insert(id, status);
+            }
+        }
+        Ok(map)
+    });
+}
+
+pub(crate) fn acp_login_start_action(s: &mut State, agent_id: String) {
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    begin_account_action(s, format!("acp-login-{agent_id}"));
+    s.acp_login
+        .insert(agent_id.clone(), AcpLoginFlowState::default());
+    let action = AccountAction::AcpLoginStart {
+        agent_id: agent_id.clone(),
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::AcpLoginStart { agent_id } = &action else {
+            unreachable!()
+        };
+        let result = f
+            .custom_acp_login_start(agent_id)
+            .map(|start| AccountOutcome::AcpLoginStarted {
+                agent_id: agent_id.clone(),
+                start,
+            });
+        (action, result)
+    });
+}
+
+pub(crate) fn acp_logout_action(s: &mut State, agent_id: String) {
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    begin_account_action(s, format!("acp-logout-{agent_id}"));
+    let action = AccountAction::AcpLogout {
+        agent_id: agent_id.clone(),
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::AcpLogout { agent_id } = &action else {
+            unreachable!()
+        };
+        let result = f
+            .custom_acp_logout(agent_id)
+            .map(|_| AccountOutcome::Message("Выход из ACP-агента выполнен".to_string()));
+        (action, result)
+    });
+}
+
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in name.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "acp-agent".to_string()
+    } else {
+        out
+    }
+}
+
+fn unique_acp_id(s: &State, base: &str) -> String {
+    let mut id = base.to_string();
+    let mut n = 2;
+    while s.settings.custom_acp_agents.iter().any(|a| a.id == id) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    id
+}
+
+fn persist_custom_acp_agents(s: &mut State, agents: Vec<CustomAcpAgentConfig>) {
+    let mut next = s.settings.clone();
+    next.custom_acp_agents = agents.clone();
+    s.draft.custom_acp_agents = agents;
+    persist_settings_live(s, next);
+}
+
+pub(crate) fn save_custom_acp_agent_action(s: &mut State) {
+    let name = s.acp_new_name.text.trim().to_string();
+    let command = s.acp_new_command.text.trim().to_string();
+    if name.is_empty() || command.is_empty() {
+        s.accounts_feedback = Some((false, "Укажите название и команду ACP-агента".to_string()));
+        return;
+    }
+    let base = slugify(&name);
+    let id = unique_acp_id(s, &base);
+    let args: Vec<String> = s
+        .acp_new_args
+        .text
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let mut env = HashMap::new();
+    for line in s.acp_new_env.text.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() {
+                env.insert(key.to_string(), value.trim().to_string());
+            }
+        }
+    }
+    let cwd = {
+        let v = s.acp_new_cwd.text.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    };
+    let auth_method_id = {
+        let v = s.acp_new_auth.text.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    };
+    let agent = CustomAcpAgentConfig {
+        id,
+        name: name.clone(),
+        command,
+        args,
+        env,
+        cwd,
+        auth_method_id,
+        enabled: true,
+    };
+    let mut agents = s.settings.custom_acp_agents.clone();
+    agents.push(agent);
+    persist_custom_acp_agents(s, agents);
+    s.acp_new_name = TextEdit::new("");
+    s.acp_new_command = TextEdit::new("");
+    s.acp_new_args = TextEdit::new("acp");
+    s.acp_new_cwd = TextEdit::new("");
+    s.acp_new_env = TextEdit::new("");
+    s.acp_new_auth = TextEdit::new("");
+    s.acp_form_open = false;
+    s.accounts_feedback = Some((true, format!("ACP-агент {name} добавлен")));
+}
+
+pub(crate) fn remove_custom_acp_agent_action(s: &mut State, agent_id: String) {
+    s.confirm_account_action = None;
+    let agents: Vec<CustomAcpAgentConfig> = s
+        .settings
+        .custom_acp_agents
+        .iter()
+        .filter(|a| a.id != agent_id)
+        .cloned()
+        .collect();
+    persist_custom_acp_agents(s, agents);
+    s.acp_auth.remove(&agent_id);
+    s.acp_login.remove(&agent_id);
+    s.accounts_feedback = Some((true, "ACP-агент удалён".to_string()));
+}
+
+pub(crate) fn add_registry_agent_action(s: &mut State, agent_id: String) {
+    let Some(agent) = s
+        .acp_registry
+        .iter()
+        .find(|a| a.id == agent_id)
+        .cloned()
+    else {
+        return;
+    };
+    if s.settings
+        .custom_acp_agents
+        .iter()
+        .any(|c| c.id == agent.id || c.name == agent.name)
+    {
+        return;
+    }
+    if agent.has_npx {
+        if let Some(package) = &agent.npx_package {
+            let mut args = vec!["-y".to_string(), package.clone()];
+            args.extend(agent.npx_args.clone());
+            let entry = CustomAcpAgentConfig {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+                command: "npx".to_string(),
+                args,
+                env: HashMap::new(),
+                cwd: None,
+                auth_method_id: None,
+                enabled: true,
+            };
+            let mut agents = s.settings.custom_acp_agents.clone();
+            agents.push(entry);
+            persist_custom_acp_agents(s, agents);
+            s.accounts_feedback = Some((true, format!("{} добавлен из реестра", agent.name)));
+            return;
+        }
+    }
+    if !agent.has_binary {
+        if agent.has_uvx {
+            if let Some(package) = &agent.uvx_package {
+                let mut args = vec![package.clone()];
+                args.extend(agent.uvx_args.clone());
+                let entry = CustomAcpAgentConfig {
+                    id: agent.id.clone(),
+                    name: agent.name.clone(),
+                    command: "uvx".to_string(),
+                    args,
+                    env: HashMap::new(),
+                    cwd: None,
+                    auth_method_id: None,
+                    enabled: true,
+                };
+                let mut agents = s.settings.custom_acp_agents.clone();
+                agents.push(entry);
+                persist_custom_acp_agents(s, agents);
+                s.accounts_feedback = Some((true, format!("{} добавлен из реестра", agent.name)));
+            }
+        }
+        return;
+    }
+    if s.account_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    begin_account_action(s, format!("acp-add-{}", agent.id));
+    let action = AccountAction::InstallRegistryAgent {
+        agent: agent.clone(),
+    };
+    s.latest_account_action.request((action, f), |(action, f)| {
+        let AccountAction::InstallRegistryAgent { agent } = &action else {
+            unreachable!()
+        };
+        let result = f
+            .install_acp_registry_binary(&agent.id)
+            .map(|binary| AccountOutcome::InstalledAcp {
+                agent: agent.clone(),
+                binary,
+            });
+        (action, result)
     });
 }
 
@@ -857,26 +1796,100 @@ fn request_chat_snapshot(s: &mut State, active: Option<String>) {
     });
 }
 
-pub(crate) fn create_chat_action(s: &mut State) {
-    let Some(f) = &s.facade else { return };
-    let model = s
+pub(crate) fn default_chat_model(s: &State) -> String {
+    if !s.chat_model.trim().is_empty() {
+        return s.chat_model.clone();
+    }
+    let want = s.settings.default_model.as_str();
+    s.models
+        .iter()
+        .find(|m| m.qualified_id == want || m.gateway_id == want || m.native_id == want)
+        .or_else(|| s.models.first())
+        .map(|m| m.qualified_id.clone())
+        .unwrap_or_else(|| "gpt-5.2-codex".to_string())
+}
+
+pub(crate) fn chat_effort_options(s: &State) -> Vec<&'static str> {
+    const ORDER: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let model = s.chat_model.as_str();
+    let Some(m) = s
         .models
-        .first()
-        .map(|m| m.id.clone())
-        .unwrap_or_else(|| "gpt-5.2-codex".to_string());
-    match f.create_chat(
-        "Новый тест-чат".into(),
-        model,
-        "openai".into(),
-        String::new(),
-        String::new(),
-    ) {
+        .iter()
+        .find(|m| m.qualified_id == model || m.gateway_id == model || m.native_id == model)
+    else {
+        return ORDER.to_vec();
+    };
+    if m.supported_efforts.len() >= 2 {
+        let allowed: Vec<&'static str> = ORDER
+            .into_iter()
+            .filter(|lvl| m.supported_efforts.iter().any(|e| e.as_str() == *lvl))
+            .collect();
+        if !allowed.is_empty() {
+            return allowed;
+        }
+    }
+    ORDER.to_vec()
+}
+
+pub(crate) fn sync_chat_fields_from_chat(s: &mut State, chat: &ChatSummary) {
+    s.chat_model = chat.model_id.clone();
+    s.chat_effort = if chat.effort.is_empty() {
+        "high".to_string()
+    } else {
+        chat.effort.clone()
+    };
+    s.chat_protocol = if chat.protocol.is_empty() {
+        "anthropic".to_string()
+    } else {
+        chat.protocol.clone()
+    };
+    s.chat_system_prompt = TextEdit::new(chat.system_prompt.clone());
+    s.chat_open_thinking.clear();
+}
+
+pub(crate) fn persist_chat_meta(s: &mut State) {
+    let Some(chat_id) = s.active_chat_id.clone() else {
+        return;
+    };
+    let Some(f) = s.facade.clone() else {
+        return;
+    };
+    let model = default_chat_model(s);
+    let protocol = if s.chat_protocol.is_empty() {
+        "anthropic".to_string()
+    } else {
+        s.chat_protocol.clone()
+    };
+    let effort = s.chat_effort.clone();
+    let prompt = s.chat_system_prompt.text.clone();
+    if let Err(err) = f.update_chat_meta(&chat_id, &model, &protocol, &effort, &prompt) {
+        s.chat_error = Some(err);
+    } else if let Some(chat) = s.chats.iter_mut().find(|c| c.id == chat_id) {
+        chat.model_id = model;
+        chat.protocol = protocol;
+        chat.effort = effort;
+        chat.system_prompt = prompt;
+    }
+}
+
+pub(crate) fn create_chat_action(s: &mut State) {
+    let Some(f) = s.facade.clone() else { return };
+    let model = default_chat_model(s);
+    let protocol = if s.chat_protocol.is_empty() {
+        "anthropic".to_string()
+    } else {
+        s.chat_protocol.clone()
+    };
+    let effort = s.chat_effort.clone();
+    let prompt = s.chat_system_prompt.text.clone();
+    match f.create_chat("Новый чат".into(), model, protocol, effort, prompt) {
         Ok(chat) => {
             let chat_id = chat.id.clone();
             s.active_chat_id = Some(chat_id.clone());
             s.chats.insert(0, chat);
             s.chat_messages = Vec::new();
             s.chat_error = None;
+            s.chat_picker_open = false;
             request_chat_snapshot(s, Some(chat_id));
         }
         Err(err) => s.chat_error = Some(err),
@@ -884,18 +1897,77 @@ pub(crate) fn create_chat_action(s: &mut State) {
 }
 
 pub(crate) fn select_chat_action(s: &mut State, chat_id: String) {
+    if let Some(chat) = s.chats.iter().find(|c| c.id == chat_id).cloned() {
+        sync_chat_fields_from_chat(s, &chat);
+    }
     s.active_chat_id = Some(chat_id.clone());
     s.chat_messages = Vec::new();
     s.chat_error = None;
+    s.chat_picker_open = false;
+    s.chat_open_thinking.clear();
     request_chat_snapshot(s, Some(chat_id));
+}
+
+pub(crate) fn set_chat_model_action(s: &mut State, model_id: String) {
+    s.chat_model = model_id;
+    let options = chat_effort_options(s);
+    if !options.contains(&s.chat_effort.as_str()) {
+        if let Some(last) = options.last() {
+            s.chat_effort = (*last).to_string();
+        }
+    }
+    s.chat_picker_open = false;
+    s.chat_model_search = TextEdit::new("");
+    persist_chat_meta(s);
+}
+
+pub(crate) fn cycle_chat_effort_action(s: &mut State) {
+    let options = chat_effort_options(s);
+    let idx = options
+        .iter()
+        .position(|lvl| *lvl == s.chat_effort.as_str())
+        .unwrap_or(0);
+    let next = options[(idx + 1) % options.len()];
+    s.chat_effort = next.to_string();
+    persist_chat_meta(s);
+}
+
+pub(crate) fn set_chat_protocol_action(s: &mut State, protocol: &'static str) {
+    s.chat_protocol = protocol.to_string();
+    persist_chat_meta(s);
+}
+
+pub(crate) fn toggle_chat_thinking(s: &mut State, message_id: &str) {
+    let current = s
+        .chat_open_thinking
+        .get(message_id)
+        .copied()
+        .unwrap_or(s.settings.show_thinking_in_chat);
+    s.chat_open_thinking
+        .insert(message_id.to_string(), !current);
+}
+
+pub(crate) fn stop_chat_generation_action(s: &mut State) {
+    let Some(f) = s.facade.clone() else { return };
+    let target = s
+        .chat_generating_chat_id
+        .clone()
+        .or_else(|| s.active_chat_id.clone());
+    if let Some(chat_id) = target {
+        let _ = f.stop_chat_generation(&chat_id);
+    }
 }
 
 pub(crate) fn delete_chat_action(s: &mut State, chat_id: String) {
     s.confirm_delete_chat = None;
-    let Some(f) = &s.facade else { return };
+    let Some(f) = s.facade.clone() else { return };
     if let Err(err) = f.delete_chat(&chat_id) {
         s.chat_error = Some(err);
         return;
+    }
+    if s.active_chat_id.as_deref() == Some(chat_id.as_str()) {
+        s.active_chat_id = None;
+        s.chat_messages.clear();
     }
     refresh_chats(s);
 }
@@ -908,34 +1980,109 @@ pub(crate) fn send_chat_action(s: &mut State) {
     if content.is_empty() {
         return;
     }
+    let Some(f) = s.facade.clone() else { return };
+    if s.active_chat_id.is_none() {
+        let model = default_chat_model(s);
+        let protocol = if s.chat_protocol.is_empty() {
+            "anthropic".to_string()
+        } else {
+            s.chat_protocol.clone()
+        };
+        let effort = s.chat_effort.clone();
+        let prompt = s.chat_system_prompt.text.clone();
+        let title: String = content.chars().take(40).collect();
+        match f.create_chat(title, model, protocol, effort, prompt) {
+            Ok(chat) => {
+                s.active_chat_id = Some(chat.id.clone());
+                s.chats.insert(0, chat);
+                s.chat_messages.clear();
+            }
+            Err(err) => {
+                s.chat_error = Some(err);
+                return;
+            }
+        }
+    }
     let Some(chat_id) = s.active_chat_id.clone() else {
         s.chat_error = Some("Создайте или выберите чат.".to_string());
         return;
     };
-    let Some(f) = s.facade.clone() else { return };
+    persist_chat_meta(s);
+    let model = default_chat_model(s);
+    let effort = s.chat_effort.clone();
+    let protocol = if s.chat_protocol.is_empty() {
+        "anthropic".to_string()
+    } else {
+        s.chat_protocol.clone()
+    };
+    let system_prompt = s.chat_system_prompt.text.clone();
     s.chat_input = TextEdit::new("");
     s.busy.chat_send = true;
     s.chat_error = None;
+    s.chat_generating_chat_id = Some(chat_id.clone());
+    let rev = if let Ok(mut buffer) = s.chat_stream.lock() {
+        buffer.text.clear();
+        buffer.thinking.clear();
+        buffer.rev = buffer.rev.wrapping_add(1);
+        buffer.rev
+    } else {
+        s.chat_stream_seen
+    };
+    s.chat_stream_seen = rev;
+    s.chat_stream_text.clear();
+    s.chat_stream_thinking.clear();
+
     let optim_msg = ChatMessageRecord {
         id: uuid::Uuid::new_v4().to_string(),
         chat_id: chat_id.clone(),
         role: "user".into(),
         content: content.clone(),
         thinking: String::new(),
-        model_id: None,
-        effort: None,
+        model_id: Some(model.clone()),
+        effort: Some(effort.clone()),
         input_tokens: 0,
         output_tokens: 0,
         latency_ms: 0,
         cost_usd: 0.0,
-        usage_source: "estimated".into(),
+        usage_source: "none".into(),
         created_at: chrono::Utc::now().to_rfc3339(),
     };
     s.chat_messages.push(optim_msg);
-    s.latest_chat_send
-        .request((chat_id, content), move |(id, text)| {
-            f.send_chat_message(&id, &text)
-        });
+
+    let buffer = s.chat_stream.clone();
+    let waker = s.stream_waker.clone();
+    let on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync> = Arc::new(move |event| {
+        if let Ok(mut b) = buffer.lock() {
+            match event.kind {
+                "thinking" => b.thinking.push_str(&event.chunk),
+                _ => b.text.push_str(&event.chunk),
+            }
+            b.rev = b.rev.wrapping_add(1);
+        }
+        if let Some(w) = &waker {
+            w();
+        }
+    });
+    let req = ChatSendRequest {
+        chat_id,
+        content,
+        model_id: model,
+        effort,
+        protocol,
+        system_prompt,
+        on_event,
+    };
+    s.latest_chat_send.request(req, move |req| {
+        f.send_chat_message(
+            &req.chat_id,
+            &req.content,
+            &req.model_id,
+            &req.effort,
+            &req.protocol,
+            &req.system_prompt,
+            Some(req.on_event),
+        )
+    });
 }
 
 pub(crate) fn start_proxy(s: &mut State) {
@@ -988,11 +2135,96 @@ pub(crate) fn save_settings_action(s: &mut State) {
         s.settings_message = Some((false, "Порт должен быть больше нуля".to_string()));
         return;
     }
+    let Ok(timeout_min) = s.request_timeout_min_input.text.trim().parse::<u64>() else {
+        s.settings_message = Some((false, "Ожидание модели должно быть числом минут от 1 до 120".to_string()));
+        return;
+    };
+    if !(1..=120).contains(&timeout_min) {
+        s.settings_message = Some((false, "Ожидание модели должно быть от 1 до 120 минут".to_string()));
+        return;
+    }
+    let Ok(max_sessions) = s.max_sessions_input.text.trim().parse::<usize>() else {
+        s.settings_message = Some((false, "Сессий на агента должно быть числом от 1 до 32".to_string()));
+        return;
+    };
+    if !(1..=32).contains(&max_sessions) {
+        s.settings_message = Some((false, "Сессий на агента должно быть от 1 до 32".to_string()));
+        return;
+    }
+    let Ok(idle_min) = s.idle_ttl_min_input.text.trim().parse::<u64>() else {
+        s.settings_message = Some((false, "Простой сессии должен быть числом минут от 1 до 720".to_string()));
+        return;
+    };
+    if !(1..=720).contains(&idle_min) {
+        s.settings_message = Some((false, "Простой сессии должен быть от 1 до 720 минут".to_string()));
+        return;
+    }
+    let Ok(router_port) = s.router_port_input.text.trim().parse::<u16>() else {
+        s.settings_message = Some((false, "Порт роутер-прокси должен быть числом от 1 до 65535".to_string()));
+        return;
+    };
+    if router_port == 0 {
+        s.settings_message = Some((false, "Порт роутер-прокси должен быть больше нуля".to_string()));
+        return;
+    }
+    let (model_map, invalid_map_lines) = parse_model_map(&s.model_map_input.text);
+    if invalid_map_lines > 0 {
+        s.settings_message = Some((
+            false,
+            format!("В подмене id моделей есть строки без «=»: {invalid_map_lines}"),
+        ));
+        return;
+    }
 
     let mut next = s.draft.clone();
     next.host = host;
     next.anthropic_port = anthropic_port;
     next.openai_port = openai_port;
+    next.api_key = {
+        let v = s.api_key_input.text.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    };
+    next.cwd = s.cwd_input.text.trim().to_string();
+    next.request_timeout_ms = timeout_min * 60_000;
+    next.max_sessions = max_sessions;
+    next.idle_session_ttl_ms = idle_min * 60_000;
+    next.xai_api_key = {
+        let v = s.xai_key_input.text.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    };
+    next.proxy_url = {
+        let v = s.proxy_url_input.text.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    };
+    next.router_proxy_port = router_port;
+    next.opencode_providers = s
+        .opencode_providers_input
+        .text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .collect();
+    next.model_map = model_map;
+    for (key, input) in &s.provider_proxy_inputs {
+        if let Some(entry) = next.provider_proxies.get_mut(key) {
+            let trimmed = input.text.trim();
+            entry.proxy_url = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+    }
+    next.provider_proxies.retain(|_, cfg| {
+        !(cfg.mode == ProxyMode::Inherit && cfg.identity_mode == IdentityMode::Inherit)
+    });
+    for (i, rule) in next.router_rules.iter_mut().enumerate() {
+        if let Some(input) = s.router_rule_inputs.get(i) {
+            let pattern = input.text.trim().to_lowercase();
+            if !pattern.is_empty() {
+                rule.pattern = pattern;
+            }
+        }
+    }
+    next.router_rules.retain(|r| !r.pattern.trim().is_empty());
+
     s.draft = next.clone();
     s.settings_message = None;
 
@@ -1016,6 +2248,476 @@ pub(crate) fn reset_settings_draft(s: &mut State) {
     let saved = s.settings.clone();
     s.sync_inputs(&saved);
     s.settings_message = None;
+    s.proxy_test_message = None;
+    s.external_test_message = None;
+}
+
+pub(crate) fn cycle_auto_title_model(s: &mut State) {
+    let mut options: Vec<Option<String>> = vec![None, Some("free".to_string())];
+    for m in s.models.iter().filter(|m| m.is_free).take(20) {
+        options.push(Some(m.qualified_id.clone()));
+    }
+    let idx = options
+        .iter()
+        .position(|o| *o == s.draft.auto_title_model)
+        .map(|i| (i + 1) % options.len())
+        .unwrap_or(1);
+    s.draft.auto_title_model = options[idx].clone();
+    s.draft.auto_title_model = match &s.draft.auto_title_model {
+        Some(v) if v == "free" => Some("free".to_string()),
+        other => other.clone(),
+    };
+}
+
+pub(crate) fn cycle_thought_level(s: &mut State) {
+    const LEVELS: [Option<ThoughtLevel>; 8] = [
+        None,
+        Some(ThoughtLevel::None),
+        Some(ThoughtLevel::Minimal),
+        Some(ThoughtLevel::Low),
+        Some(ThoughtLevel::Medium),
+        Some(ThoughtLevel::High),
+        Some(ThoughtLevel::Xhigh),
+        Some(ThoughtLevel::Max),
+    ];
+    let idx = LEVELS
+        .iter()
+        .position(|l| *l == s.draft.thought_level)
+        .map(|i| (i + 1) % LEVELS.len())
+        .unwrap_or(0);
+    s.draft.thought_level = LEVELS[idx];
+}
+
+pub(crate) fn cycle_speed(s: &mut State) {
+    const SPEEDS: [Option<SpeedMode>; 4] = [
+        None,
+        Some(SpeedMode::Standard),
+        Some(SpeedMode::Fast),
+        Some(SpeedMode::Ultrafast),
+    ];
+    let idx = SPEEDS
+        .iter()
+        .position(|v| *v == s.draft.speed)
+        .map(|i| (i + 1) % SPEEDS.len())
+        .unwrap_or(0);
+    s.draft.speed = SPEEDS[idx];
+}
+
+pub(crate) fn cycle_show_tools(s: &mut State) {
+    s.draft.show_tools = match s.draft.show_tools {
+        ShowToolsMode::Thinking => ShowToolsMode::Text,
+        ShowToolsMode::Text => ShowToolsMode::None,
+        ShowToolsMode::None => ShowToolsMode::Thinking,
+    };
+}
+
+pub(crate) fn cycle_opencode_filter(s: &mut State) {
+    s.draft.opencode_filter = match s.draft.opencode_filter {
+        OpenCodeFilterMode::GoFree => OpenCodeFilterMode::All,
+        OpenCodeFilterMode::All => OpenCodeFilterMode::Custom,
+        OpenCodeFilterMode::Custom => OpenCodeFilterMode::GoFree,
+    };
+}
+
+pub(crate) fn cycle_kilo_filter(s: &mut State) {
+    s.draft.kilo_filter = match s.draft.kilo_filter {
+        KiloFilterMode::FreeOnly => KiloFilterMode::All,
+        KiloFilterMode::All => KiloFilterMode::FreeOnly,
+    };
+}
+
+pub(crate) fn cycle_process_model(s: &mut State) {
+    s.draft.process_model = match s.draft.process_model {
+        ProcessModel::InProcess => ProcessModel::Daemon,
+        ProcessModel::Daemon => ProcessModel::InProcess,
+    };
+}
+
+pub(crate) fn cycle_devin_mode(s: &mut State) {
+    const MODES: [DevinMode; 5] = [
+        DevinMode::Bypass,
+        DevinMode::AcceptEdits,
+        DevinMode::Smart,
+        DevinMode::Ask,
+        DevinMode::Plan,
+    ];
+    let idx = MODES
+        .iter()
+        .position(|m| *m == s.draft.mode)
+        .map(|i| (i + 1) % MODES.len())
+        .unwrap_or(0);
+    s.draft.mode = MODES[idx];
+}
+
+pub(crate) fn cycle_provider_proxy_mode(s: &mut State, key: String) {
+    let current = s
+        .draft
+        .provider_proxies
+        .get(&key)
+        .map(|p| p.mode)
+        .unwrap_or(ProxyMode::Inherit);
+    let next = match current {
+        ProxyMode::Inherit => ProxyMode::Disabled,
+        ProxyMode::Disabled => ProxyMode::Custom,
+        ProxyMode::Custom => ProxyMode::Inherit,
+    };
+    let entry = s.draft.provider_proxies.entry(key).or_default();
+    entry.mode = next;
+}
+
+pub(crate) fn cycle_provider_identity_mode(s: &mut State, key: String, account_scoped: bool) {
+    let current = s
+        .draft
+        .provider_proxies
+        .get(&key)
+        .map(|p| p.identity_mode)
+        .unwrap_or(IdentityMode::Inherit);
+    let next = if account_scoped {
+        match current {
+            IdentityMode::Inherit => IdentityMode::Enabled,
+            IdentityMode::Enabled => IdentityMode::Disabled,
+            IdentityMode::Disabled => IdentityMode::Inherit,
+        }
+    } else if current == IdentityMode::Enabled {
+        IdentityMode::Inherit
+    } else {
+        IdentityMode::Enabled
+    };
+    let entry = s.draft.provider_proxies.entry(key).or_default();
+    entry.identity_mode = next;
+}
+
+pub(crate) fn router_toggle_rule(s: &mut State, index: usize) {
+    if let Some(rule) = s.draft.router_rules.get_mut(index) {
+        rule.enabled = !rule.enabled;
+    }
+}
+
+pub(crate) fn router_cycle_rule_action(s: &mut State, index: usize) {
+    if let Some(rule) = s.draft.router_rules.get_mut(index) {
+        rule.action = match rule.action {
+            RouteAction::Proxy => RouteAction::Direct,
+            RouteAction::Direct => RouteAction::Proxy,
+        };
+    }
+}
+
+pub(crate) fn router_remove_rule(s: &mut State, index: usize) {
+    if index < s.draft.router_rules.len() {
+        s.draft.router_rules.remove(index);
+    }
+    if index < s.router_rule_inputs.len() {
+        s.router_rule_inputs.remove(index);
+    }
+}
+
+pub(crate) fn router_add_rule(s: &mut State) {
+    let pattern = s.router_new_rule_input.text.trim().to_lowercase();
+    if pattern.is_empty() {
+        return;
+    }
+    if s.draft.router_rules.iter().any(|r| r.pattern == pattern) {
+        s.router_new_rule_input = TextEdit::new("");
+        return;
+    }
+    s.draft.router_rules.push(RouteRule {
+        pattern: pattern.clone(),
+        action: RouteAction::Proxy,
+        enabled: true,
+    });
+    s.router_rule_inputs.push(TextEdit::new(pattern));
+    s.router_new_rule_input = TextEdit::new("");
+}
+
+pub(crate) fn router_reset_rules(s: &mut State) {
+    let defaults = ai_proxy_desktop_lib::facade::default_router_rules();
+    s.draft.router_rules = defaults;
+    s.router_rule_inputs = s
+        .draft
+        .router_rules
+        .iter()
+        .map(|r| TextEdit::new(r.pattern.clone()))
+        .collect();
+}
+
+pub(crate) fn test_proxy_connection_action(s: &mut State) {
+    let url = s.proxy_url_input.text.trim().to_string();
+    s.proxy_test_message = None;
+    let Some(f) = s.facade.clone() else {
+        s.proxy_test_message = Some((
+            true,
+            "Тест прокси доступен только в запущенном приложении".to_string(),
+        ));
+        return;
+    };
+    s.latest_proxy_test.request(url, move |url| {
+        f.test_proxy_connection(url, None).map(|result| {
+            let mut msg = format!("Прокси работает: ответ за {} мс", result.latency_ms);
+            if let Some(ip) = result.external_ip {
+                msg.push_str(&format!(", внешний IP {ip}"));
+            }
+            if let Some(country) = result.country {
+                msg.push_str(&format!(" ({country})"));
+            }
+            msg
+        })
+    });
+}
+
+pub(crate) fn refresh_system_proxy_state_action(s: &mut State) {
+    if let Some(f) = &s.facade {
+        s.system_proxy_state = Some(f.system_proxy_state());
+    }
+}
+
+pub(crate) fn apply_system_proxy_action(s: &mut State) {
+    let url = s.proxy_url_input.text.trim().to_string();
+    if url.is_empty() && !s.draft.router_proxy_enabled {
+        s.settings_message = Some((
+            false,
+            "Укажите внешний прокси или включите локальный роутер-прокси".to_string(),
+        ));
+        return;
+    }
+    let Some(f) = s.facade.clone() else { return };
+    s.latest_system_proxy
+        .request((SysProxyAction::Apply(url), f), |(action, f)| {
+            let outcome = match &action {
+                SysProxyAction::Apply(url) => f.apply_system_proxy(url),
+                SysProxyAction::Restore => f.restore_system_proxy(),
+            };
+            (action, outcome)
+        });
+}
+
+pub(crate) fn restore_system_proxy_action(s: &mut State) {
+    let Some(f) = s.facade.clone() else { return };
+    s.latest_system_proxy
+        .request((SysProxyAction::Restore, f), |(action, f)| {
+            (action, f.restore_system_proxy())
+        });
+}
+
+pub(crate) fn cycle_ext_format(s: &mut State) {
+    s.ext_format = match s.ext_format {
+        ExternalApiFormat::Openai => ExternalApiFormat::Anthropic,
+        ExternalApiFormat::Anthropic => ExternalApiFormat::Openai,
+    };
+}
+
+pub(crate) fn cycle_ext_proxy_mode(s: &mut State) {
+    s.ext_proxy_mode = match s.ext_proxy_mode {
+        ProxyMode::Inherit => ProxyMode::Disabled,
+        ProxyMode::Disabled => ProxyMode::Custom,
+        ProxyMode::Custom => ProxyMode::Inherit,
+    };
+}
+
+pub(crate) fn reset_external_form(s: &mut State) {
+    s.ext_edit_id = None;
+    s.ext_name_input = TextEdit::new("");
+    s.ext_base_url_input = TextEdit::new("");
+    s.ext_api_key_input = TextEdit::new("");
+    s.ext_models_input = TextEdit::new("");
+    s.ext_proxy_url_input = TextEdit::new("");
+    s.ext_max_tokens_input = TextEdit::new("");
+    s.ext_headers_input = TextEdit::new("");
+    s.ext_format = ExternalApiFormat::Openai;
+    s.ext_proxy_mode = ProxyMode::Inherit;
+    s.ext_conversation_memory = false;
+    s.ext_free_only = false;
+    s.external_test_message = None;
+}
+
+pub(crate) fn edit_external_provider_action(s: &mut State, id: String) {
+    let Some(cfg) = s
+        .draft
+        .external_providers
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+    else {
+        return;
+    };
+    s.ext_edit_id = Some(cfg.id.clone());
+    s.ext_name_input = TextEdit::new(cfg.display_name.clone());
+    s.ext_base_url_input = TextEdit::new(cfg.base_url.clone());
+    s.ext_api_key_input = TextEdit::new(cfg.api_key.clone().unwrap_or_default());
+    s.ext_models_input = TextEdit::new(
+        cfg.manual_models
+            .iter()
+            .map(|m| match &m.name {
+                Some(name) if !name.is_empty() => format!("{} = {name}", m.id),
+                _ => m.id.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    s.ext_proxy_url_input = TextEdit::new(cfg.proxy_url.clone().unwrap_or_default());
+    s.ext_max_tokens_input = TextEdit::new(
+        cfg.max_output_tokens
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+    );
+    let mut header_lines: Vec<String> = cfg
+        .extra_headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect();
+    header_lines.sort();
+    s.ext_headers_input = TextEdit::new(header_lines.join("\n"));
+    s.ext_format = cfg.api_format;
+    s.ext_proxy_mode = cfg.proxy_mode;
+    s.ext_conversation_memory = cfg.conversation_memory;
+    s.ext_free_only = cfg.free_only;
+    s.external_test_message = None;
+}
+
+fn build_external_config_from_form(s: &State) -> Result<ExternalProviderConfig, String> {
+    let name = s.ext_name_input.text.trim();
+    let base_url = s.ext_base_url_input.text.trim();
+    if name.is_empty() {
+        return Err("Укажите название провайдера".to_string());
+    }
+    if base_url.is_empty() {
+        return Err("Укажите base URL".to_string());
+    }
+    let id = s
+        .ext_edit_id
+        .clone()
+        .unwrap_or_else(|| format!("ext-{}", slugify(name)));
+    let mut manual_models = Vec::new();
+    for line in s.ext_models_input.text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (model_id, model_name) = match trimmed.split_once('=') {
+            Some((a, b)) => (a.trim().to_string(), {
+                let n = b.trim();
+                (!n.is_empty()).then(|| n.to_string())
+            }),
+            None => (trimmed.to_string(), None),
+        };
+        if !model_id.is_empty()
+            && !manual_models
+                .iter()
+                .any(|m: &ExternalManualModel| m.id.eq_ignore_ascii_case(&model_id))
+        {
+            manual_models.push(ExternalManualModel {
+                id: model_id,
+                name: model_name,
+            });
+        }
+    }
+    let mut extra_headers = HashMap::new();
+    for line in s.ext_headers_input.text.lines() {
+        if let Some((key, value)) = line.split_once(':') {
+            let key = key.trim();
+            if !key.is_empty() {
+                extra_headers.insert(key.to_string(), value.trim().to_string());
+            }
+        }
+    }
+    let max_output_tokens = {
+        let raw = s.ext_max_tokens_input.text.trim();
+        if raw.is_empty() {
+            None
+        } else {
+            let value = raw
+                .parse::<u32>()
+                .map_err(|_| "Лимит токенов ответа должен быть числом".to_string())?;
+            (value > 0).then_some(value)
+        }
+    };
+    let existing_enabled = s
+        .draft
+        .external_providers
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.enabled)
+        .unwrap_or(true);
+    Ok(ExternalProviderConfig {
+        id,
+        display_name: name.to_string(),
+        base_url: base_url.to_string(),
+        api_key: {
+            let v = s.ext_api_key_input.text.trim();
+            (!v.is_empty()).then(|| v.to_string())
+        },
+        enabled: existing_enabled,
+        api_format: s.ext_format,
+        manual_models,
+        proxy_mode: s.ext_proxy_mode,
+        proxy_url: {
+            let v = s.ext_proxy_url_input.text.trim();
+            (!v.is_empty()).then(|| v.to_string())
+        },
+        extra_headers,
+        max_output_tokens,
+        conversation_memory: s.ext_conversation_memory,
+        free_only: s.ext_free_only,
+    })
+}
+
+pub(crate) fn save_external_form_action(s: &mut State) {
+    let cfg = match build_external_config_from_form(s) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            s.external_test_message = Some((false, err));
+            return;
+        }
+    };
+    let id = cfg.id.clone();
+    s.draft.external_providers.retain(|p| p.id != id);
+    s.draft.external_providers.push(cfg);
+    reset_external_form(s);
+    s.settings_message =
+        Some((true, "Провайдер добавлен в черновик — нажмите «Сохранить»".to_string()));
+}
+
+pub(crate) fn toggle_external_provider_draft(s: &mut State, id: String) {
+    if let Some(cfg) = s.draft.external_providers.iter_mut().find(|p| p.id == id) {
+        cfg.enabled = !cfg.enabled;
+    }
+}
+
+pub(crate) fn remove_external_provider_draft(s: &mut State, id: String) {
+    s.draft.external_providers.retain(|p| p.id != id);
+    if s.ext_edit_id.as_deref() == Some(id.as_str()) {
+        reset_external_form(s);
+    }
+}
+
+pub(crate) fn test_external_form_action(s: &mut State) {
+    let cfg = match build_external_config_from_form(s) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            s.external_test_message = Some((false, err));
+            return;
+        }
+    };
+    s.external_test_message = None;
+    let Some(f) = s.facade.clone() else {
+        s.external_test_message = Some((
+            true,
+            "Тест доступен только в запущенном приложении".to_string(),
+        ));
+        return;
+    };
+    s.latest_external_test.request(cfg, move |cfg| {
+        f.test_external_provider(cfg).map(|result| {
+            let sample = if result.sample_models.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", result.sample_models.join(", "))
+            };
+            format!(
+                "Провайдер доступен: {} моделей за {} мс{sample}",
+                result.models_count, result.latency_ms
+            )
+        })
+    });
 }
 
 pub(crate) fn regenerate_api_key_action(s: &mut State) {
@@ -1128,6 +2830,9 @@ pub(crate) fn start_periodic_refresh(handle: rune::AppHandle<State>) {
         handle.update_if(|s, tx| {
             if s.facade.is_some() && !s.headless {
                 request_status(s);
+                if s.tab == Tab::Logs {
+                    request_logs(s);
+                }
                 tx.instant();
             }
             false
@@ -1180,13 +2885,19 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
     }
 
     if let Some(res) = s.latest_models.take() {
+        let was_warming = s.warming_up || s.warming_backend.is_some();
         s.busy.models = false;
+        s.warming_up = false;
+        s.warming_backend = None;
         match res {
             Ok(models) => {
                 s.models = models;
                 s.models_error = None;
             }
             Err(err) => s.models_error = Some(err),
+        }
+        if was_warming {
+            request_status(s);
         }
         dirty = true;
     }
@@ -1236,9 +2947,172 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
         dirty = true;
     }
 
+    if let Some((action, res)) = s.latest_account_action.take() {
+        s.account_busy = None;
+        match res {
+            Ok(outcome) => match outcome {
+                AccountOutcome::Message(msg) => {
+                    s.accounts_feedback = Some((true, msg));
+                }
+                AccountOutcome::AddedProvider {
+                    provider,
+                    account_id,
+                    label,
+                } => {
+                    s.accounts_feedback = Some((
+                        true,
+                        format!("Добавлен аккаунт {provider}: {label}"),
+                    ));
+                    let _ = account_id;
+                }
+                AccountOutcome::InstalledAcp { agent, binary } => {
+                    if !s
+                        .settings
+                        .custom_acp_agents
+                        .iter()
+                        .any(|a| a.id == agent.id || a.name == agent.name)
+                    {
+                        let mut agents = s.settings.custom_acp_agents.clone();
+                        agents.push(CustomAcpAgentConfig {
+                            id: agent.id.clone(),
+                            name: agent.name.clone(),
+                            command: binary.command,
+                            args: binary.args,
+                            env: HashMap::new(),
+                            cwd: None,
+                            auth_method_id: None,
+                            enabled: true,
+                        });
+                        persist_custom_acp_agents(s, agents);
+                    }
+                    s.accounts_feedback = Some((
+                        true,
+                        format!("{} установлен и добавлен", agent.name),
+                    ));
+                }
+                AccountOutcome::AcpLoginStarted { agent_id, start } => {
+                    if start.kind == "device" {
+                        s.acp_login.insert(
+                            agent_id.clone(),
+                            AcpLoginFlowState {
+                                phase: "waiting".to_string(),
+                                verification_url: start.verification_url.clone(),
+                                code: start.code.clone(),
+                                message: None,
+                                error: None,
+                            },
+                        );
+                    } else {
+                        s.acp_login.insert(
+                            agent_id.clone(),
+                            AcpLoginFlowState {
+                                phase: "done".to_string(),
+                                verification_url: None,
+                                code: None,
+                                message: start.message.clone(),
+                                error: None,
+                            },
+                        );
+                        s.accounts_feedback = Some((
+                            true,
+                            start
+                                .message
+                                .clone()
+                                .unwrap_or_else(|| "Вход выполнен".to_string()),
+                        ));
+                    }
+                    request_acp_auth_for(s, vec![agent_id]);
+                }
+            },
+            Err(err) => {
+                if let AccountAction::AcpLoginStart { agent_id } = action {
+                    s.acp_login.insert(
+                        agent_id,
+                        AcpLoginFlowState {
+                            phase: "error".to_string(),
+                            verification_url: None,
+                            code: None,
+                            message: None,
+                            error: Some(err),
+                        },
+                    );
+                } else {
+                    s.accounts_feedback = Some((false, err));
+                }
+            }
+        }
+        refresh_accounts_page(s);
+        dirty = true;
+    }
+
+    if let Some(res) = s.latest_acp_registry.take() {
+        match res {
+            Ok(agents) => {
+                s.acp_registry = agents;
+                s.acp_registry_error = None;
+                s.acp_registry_loaded = true;
+            }
+            Err(err) => s.acp_registry_error = Some(err),
+        }
+        dirty = true;
+    }
+
+    if let Some(res) = s.latest_acp_auth.take() {
+        if let Ok(map) = res {
+            s.acp_auth.extend(map);
+        }
+        dirty = true;
+    }
+
+    if let Some(res) = s.latest_proxy_test.take() {
+        s.proxy_test_message = Some(match res {
+            Ok(msg) => (true, msg),
+            Err(err) => (false, format!("Ошибка проверки прокси: {err}")),
+        });
+        dirty = true;
+    }
+
+    if let Some(res) = s.latest_external_test.take() {
+        s.external_test_message = Some(match res {
+            Ok(msg) => (true, msg),
+            Err(err) => (false, format!("Ошибка проверки провайдера: {err}")),
+        });
+        dirty = true;
+    }
+
+    if let Some((action, res)) = s.latest_system_proxy.take() {
+        match res {
+            Ok(state) => {
+                s.system_proxy_state = Some(state);
+                if matches!(action, SysProxyAction::Apply(_)) {
+                    s.settings_message =
+                        Some((true, "Системный прокси Windows обновлён".to_string()));
+                } else if matches!(action, SysProxyAction::Restore) {
+                    s.settings_message =
+                        Some((true, "Системный прокси Windows восстановлен".to_string()));
+                }
+            }
+            Err(err) => {
+                s.settings_message = Some((false, format!("Системный прокси: {err}")));
+                refresh_system_proxy_state_action(s);
+            }
+        }
+        dirty = true;
+    }
+
     if let Some(res) = s.latest_chats.take() {
         match res {
             Ok(snapshot) => {
+                let active_changed = s.active_chat_id != snapshot.active_chat_id;
+                if active_changed {
+                    if let Some(chat) = snapshot
+                        .active_chat_id
+                        .as_deref()
+                        .and_then(|id| snapshot.chats.iter().find(|c| c.id == id))
+                    {
+                        sync_chat_fields_from_chat(s, chat);
+                    }
+                }
                 s.chats = snapshot.chats;
                 s.active_chat_id = snapshot.active_chat_id;
                 s.chat_messages = snapshot.messages;
@@ -1249,14 +3123,42 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
         dirty = true;
     }
 
+    let (stream_rev, stream_text, stream_thinking) = {
+        let b = s.chat_stream.lock().unwrap_or_else(|e| e.into_inner());
+        (b.rev, b.text.clone(), b.thinking.clone())
+    };
+    if stream_rev != s.chat_stream_seen {
+        s.chat_stream_seen = stream_rev;
+        s.chat_stream_text = stream_text;
+        s.chat_stream_thinking = stream_thinking;
+        dirty = true;
+    }
+
     if let Some(res) = s.latest_chat_send.take() {
         s.busy.chat_send = false;
+        s.chat_generating_chat_id = None;
+        let new_rev = if let Ok(mut buffer) = s.chat_stream.lock() {
+            buffer.text.clear();
+            buffer.thinking.clear();
+            buffer.rev = buffer.rev.wrapping_add(1);
+            Some(buffer.rev)
+        } else {
+            None
+        };
+        if let Some(rev) = new_rev {
+            s.chat_stream_seen = rev;
+        }
+        s.chat_stream_text.clear();
+        s.chat_stream_thinking.clear();
         match res {
             Ok(_assistant_msg) => {
                 s.chat_error = None;
                 refresh_chats(s);
             }
-            Err(err) => s.chat_error = Some(err),
+            Err(err) => {
+                s.chat_error = Some(err);
+                refresh_chats(s);
+            }
         }
         dirty = true;
     }
@@ -1293,6 +3195,7 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                         s.draft = saved.clone();
                         s.sync_inputs(&saved);
                         s.settings_message = Some((true, "Настройки сохранены".to_string()));
+                        refresh_system_proxy_state_action(s);
                         if channel_changed {
                             s.update_info = None;
                             s.update_download = None;
@@ -1309,11 +3212,27 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
+            SettingsOp::SaveModels => {
+                match res {
+                    Ok(saved) => {
+                        s.settings = saved.clone();
+                        request_status(s);
+                        request_models(s);
+                    }
+                    Err(err) => {
+                        s.settings_message =
+                            Some((false, format!("Не удалось сохранить модели: {err}")));
+                        request_models(s);
+                    }
+                }
+            }
             SettingsOp::RegenerateKey => {
                 s.busy.regenerating_key = false;
                 match res {
                     Ok(saved) => {
                         s.draft.api_key = saved.api_key.clone();
+                        s.api_key_input =
+                            TextEdit::new(saved.api_key.clone().unwrap_or_default());
                         s.settings = saved;
                         s.settings_message = Some((true, "Ключ API обновлён".to_string()));
                     }

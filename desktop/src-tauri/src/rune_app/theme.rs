@@ -9,6 +9,8 @@ use rune::{Color, oklch};
 #[derive(Clone, Copy)]
 pub(crate) struct Paint {
     pub(crate) dark: bool,
+    pub(crate) compact: bool,
+    pub(crate) lang: crate::i18n::Lang,
     pub(crate) bg: Color,
     pub(crate) card: Color,
     pub(crate) sidebar: Color,
@@ -46,12 +48,14 @@ pub(crate) fn accent_color(name: &str, dark: bool) -> Color {
     }
 }
 
-pub(crate) fn paint(dark: bool, accent_name: &str, scale: f32) -> Paint {
+pub(crate) fn paint(dark: bool, accent_name: &str, scale: f32, lang: crate::i18n::Lang) -> Paint {
     let hair = 1.0 / scale.max(1.0);
     if dark {
         let accent = accent_color(accent_name, true);
         Paint {
             dark: true,
+            compact: false,
+            lang,
             bg: Color::srgb(0x000000),
             card: Color::srgb(0x101010),
             sidebar: Color::srgb(0x050505),
@@ -79,6 +83,8 @@ pub(crate) fn paint(dark: bool, accent_name: &str, scale: f32) -> Paint {
         let accent = accent_color(accent_name, false);
         Paint {
             dark: false,
+            compact: false,
+            lang,
             bg: Color::srgb(0xfafafa),
             card: Color::srgb(0xffffff),
             sidebar: Color::srgb(0xfafafa),

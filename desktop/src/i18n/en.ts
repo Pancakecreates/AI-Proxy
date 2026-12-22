@@ -459,4 +459,6 @@ export const en: Record<string, string> = {
   "Обновить до v{v}": "Update to v{v}",
   "Установить обновление": "Install update",
   "OpenCode через OpenAI API": "OpenCode via the OpenAI API",
+  "Плейграунд": "Playground",
+  "Раскрывать блок мыслей в плейграунде": "Show thinking block in playground",
 };

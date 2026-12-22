@@ -41,7 +41,7 @@ const NAV_ITEMS: Array<{
   icon: React.FC<{ className?: string; strokeWidth?: number }>;
 }> = [
   { id: "overview", labelKey: "Шлюзы", icon: LayoutDashboard },
-  { id: "chat", labelKey: "Тест-чат", icon: MessageSquare },
+  { id: "chat", labelKey: "Плейграунд", icon: MessageSquare },
   { id: "models", labelKey: "Модели", icon: Boxes },
   { id: "accounts", labelKey: "Аккаунты и CLI", icon: KeyRound },
   { id: "usage", labelKey: "Траты", icon: BarChart3 },

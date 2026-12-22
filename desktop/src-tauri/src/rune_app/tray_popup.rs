@@ -63,10 +63,11 @@ fn action_button(
     color: Color,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
+    let label = crate::i18n::tr(p, label).into_owned();
     row()
         .key(key)
         .role("button")
-        .label(label.to_string())
+        .label(label.clone())
         .focusable(true)
         .w_full()
         .h(32.0)
@@ -115,16 +116,32 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         "light" => false,
         _ => cx.system_dark(),
     };
-    let p = paint(dark, &s.settings.accent, cx.env().scale);
+    let lang = crate::i18n::resolve(&s.settings.language);
+    let mut p = paint(dark, &s.settings.accent, cx.env().scale, lang);
+    p.compact = s.settings.density == "compact";
+    cx.focus_ring(2.0, 2.0, p.accent);
     let running = s.status.as_ref().is_some_and(|st| st.running);
     let starting = s.status.as_ref().is_some_and(|st| st.starting);
     let models_count = s.status.as_ref().map(|st| st.models_count).unwrap_or(0);
-    let status_label = if starting {
-        "Запуск".to_string()
-    } else if running {
-        format!("{models_count} мод.")
-    } else {
-        "Остановлен".to_string()
+    let status_label = match p.lang {
+        crate::i18n::Lang::En => {
+            if starting {
+                "Starting".to_string()
+            } else if running {
+                format!("{models_count} models")
+            } else {
+                "Stopped".to_string()
+            }
+        }
+        crate::i18n::Lang::Ru => {
+            if starting {
+                "Запуск".to_string()
+            } else if running {
+                format!("{models_count} мод.")
+            } else {
+                "Остановлен".to_string()
+            }
+        }
     };
     let status_color = if starting {
         p.warning
@@ -253,7 +270,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     ));
     if up_to_date {
         actions = actions.child(
-            text("У вас последняя версия")
+            text(crate::i18n::tr(p, "У вас последняя версия"))
                 .key("tray-update-none")
                 .px(10.0)
                 .pb(4.0)
@@ -282,7 +299,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             p,
             "tray-install-update",
             &install_label,
-            &crate::icons::RESTORE,
+            &crate::icons::ROTATE_CCW,
             p.accent,
             |s: &mut State, _tx: &mut Tx| install_update(s),
         ));
@@ -291,7 +308,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         row()
             .key("tray-proxy-toggle")
             .role("switch")
-            .label("Прокси")
+            .label(crate::i18n::tr(p, "Прокси"))
             .checked(running)
             .focusable(true)
             .w_full()
@@ -310,7 +327,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 close_tray_popup(s, tx);
             })
             .child(
-                text("Прокси")
+                text(crate::i18n::tr(p, "Прокси"))
                     .key("label")
                     .font(TextStyle::new(12.0, 500.0))
                     .color(p.text)
@@ -323,7 +340,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             p,
             "tray-restart-proxy",
             "Перезапустить",
-            &crate::icons::RESTORE,
+            &crate::icons::ROTATE_CW,
             p.muted,
             |s: &mut State, tx: &mut Tx| {
                 if s.busy.action || s.status.as_ref().is_some_and(|st| st.starting) {

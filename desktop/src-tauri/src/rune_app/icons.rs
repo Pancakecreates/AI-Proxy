@@ -110,6 +110,18 @@ pub static RESTORE: Icon = Icon {
     body: r#"<rect x="3" y="5.5" width="7.5" height="7.5" rx="0.7" stroke="currentColor" stroke-width="1.2"/><path d="M5.5 5.5V3.5H13V11H10.5" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
 };
 
+pub static ROTATE_CCW: Icon = Icon {
+    name: "ai-proxy-rotate-ccw",
+    view: 16.0,
+    body: r#"<path d="M3 8A5 5 0 1 0 4.5 4.4L3 5.8M3 2.5V5.8H6.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static ROTATE_CW: Icon = Icon {
+    name: "ai-proxy-rotate-cw",
+    view: 16.0,
+    body: r#"<path d="M13 8A5 5 0 1 1 11.5 4.4L13 5.8M13 2.5V5.8H9.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 pub static CLOSE: Icon = Icon {
     name: "ai-proxy-close",
     view: 16.0,

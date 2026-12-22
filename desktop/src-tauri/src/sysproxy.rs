@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 const INTERNET_SETTINGS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
@@ -45,6 +45,13 @@ fn backup_path(app: &AppHandle) -> PathBuf {
         .app_config_dir()
         .unwrap_or_else(|_| dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("ai-proxy"));
     dir.join("system-proxy-backup.json")
+}
+
+fn backup_path_default() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("com.pancakecreates.aiproxy")
+        .join("system-proxy-backup.json")
 }
 
 #[cfg(target_os = "windows")]
@@ -209,8 +216,8 @@ fn normalize_for_wininet(raw: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn get_state(app: &AppHandle) -> SystemProxyState {
-    let applied_by_us = backup_path(app).exists();
+fn get_state_at(backup_file: &Path) -> SystemProxyState {
+    let applied_by_us = backup_file.exists();
     match read_settings() {
         Ok((enabled, server, _)) => SystemProxyState {
             supported: true,
@@ -227,6 +234,11 @@ pub fn get_state(app: &AppHandle) -> SystemProxyState {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub fn get_state(app: &AppHandle) -> SystemProxyState {
+    get_state_at(&backup_path(app))
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn get_state(_app: &AppHandle) -> SystemProxyState {
     SystemProxyState {
@@ -237,10 +249,30 @@ pub fn get_state(_app: &AppHandle) -> SystemProxyState {
     }
 }
 
+pub fn get_state_headless() -> SystemProxyState {
+    #[cfg(target_os = "windows")]
+    {
+        get_state_at(&backup_path_default())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        SystemProxyState {
+            supported: false,
+            enabled: false,
+            server: None,
+            applied_by_us: false,
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn apply(app: &AppHandle, proxy_url: &str) -> Result<SystemProxyState, String> {
+    apply_at(backup_path(app), proxy_url)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_at(backup_file: PathBuf, proxy_url: &str) -> Result<SystemProxyState, String> {
     let server = normalize_for_wininet(proxy_url)?;
-    let backup_file = backup_path(app);
     if !backup_file.exists() {
         let (enabled, old_server, old_override) = read_settings()?;
         if let Some(parent) = backup_file.parent() {
@@ -273,11 +305,8 @@ pub fn apply(app: &AppHandle, proxy_url: &str) -> Result<SystemProxyState, Strin
         }
     }
     write_settings(1, Some(&server), Some("<local>;localhost;127.0.0.1;::1"))?;
-    // CLI harnesses (Node/Python/Go/Rust) ignore WinINET and read process env,
-    // so machine-wide coverage requires user-level variables too. They only
-    // reach processes started after the change — the UI says so explicitly.
     write_env_vars(&env_entries_for(proxy_url))?;
-    Ok(get_state(app))
+    Ok(get_state_at(&backup_file))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -285,9 +314,25 @@ pub fn apply(_app: &AppHandle, _proxy_url: &str) -> Result<SystemProxyState, Str
     Err("System proxy is only available on Windows".to_string())
 }
 
+pub fn apply_headless(proxy_url: &str) -> Result<SystemProxyState, String> {
+    #[cfg(target_os = "windows")]
+    {
+        apply_at(backup_path_default(), proxy_url)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = proxy_url;
+        Err("System proxy is only available on Windows".to_string())
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn restore(app: &AppHandle) -> Result<SystemProxyState, String> {
-    let backup_file = backup_path(app);
+    restore_at(backup_path(app))
+}
+
+#[cfg(target_os = "windows")]
+fn restore_at(backup_file: PathBuf) -> Result<SystemProxyState, String> {
     if backup_file.exists() {
         let raw = std::fs::read(&backup_file).map_err(|e| e.to_string())?;
         let backup: ProxyBackup = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
@@ -303,12 +348,23 @@ pub fn restore(app: &AppHandle) -> Result<SystemProxyState, String> {
         }
         let _ = std::fs::remove_file(&backup_file);
     }
-    Ok(get_state(app))
+    Ok(get_state_at(&backup_file))
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn restore(_app: &AppHandle) -> Result<SystemProxyState, String> {
     Ok(get_state(_app))
+}
+
+pub fn restore_headless() -> Result<SystemProxyState, String> {
+    #[cfg(target_os = "windows")]
+    {
+        restore_at(backup_path_default())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(get_state_headless())
+    }
 }
 
 /// Best-effort restore used on exit paths where returning an error would only

@@ -716,7 +716,7 @@ pub async fn install_acp_registry_binary(
     agent_id: String,
 ) -> Result<crate::acp_registry::InstalledAcpBinary, String> {
     let s = state.settings.read().await.clone();
-    let result = crate::acp_registry::install_binary(&app, s.proxy_url.as_deref(), &agent_id).await?;
+    let result = crate::acp_registry::install_binary(Some(&app), s.proxy_url.as_deref(), &agent_id).await?;
     (state.log)("info", "installer", &format!("ACP agent installed {agent_id}: {}", result.command));
     Ok(result)
 }
@@ -2455,6 +2455,544 @@ pub async fn install_downloaded_update(
 }
 
 
+
+// Window-free operations shared with the Rune facade.
+
+pub(crate) async fn facade_add_provider_account(
+    state: &Arc<AppState>,
+    provider: &str,
+    label: Option<String>,
+) -> Result<ProviderAccountConfig, String> {
+    if !ACCOUNT_PROVIDERS.contains(&provider) {
+        return Err(format!("Multi-accounts are not supported for \"{provider}\""));
+    }
+    let s = state.settings.read().await.clone();
+    resolve_provider_exe(&s, provider)
+        .ok_or_else(|| format!("CLI {provider} not found — download it or specify the path first"))?;
+
+    let short_id = format!(
+        "{}-{}",
+        &provider[..3.min(provider.len())],
+        &uuid::Uuid::new_v4().simple().to_string()[..6]
+    );
+    let dir = app_managed_accounts_dir().join(provider).join(&short_id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let count = crate::accounts::accounts_for_provider(&s, provider).len();
+    let acc = ProviderAccountConfig {
+        id: short_id,
+        label: label
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| format!("Account {}", count + 1)),
+        profile_dir: dir.to_string_lossy().to_string(),
+        app_data_dir: if provider == "antigravity" {
+            Some("antigravity-acp".into())
+        } else {
+            None
+        },
+        email: None,
+        enabled: true,
+        managed: true,
+    };
+    crate::accounts::prepare_profile_dirs(provider, &acc)?;
+
+    let mut updated = state.settings.read().await.clone();
+    updated
+        .provider_accounts
+        .entry(provider.to_string())
+        .or_default()
+        .push(acc.clone());
+    state.db.save_settings(&updated)?;
+    *state.settings.write().await = updated;
+    state.router.rebuild_backends().await;
+    Ok(acc)
+}
+
+pub(crate) async fn facade_login_provider_account(
+    state: &Arc<AppState>,
+    provider: &str,
+    account_id: Option<String>,
+) -> Result<String, String> {
+    let s = state.settings.read().await.clone();
+    let acc = find_provider_account(&s, provider, account_id.as_deref());
+    if account_id.is_some() && acc.is_none() {
+        return Err(format!("Account {provider} not found"));
+    }
+    let extra = account_login_envs(acc.as_ref(), provider);
+    let extra_refs: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    fn with_extra<'a>(base: &[(&'a str, &'a str)], extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        let mut v: Vec<(&'a str, &'a str)> = base.to_vec();
+        v.extend_from_slice(extra);
+        v
+    }
+
+    let msg = match provider {
+        "antigravity" => {
+            let exe = resolve_provider_exe(&s, "antigravity")
+                .ok_or("Antigravity CLI is not installed")?;
+            let acc = acc.ok_or("Add the Antigravity account first")?;
+            let app_data = acc.app_data_dir.clone().unwrap_or_else(|| "antigravity-acp".into());
+            let args = vec![
+                "acp".to_string(),
+                format!("--gemini-dir={}", acc.profile_dir),
+                format!("--app-data-dir={app_data}"),
+            ];
+            run_acp_authenticate(
+                &exe,
+                &args,
+                &with_extra(
+                    &[("WSL_DISTRO_NAME", "OpenBot"), ("ANTIGRAVITY_CLI_NO_AUTO_UPDATE", "1")],
+                    &extra_refs,
+                ),
+                "oauth-personal",
+            )
+            .await?
+        }
+        "devin" => {
+            let exe = resolve_provider_exe(&s, "devin").ok_or("Devin CLI is not installed")?;
+            run_acp_authenticate(&exe, &["acp".into()], &with_extra(&[], &extra_refs), "devin-browser").await?
+        }
+        "mistral" => {
+            let exe = resolve_provider_exe(&s, "mistral").ok_or("Mistral Vibe CLI is not installed")?;
+            run_acp_authenticate(&exe, &[], &with_extra(&[], &extra_refs), "browser-auth").await?
+        }
+        "cline" => {
+            let exe = resolve_provider_exe(&s, "cline").ok_or("Cline CLI is not installed")?;
+            run_acp_authenticate(
+                &exe,
+                &["--acp".into()],
+                &with_extra(&[("CLINE_SESSION_BACKEND_MODE", "local")], &extra_refs),
+                "cline",
+            )
+            .await?
+        }
+        "codex" => {
+            let exe = resolve_provider_exe(&s, "codex").ok_or("Codex CLI not installed")?;
+            run_cli_login_interactive(
+                &exe,
+                &["login".into()],
+                &with_extra(&[], &extra_refs),
+                login_verify(&s, "codex", acc.clone()),
+            )
+            .await?
+        }
+        "grok" => {
+            let exe = resolve_provider_exe(&s, "grok").ok_or("Grok CLI not installed")?;
+            run_cli_login_interactive(
+                &exe,
+                &["--no-auto-update".into(), "login".into()],
+                &with_extra(&[("GROK_OAUTH2_REFERRER", "openbot")], &extra_refs),
+                login_verify(&s, "grok", acc.clone()),
+            )
+            .await?
+        }
+        "copilot" => {
+            let exe = resolve_provider_exe(&s, "copilot").ok_or("Copilot CLI not installed")?;
+            run_cli_login_interactive(
+                &exe,
+                &["login".into()],
+                &with_extra(&[], &extra_refs),
+                login_verify(&s, "copilot", acc.clone()),
+            )
+            .await?
+        }
+        "opencode" => {
+            let exe = resolve_provider_exe(&s, "opencode").ok_or("OpenCode CLI not installed")?;
+            run_cli_login_interactive(
+                &exe,
+                &["auth".into(), "login".into()],
+                &with_extra(&[], &extra_refs),
+                login_verify(&s, "opencode", acc.clone()),
+            )
+            .await?
+        }
+        "kimi" => {
+            let exe = resolve_provider_exe(&s, "kimi").ok_or("Kimi CLI not installed")?;
+            run_cli_login_interactive(
+                &exe,
+                &["login".into()],
+                &with_extra(&[], &extra_refs),
+                login_verify(&s, "kimi", acc.clone()),
+            )
+            .await?
+        }
+        "hermes" => {
+            let exe = resolve_provider_exe(&s, "hermes").ok_or("Hermes CLI not installed")?;
+            run_cli_login_interactive(
+                &exe,
+                &["auth".into(), "add".into(), "nous".into(), "--type".into(), "oauth".into()],
+                &with_extra(&[], &extra_refs),
+                login_verify(&s, "hermes", acc.clone()),
+            )
+            .await?
+        }
+        other => return Err(format!("Login for \"{other}\" is not supported")),
+    };
+
+    (state.log)("info", "auth", &format!("Login {provider}: {msg}"));
+    Ok(msg)
+}
+
+pub(crate) async fn facade_custom_acp_login_start(
+    state: &Arc<AppState>,
+    agent_id: &str,
+    app: Option<&AppHandle>,
+) -> Result<CustomAcpLoginStart, String> {
+    let s = state.settings.read().await.clone();
+    let agent = find_custom_acp_agent(&s, agent_id)
+        .ok_or_else(|| "Agent not found".to_string())?
+        .clone();
+    let global_proxy = s.proxy_url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+
+    if crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
+        let client = crate::net::build_client(global_proxy, Some(std::time::Duration::from_secs(20)), None)?;
+        let init = crate::kilo_auth::initiate_device_auth(&client).await?;
+        if let Some(app) = app {
+            let _ = app.opener().open_url(&init.verification_url, None::<&str>);
+        }
+
+        let poll_client = client.clone();
+        let poll_code = init.code.clone();
+        let poll_agent = agent_id.to_string();
+        let poll_app = app.cloned();
+        let poll_router = state.router.clone();
+        let expires_in = init.expires_in;
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires_in + 30);
+            let mut consecutive_errors = 0u32;
+            let mut payload = json!({ "agentId": poll_agent, "ok": false, "error": "Auth time expired — the code is no longer valid" });
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                match crate::kilo_auth::poll_device_auth(&poll_client, &poll_code).await {
+                    Ok(crate::kilo_auth::DevicePollOutcome::Pending) => {
+                        consecutive_errors = 0;
+                    }
+                    Ok(crate::kilo_auth::DevicePollOutcome::Denied) => {
+                        payload["error"] = json!("Login rejected on the confirmation page");
+                        break;
+                    }
+                    Ok(crate::kilo_auth::DevicePollOutcome::Expired) => {
+                        payload["error"] = json!("Auth code expired — start the login again");
+                        break;
+                    }
+                    Ok(crate::kilo_auth::DevicePollOutcome::Approved { token, email }) => {
+                        let profile = crate::kilo_auth::fetch_profile(&poll_client, &token).await.ok();
+                        let org = profile.as_ref().and_then(|p| p.default_org_id.clone());
+                        let email = email.or_else(|| profile.as_ref().and_then(|p| p.email.clone()));
+                        match crate::kilo_auth::write_credentials(&token, org.as_deref()) {
+                            Ok(()) => {
+                                payload = json!({ "agentId": poll_agent, "ok": true, "email": email });
+                                if poll_router.restart_custom_acp_backend(&poll_agent).await {
+                                    let warm_router = poll_router.clone();
+                                    tokio::spawn(async move {
+                                        let _ = warm_router.warm_up(false).await;
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                payload["error"] = json!(format!("Login confirmed, but the auth file could not be saved: {e}"));
+                            }
+                        }
+                        break;
+                    }
+                    Err(_) => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= 15 {
+                            payload["error"] = json!("Network unavailable — auth could not be verified");
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(app) = poll_app {
+                let _ = app.emit("custom-acp-login-done", &payload);
+            }
+        });
+
+        return Ok(CustomAcpLoginStart {
+            kind: "device".to_string(),
+            verification_url: Some(init.verification_url),
+            code: Some(init.user_code),
+            expires_in: Some(init.expires_in),
+            message: None,
+        });
+    }
+
+    let env_pairs: Vec<(&str, &str)> = agent
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let method = agent.auth_method_id.clone().unwrap_or_default();
+    let msg = run_acp_authenticate(&agent.command, &agent.args, &env_pairs, &method).await?;
+    (state.log)("info", "auth", &format!("Login {}: {msg}", agent.name));
+    if state.router.restart_custom_acp_backend(agent_id).await {
+        let warm_router = state.router.clone();
+        tokio::spawn(async move {
+            let _ = warm_router.warm_up(false).await;
+        });
+    }
+    Ok(CustomAcpLoginStart {
+        kind: "acp".to_string(),
+        verification_url: None,
+        code: None,
+        expires_in: None,
+        message: Some(msg),
+    })
+}
+
+pub(crate) async fn facade_custom_acp_auth_status(
+    state: &Arc<AppState>,
+    agent_id: &str,
+) -> Result<CustomAcpAuthStatus, String> {
+    let s = state.settings.read().await.clone();
+    let agent = find_custom_acp_agent(&s, agent_id)
+        .ok_or_else(|| "Agent not found".to_string())?
+        .clone();
+    if !crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
+        return Ok(CustomAcpAuthStatus {
+            signed_in: None,
+            email: None,
+            is_kilo: false,
+        });
+    }
+    let stored = crate::kilo_auth::read_stored_auth();
+    if !stored.present || stored.expired {
+        return Ok(CustomAcpAuthStatus {
+            signed_in: Some(false),
+            email: None,
+            is_kilo: true,
+        });
+    }
+    let global_proxy = s.proxy_url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+    let Some(token) = crate::kilo_auth::read_stored_token() else {
+        return Ok(CustomAcpAuthStatus {
+            signed_in: Some(false),
+            email: None,
+            is_kilo: true,
+        });
+    };
+    let client = crate::net::build_client(global_proxy, Some(std::time::Duration::from_secs(10)), None)?;
+    match crate::kilo_auth::fetch_profile(&client, &token).await {
+        Ok(profile) => Ok(CustomAcpAuthStatus {
+            signed_in: Some(true),
+            email: profile.email,
+            is_kilo: true,
+        }),
+        Err(e) if e.contains("invalid") || e.contains("revoked") => Ok(CustomAcpAuthStatus {
+            signed_in: Some(false),
+            email: None,
+            is_kilo: true,
+        }),
+        Err(_) => Ok(CustomAcpAuthStatus {
+            signed_in: Some(true),
+            email: None,
+            is_kilo: true,
+        }),
+    }
+}
+
+pub(crate) async fn facade_custom_acp_logout(
+    state: &Arc<AppState>,
+    agent_id: &str,
+) -> Result<(), String> {
+    let s = state.settings.read().await.clone();
+    let agent = find_custom_acp_agent(&s, agent_id)
+        .ok_or_else(|| "Agent not found".to_string())?
+        .clone();
+    if !crate::kilo_auth::is_kilo_agent(&agent.command, &agent.args) {
+        return Err("Выход поддерживается только для Kilo — для остальных используйте их CLI".to_string());
+    }
+    crate::kilo_auth::remove_credentials()?;
+    if state.router.restart_custom_acp_backend(agent_id).await {
+        let warm_router = state.router.clone();
+        tokio::spawn(async move {
+            let _ = warm_router.warm_up(false).await;
+        });
+    }
+    Ok(())
+}
+
+pub(crate) async fn facade_remove_or_logout_account(
+    state: &Arc<AppState>,
+    provider: &str,
+    account_id: Option<String>,
+    delete_files: bool,
+) -> Result<(), String> {
+    let mut s = state.settings.read().await.clone();
+
+    if let Some(aid) = account_id.clone() {
+        let acc = find_provider_account(&s, provider, Some(&aid));
+        if provider == "antigravity" {
+            let mut merged = crate::discovery::merge_antigravity_accounts(&s.antigravity_accounts);
+            if let Some(pos) = merged.iter().position(|a| a.id == aid) {
+                let removed = merged.remove(pos);
+                if delete_files {
+                    let token_path = Path::new(&removed.gemini_dir).join(&removed.app_data_dir);
+                    let _ = std::fs::remove_dir_all(token_path);
+                    if removed.managed {
+                        let _ = std::fs::remove_dir_all(&removed.gemini_dir);
+                    }
+                }
+            }
+            s.antigravity_accounts = merged;
+        }
+        if let Some(list) = s.provider_accounts.get_mut(provider) {
+            if let Some(pos) = list.iter().position(|a| a.id == aid) {
+                let removed = list.remove(pos);
+                if delete_files && removed.managed {
+                    let _ = std::fs::remove_dir_all(&removed.profile_dir);
+                }
+            }
+        }
+        if acc.is_some() || provider == "antigravity" {
+            state.db.save_settings(&s)?;
+            *state.settings.write().await = s;
+            state.router.rebuild_backends().await;
+            return Ok(());
+        }
+        return Err(format!("Аккаунт не найден: {aid}"));
+    }
+
+    match provider {
+        "codex" => {
+            if let Some(exe) = resolve_provider_exe(&s, "codex") {
+                let _ = run_cli_login_command(&exe, &["logout".into()], &[]).await;
+            }
+        }
+        "devin" => {
+            if let Some(exe) = resolve_provider_exe(&s, "devin") {
+                let _ = run_cli_login_command(&exe, &["auth".into(), "logout".into()], &[]).await;
+            }
+        }
+        "grok" => {
+            if let Some(exe) = resolve_provider_exe(&s, "grok") {
+                let _ = run_cli_login_command(&exe, &["--no-auto-update".into(), "logout".into()], &[]).await;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) async fn facade_regenerate_machine_ids(
+    state: &Arc<AppState>,
+    provider: &str,
+    account_id: &str,
+) -> Result<usize, String> {
+    let s = state.settings.read().await.clone();
+    let Some(acc) = find_provider_account(&s, provider, Some(account_id)) else {
+        return Err("Аккаунт не найден".into());
+    };
+    if !acc.managed {
+        return Err("Machine-id regeneration is only available for managed accounts".into());
+    }
+    let rewritten = crate::accounts::regenerate_profile_identity(Path::new(&acc.profile_dir));
+    state.router.rebuild_backends().await;
+    Ok(rewritten)
+}
+
+pub(crate) async fn facade_test_external_provider(
+    state: &Arc<AppState>,
+    config: crate::types::ExternalProviderConfig,
+) -> Result<ExternalProviderTestResult, String> {
+    let settings = state.settings.clone();
+    let log: crate::acp_client::LogFn = Arc::new(|_, _, _| {});
+    let backend = crate::external_client::ExternalBackend::new(config, settings, log);
+    let started = std::time::Instant::now();
+    let models = backend.warm_up(true).await?;
+    let sample = models
+        .iter()
+        .take(6)
+        .map(|m| m.native_id.clone())
+        .collect::<Vec<_>>();
+    Ok(ExternalProviderTestResult {
+        models_count: models.len(),
+        sample_models: sample,
+        latency_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+pub(crate) async fn facade_test_proxy_connection(
+    proxy_url: String,
+    provider: Option<String>,
+) -> Result<ProxyTestResult, String> {
+    let direct = proxy_url.trim().is_empty();
+    let client = crate::net::build_client(
+        Some(&proxy_url),
+        Some(std::time::Duration::from_secs(15)),
+        None,
+    )?;
+    let path_label = if direct { "direct" } else { "via proxy" };
+    let started = std::time::Instant::now();
+
+    let mut ip = String::new();
+    let mut country: Option<String> = None;
+    let mut ip_ok = false;
+    if let Ok(resp) = client.get("https://ipwho.is/").send().await {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if json.get("success").and_then(|v| v.as_bool()).unwrap_or(true) {
+                    if let Some(v) = json.get("ip").and_then(|v| v.as_str()) {
+                        ip = v.chars().take(64).collect();
+                        ip_ok = true;
+                    }
+                    if let Some(c) = json.get("country_code").and_then(|v| v.as_str()) {
+                        country = Some(c.chars().take(8).collect());
+                    }
+                }
+            }
+        }
+    }
+    if !ip_ok {
+        let resp = client
+            .get("https://api.ipify.org")
+            .send()
+            .await
+            .map_err(|e| format!("Connection {path_label} failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Verification request {path_label} returned HTTP {}",
+                resp.status()
+            ));
+        }
+        let body = resp.text().await.unwrap_or_default();
+        ip = body.trim().chars().take(64).collect();
+    }
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    let mut provider_status = None;
+    let mut geo_blocked = None;
+    let mut provider_reachable = None;
+    if let Some(key) = provider.as_deref() {
+        if let Some(url) = crate::net::provider_probe_url(key) {
+            match client.get(url).send().await {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    geo_blocked = Some(crate::net::is_geo_block_error(&body));
+                    provider_status = Some(status);
+                    provider_reachable = Some(true);
+                }
+                Err(_) => {
+                    provider_reachable = Some(false);
+                }
+            }
+        }
+    }
+
+    Ok(ProxyTestResult {
+        latency_ms,
+        external_ip: if ip.is_empty() { None } else { Some(ip) },
+        country,
+        provider_status,
+        geo_blocked,
+        provider_reachable,
+    })
+}
 
 #[cfg(test)]
 mod tests {

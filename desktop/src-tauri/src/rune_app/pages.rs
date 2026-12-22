@@ -5,13 +5,14 @@ use rune::{Color, Cursor, Cx, El, GridTrack, TextStyle, col, el, icon, row, text
 
 use crate::common::{
     Btn, button_with_icon, card_title, icon_button, message_line, page_header, page_scroll, panel,
-    stat_cell, update_panel,
+    stat_cell,
 };
 use crate::gateways::gateway_panel;
 use crate::icons::brand_badge;
 use crate::state::{
     APP_VERSION, State, Tab, install_update, refresh_accounts_page, refresh_chats,
-    request_models, request_status, request_usage,
+    refresh_system_proxy_state_action, request_usage, warm_up_backend_action,
+    warm_up_backends_action,
 };
 use crate::theme::{Paint, fmt_count, fmt_usd, paint, plural_ru, truncate_chars};
 
@@ -27,7 +28,19 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         "light" => false,
         _ => cx.system_dark(),
     };
-    let p = paint(dark, accent_key, cx.env().scale);
+    let language_setting = if s.tab == Tab::Settings {
+        s.draft.language.as_str()
+    } else {
+        s.settings.language.as_str()
+    };
+    let lang = crate::i18n::resolve(language_setting);
+    let mut p = paint(dark, accent_key, cx.env().scale, lang);
+    p.compact = if s.tab == Tab::Settings {
+        s.draft.density == "compact"
+    } else {
+        s.settings.density == "compact"
+    };
+    cx.focus_ring(2.0, 2.0, p.accent);
     let [top, right, bottom, left] = cx.safe_area();
 
     let (content, content_key) = match s.tab {
@@ -87,6 +100,9 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
         _ => &crate::icons::MONITOR,
     };
 
+    let en = p.lang == crate::i18n::Lang::En;
+    let update_text = if en { "Update" } else { "Обновить" };
+
     let mut right = row().h_full().gap(4.0).center_y().no_window_drag();
     if let Some(dl) = &s.update_download {
         if dl.ready {
@@ -94,7 +110,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                 row()
                     .key("titlebar-update-ready")
                     .role("button")
-                    .label("Обновить")
+                    .label(update_text)
                     .focusable(true)
                     .h(26.0)
                     .px(8.0)
@@ -104,8 +120,8 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                     .fill(p.accent)
                     .hover(p.accent.alpha(0.90))
                     .on_press(|s: &mut State| install_update(s))
-                    .child(icon(&crate::icons::RESTORE, 12.0).color(p.accent_fg).a11y_hidden())
-                    .child(text("Обновить").font(type_::LABEL).color(p.accent_fg).a11y_hidden()),
+                    .child(icon(&crate::icons::ROTATE_CCW, 12.0).color(p.accent_fg).a11y_hidden())
+                    .child(text(update_text).font(type_::LABEL).color(p.accent_fg).a11y_hidden()),
             );
         } else if dl.downloading {
             right = right.child(
@@ -126,12 +142,35 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
 
     let toggle_fill = if running { p.subtle } else { p.accent };
     let toggle_fg = if running { p.text } else { p.accent_fg };
+    let toggle_text = if starting {
+        "…"
+    } else if running {
+        if en {
+            "Stop"
+        } else {
+            "Стоп"
+        }
+    } else if en {
+        "Start"
+    } else {
+        "Старт"
+    };
     right = right
         .child(
             row()
                 .key("titlebar-toggle-proxy")
                 .role("button")
-                .label(if running { "Остановить прокси" } else { "Запустить прокси" })
+                .label(if running {
+                    if en {
+                        "Stop proxy"
+                    } else {
+                        "Остановить прокси"
+                    }
+                } else if en {
+                    "Start proxy"
+                } else {
+                    "Запустить прокси"
+                })
                 .checked(running)
                 .focusable(true)
                 .h(26.0)
@@ -151,13 +190,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                     .a11y_hidden(),
                 )
                 .child(
-                    text(if starting {
-                        "…"
-                    } else if running {
-                        "Стоп"
-                    } else {
-                        "Старт"
-                    })
+                    text(toggle_text)
                     .font(type_::LABEL)
                     .color(toggle_fg)
                     .a11y_hidden(),
@@ -167,14 +200,14 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
             p,
             "titlebar-restart-proxy",
             "Перезапустить прокси",
-            &crate::icons::REFRESH,
+            &crate::icons::ROTATE_CW,
             |s: &mut State| crate::state::restart_proxy(s),
         ))
         .child(
             el()
                 .key("titlebar-theme")
                 .role("button")
-                .label("Переключить тему")
+                .label(crate::i18n::tr(p, "Переключить тему"))
                 .focusable(true)
                 .size(28.0, 28.0)
                 .center()
@@ -188,7 +221,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
             el()
                 .key("win-minimize")
                 .role("button")
-                .label("Свернуть")
+                .label(crate::i18n::tr(p, "Свернуть"))
                 .focusable(true)
                 .w(46.0)
                 .h_full()
@@ -221,7 +254,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
             el()
                 .key("win-close")
                 .role("button")
-                .label("Закрыть")
+                .label(crate::i18n::tr(p, "Закрыть"))
                 .focusable(true)
                 .w(46.0)
                 .h_full()
@@ -280,6 +313,7 @@ fn sidebar(p: Paint, s: &State) -> El {
     } else {
         "Остановлен"
     };
+    let state_label = crate::i18n::tr(p, state_label);
 
     col()
         .key("sidebar")
@@ -329,9 +363,9 @@ fn sidebar(p: Paint, s: &State) -> El {
                                         })
                                         .a11y_hidden(),
                                 )
-                                .child(text("Прокси").font(type_::LABEL).color(p.faint)),
+                                .child(text(crate::i18n::tr(p, "Прокси")).font(type_::LABEL).color(p.faint))
                         )
-                        .child(text(state_label).font(type_::LABEL).color(p.muted)),
+                        .child(text(state_label.to_string()).font(type_::LABEL).color(p.muted)),
                 )
                 .child(sidebar_port_row(
                     p,
@@ -361,7 +395,7 @@ fn sidebar(p: Paint, s: &State) -> El {
                         .pt(2.0)
                         .center_y()
                         .justify_between()
-                        .child(text("Версия").font(type_::LABEL).color(p.faint))
+                        .child(text(crate::i18n::tr(p, "Версия")).font(type_::LABEL).color(p.faint))
                         .child(
                             text(format!("v{APP_VERSION}"))
                                 .font(type_::LABEL)
@@ -431,11 +465,11 @@ fn sidebar_port_row(
 
 fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune::Icon) -> El {
     let active = s.tab == tab;
-    let title = tab.title();
+    let title = crate::i18n::tr(p, tab.title()).into_owned();
     let mut item = row()
         .key(key)
         .role("button")
-        .label(title)
+        .label(title.clone())
         .checked(active)
         .focusable(true)
         .w_full()
@@ -454,6 +488,8 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune:
                 refresh_chats(s);
             } else if tab == Tab::Usage && s.usage.is_none() {
                 request_usage(s);
+            } else if tab == Tab::Settings {
+                refresh_system_proxy_state_action(s);
             }
         })
         .child(
@@ -480,7 +516,7 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune:
 }
 
 fn overview_full(p: Paint, s: &State) -> El {
-    let refresh_label = if s.busy.models || s.busy.status {
+    let refresh_label = if s.warming_up || s.busy.models || s.busy.status {
         "Обновление…"
     } else {
         "Обновить бэкенды"
@@ -495,10 +531,7 @@ fn overview_full(p: Paint, s: &State) -> El {
             refresh_label,
             Btn::Secondary,
             Some(&crate::icons::REFRESH),
-            |s| {
-                request_status(s);
-                request_models(s);
-            },
+            |s| warm_up_backends_action(s),
         )],
     );
 
@@ -516,7 +549,6 @@ fn overview_full(p: Paint, s: &State) -> El {
     page.child(overview_stats(p, s))
         .child(gateway_panel(p, s))
         .child(backends_panel(p, s))
-        .child(update_panel(p, s))
 }
 
 fn overview_stats(p: Paint, s: &State) -> El {
@@ -670,6 +702,7 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
             };
             let refresh_key = format!("backend-refresh-{}", b.key);
             let refresh_label = format!("Обновить {}", b.label);
+            let refresh_backend = b.key.clone();
             body = body.child(
                 row()
                     .key(format!("backend-{}", b.key))
@@ -755,9 +788,8 @@ pub(crate) fn backends_panel(p: Paint, s: &State) -> El {
                                     .center()
                                     .radius(5.0)
                                     .hover(p.subtle)
-                                    .on_press(|s: &mut State| {
-                                        request_status(s);
-                                        request_models(s);
+                                    .on_press(move |s: &mut State| {
+                                        warm_up_backend_action(s, refresh_backend.clone());
                                     })
                                     .child(icon(&crate::icons::REFRESH, 12.0).color(p.faint).a11y_hidden()),
                             ),

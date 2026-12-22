@@ -6,21 +6,37 @@
 //! [`AppState`] behind synchronous methods. Events are intentionally dropped:
 //! Rune state polls these getters and refreshes its own view from the result.
 
-use crate::acp_client::LogFn;
+use crate::acp_client::{LogFn, StreamEvent};
 use crate::commands::{self, AppState};
 use crate::db::AppDb;
 use crate::discovery::merge_antigravity_accounts;
-pub use crate::commands::RouterProxyStatus;
-pub use crate::types::{
-    AccountQuotaReport, AppLogEntry, AppSettings, BackendHealthStatus, BackendKind,
-    BackendModelEntry, ChatMessageRecord, ChatSummary, DetectedRuntimes, ProxyRuntimeStatus,
-    QuotaWindowInfo, RequestLogEntry, UsageBucket, UsageSummary,
+pub use crate::acp_registry::{AcpRegistryAgentInfo, InstalledAcpBinary};
+pub use crate::commands::{
+    CustomAcpAuthStatus, CustomAcpLoginStart, ExternalProviderTestResult, ProxyTestResult,
+    RouterProxyStatus,
 };
+pub use crate::sysproxy::SystemProxyState;
+pub use crate::types::{
+    AccountQuotaReport, AntigravityAccountConfig, AppLogEntry, AppSettings, BackendHealthStatus,
+    BackendKind, BackendModelEntry, ChatMessageRecord, ChatSummary, CustomAcpAgentConfig,
+    DetectedRuntimes, DevinMode, ExternalApiFormat, ExternalManualModel, ExternalProviderConfig,
+    IdentityMode, KiloFilterMode, OpenCodeFilterMode, ProcessModel, ProviderAccountConfig,
+    ProviderProxyConfig, ProxyMode,
+    ProxyRuntimeStatus, QuotaWindowInfo, RequestLogEntry, RouteAction, RouteRule, ShowToolsMode,
+    SpeedMode, ThoughtLevel, UsageBucket, UsageSummary,
+};
+pub use crate::types::default_router_rules;
 pub use crate::updater::{AppUpdateInfo, UpdateDownloadState};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{mpsc, Mutex, RwLock};
+
+#[derive(Clone, Debug)]
+pub struct ChatStreamEvent {
+    pub kind: &'static str,
+    pub chunk: String,
+}
 
 /// Shared backend state plus the runtime that owns its background tasks.
 pub struct Facade {
@@ -212,6 +228,204 @@ impl Facade {
         })
     }
 
+    pub fn warm_up_backends(&self, force: bool) -> Result<Vec<BackendModelEntry>, String> {
+        self.rt.block_on(async {
+            let state = self.state();
+            if force {
+                state.router.rebuild_backends().await;
+            }
+            Ok(state.router.warm_up(force).await)
+        })
+    }
+
+    pub fn warm_up_backend(
+        &self,
+        backend_key: &str,
+        force: bool,
+    ) -> Result<Vec<BackendModelEntry>, String> {
+        self.rt
+            .block_on(async { self.state().router.warm_up_one(backend_key, force).await })
+    }
+
+    pub fn update_chat_meta(
+        &self,
+        chat_id: &str,
+        model_id: &str,
+        protocol: &str,
+        effort: &str,
+        system_prompt: &str,
+    ) -> Result<(), String> {
+        self.state().db.update_chat_meta(
+            chat_id,
+            None,
+            Some(model_id),
+            Some(protocol),
+            Some(effort),
+            Some(system_prompt),
+        )
+    }
+
+    pub fn stop_chat_generation(&self, chat_id: &str) -> Result<(), String> {
+        self.rt.block_on(async {
+            if let Some(cancel) = self.state().chat_cancels.lock().await.get(chat_id).cloned() {
+                cancel.cancel();
+            }
+            Ok(())
+        })
+    }
+
+    pub fn download_provider_runtime(&self, provider: &str) -> Result<String, String> {
+        let path = self.rt.block_on(
+            crate::runtime_installer::install_provider_runtime(provider, None),
+        )?;
+        (self.state().log)(
+            "info",
+            "installer",
+            &format!("Installed CLI {provider}: {path}"),
+        );
+        Ok(path)
+    }
+
+    pub fn get_acp_registry(&self) -> Result<Vec<AcpRegistryAgentInfo>, String> {
+        let proxy = self.settings()?.proxy_url;
+        self.rt
+            .block_on(crate::acp_registry::fetch_registry(proxy.as_deref()))
+    }
+
+    pub fn install_acp_registry_binary(&self, agent_id: &str) -> Result<InstalledAcpBinary, String> {
+        let proxy = self.settings()?.proxy_url;
+        let result =
+            self.rt
+                .block_on(crate::acp_registry::install_binary(None, proxy.as_deref(), agent_id))?;
+        (self.state().log)(
+            "info",
+            "installer",
+            &format!("ACP agent installed {agent_id}: {}", result.command),
+        );
+        Ok(result)
+    }
+
+    pub fn add_provider_account(
+        &self,
+        provider: &str,
+        label: Option<String>,
+    ) -> Result<ProviderAccountConfig, String> {
+        self.rt
+            .block_on(commands::facade_add_provider_account(
+                &self.state,
+                provider,
+                label,
+            ))
+    }
+
+    pub fn login_provider_account(
+        &self,
+        provider: &str,
+        account_id: Option<String>,
+    ) -> Result<String, String> {
+        self.rt
+            .block_on(commands::facade_login_provider_account(
+                &self.state,
+                provider,
+                account_id,
+            ))
+    }
+
+    pub fn remove_or_logout_account(
+        &self,
+        provider: &str,
+        account_id: Option<String>,
+        delete_files: bool,
+    ) -> Result<(), String> {
+        self.rt
+            .block_on(commands::facade_remove_or_logout_account(
+                &self.state,
+                provider,
+                account_id,
+                delete_files,
+            ))
+    }
+
+    pub fn regenerate_machine_ids(
+        &self,
+        provider: &str,
+        account_id: &str,
+    ) -> Result<usize, String> {
+        self.rt
+            .block_on(commands::facade_regenerate_machine_ids(
+                &self.state,
+                provider,
+                account_id,
+            ))
+    }
+
+    pub fn custom_acp_login_start(
+        &self,
+        agent_id: &str,
+    ) -> Result<CustomAcpLoginStart, String> {
+        self.rt
+            .block_on(commands::facade_custom_acp_login_start(
+                &self.state,
+                agent_id,
+                None,
+            ))
+    }
+
+    pub fn custom_acp_auth_status(
+        &self,
+        agent_id: &str,
+    ) -> Result<CustomAcpAuthStatus, String> {
+        self.rt
+            .block_on(commands::facade_custom_acp_auth_status(
+                &self.state,
+                agent_id,
+            ))
+    }
+
+    pub fn custom_acp_logout(&self, agent_id: &str) -> Result<(), String> {
+        self.rt
+            .block_on(commands::facade_custom_acp_logout(&self.state, agent_id))
+    }
+
+    pub fn test_external_provider(
+        &self,
+        config: ExternalProviderConfig,
+    ) -> Result<ExternalProviderTestResult, String> {
+        self.rt
+            .block_on(commands::facade_test_external_provider(&self.state, config))
+    }
+
+    pub fn test_proxy_connection(
+        &self,
+        proxy_url: String,
+        provider: Option<String>,
+    ) -> Result<ProxyTestResult, String> {
+        self.rt
+            .block_on(commands::facade_test_proxy_connection(proxy_url, provider))
+    }
+
+    pub fn system_proxy_state(&self) -> SystemProxyState {
+        crate::sysproxy::get_state_headless()
+    }
+
+    pub fn apply_system_proxy(&self, proxy_url: &str) -> Result<SystemProxyState, String> {
+        let effective = self.rt.block_on(async {
+            let state = self.state();
+            let fp = state.forward_proxy.lock().await;
+            let s = state.settings.read().await;
+            if fp.shutdown_tx.is_some() && s.router_proxy_enabled {
+                format!("http://127.0.0.1:{}", s.router_proxy_port)
+            } else {
+                proxy_url.to_string()
+            }
+        });
+        crate::sysproxy::apply_headless(&effective)
+    }
+
+    pub fn restore_system_proxy(&self) -> Result<SystemProxyState, String> {
+        crate::sysproxy::restore_headless()
+    }
+
     pub fn query_request_logs(
         &self,
         limit: Option<usize>,
@@ -309,20 +523,37 @@ impl Facade {
         self.state().db.get_chat_messages(chat_id)
     }
 
-    /// Sends a test-chat message through the local OpenAI endpoint and persists
-    /// both the user and assistant messages in SQLite.
-    pub fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<ChatMessageRecord, String> {
+    /// Sends a test-chat message through the router and persists both messages.
+    /// Stream chunks can be observed through `on_event`.
+    pub fn send_chat_message(
+        &self,
+        chat_id: &str,
+        content: &str,
+        model_id: &str,
+        effort: &str,
+        protocol: &str,
+        system_prompt: &str,
+        on_event: Option<Arc<dyn Fn(ChatStreamEvent) + Send + Sync>>,
+    ) -> Result<ChatMessageRecord, String> {
         let content = content.trim().to_string();
         if content.is_empty() {
             return Err("Empty message".into());
         }
-        let chat = self
-            .state()
-            .db
-            .list_chats()?
-            .into_iter()
-            .find(|c| c.id == chat_id)
-            .ok_or_else(|| "Chat not found".to_string())?;
+        let state = self.state();
+        let chats = state.db.list_chats()?;
+        if !chats.iter().any(|c| c.id == chat_id) {
+            return Err("Chat not found".into());
+        }
+        let _ = state.db.update_chat_meta(
+            chat_id,
+            None,
+            Some(model_id),
+            Some(protocol),
+            Some(effort),
+            Some(system_prompt),
+        );
+
+        let started = std::time::Instant::now();
         let now = chrono::Utc::now().to_rfc3339();
         let user_msg = ChatMessageRecord {
             id: uuid::Uuid::new_v4().to_string(),
@@ -330,104 +561,238 @@ impl Facade {
             role: "user".into(),
             content: content.clone(),
             thinking: String::new(),
-            model_id: Some(chat.model_id.clone()),
-            effort: (!chat.effort.is_empty()).then(|| chat.effort.clone()),
+            model_id: Some(model_id.to_string()),
+            effort: Some(effort.to_string()),
             input_tokens: 0,
             output_tokens: 0,
             latency_ms: 0,
             cost_usd: 0.0,
-            usage_source: "estimated".into(),
+            usage_source: "none".into(),
             created_at: now,
         };
-        self.state().db.insert_chat_message(&user_msg)?;
+        state.db.insert_chat_message(&user_msg)?;
 
-        let history = self.state().db.get_chat_messages(chat_id)?;
-        let (settings, status) = self.rt.block_on(async {
-            (
-                self.state().settings.read().await.clone(),
-                self.state().runtime_status().await,
-            )
-        });
-        if !status.running {
-            return Err("Прокси не запущен. Запустите прокси перед отправкой сообщения.".into());
-        }
-        let base_url = status
-            .openai_url
-            .or_else(|| Some(format!("http://{}:{}/v1", settings.host, settings.openai_port)))
-            .ok_or_else(|| "OpenAI endpoint unavailable".to_string())?;
-        let mut messages = Vec::new();
-        if !chat.system_prompt.trim().is_empty() {
-            messages.push(serde_json::json!({
-                "role": "system",
-                "content": chat.system_prompt,
-            }));
-        }
-        for m in history {
-            messages.push(serde_json::json!({
-                "role": m.role,
-                "content": m.content,
-            }));
-        }
-        let payload = serde_json::json!({
-            "model": chat.model_id,
-            "messages": messages,
-            "stream": false,
-        });
-        let started = std::time::Instant::now();
-        let body: serde_json::Value = self.rt.block_on(async {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .map_err(|e| format!("HTTP client error: {e}"))?;
-            let mut req = client
-                .post(format!("{}/chat/completions", base_url.trim_end_matches('/')))
-                .json(&payload);
-            if let Some(key) = settings.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
-                req = req.bearer_auth(key);
-            }
-            let resp = req.send().await.map_err(|e| format!("Request failed: {e}"))?;
-            let http_status = resp.status();
-            let text = resp.text().await.map_err(|e| format!("Read failed: {e}"))?;
-            if !http_status.is_success() {
-                return Err(format!("HTTP {http_status}: {text}"));
-            }
-            serde_json::from_str(&text).map_err(|e| format!("Invalid JSON: {e}"))
-        })?;
-        let latency_ms = started.elapsed().as_millis() as u64;
-        let reply = body
-            .pointer("/choices/0/message/content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let input_tokens = body
-            .pointer("/usage/prompt_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let output_tokens = body
-            .pointer("/usage/completion_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let assistant_msg = ChatMessageRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            chat_id: chat_id.to_string(),
-            role: "assistant".into(),
-            content: reply,
-            thinking: String::new(),
-            model_id: Some(chat.model_id),
-            effort: (!chat.effort.is_empty()).then(|| chat.effort),
-            input_tokens,
-            output_tokens,
-            latency_ms,
-            cost_usd: 0.0,
-            usage_source: if input_tokens > 0 || output_tokens > 0 {
-                "measured".into()
-            } else {
-                "estimated".into()
-            },
-            created_at: chrono::Utc::now().to_rfc3339(),
+        let history = state.db.get_chat_messages(chat_id)?;
+        let norm_messages: Vec<crate::types::NormalizedMessage> = history
+            .iter()
+            .map(|m| crate::types::NormalizedMessage {
+                role: m.role.clone(),
+                text: m.content.clone(),
+                images: Vec::new(),
+                ..Default::default()
+            })
+            .collect();
+
+        let requested_effort = crate::models::normalize_effort_value(Some(effort));
+        let unified = crate::types::UnifiedTurnRequest {
+            model: Some(model_id.to_string()),
+            system: system_prompt.to_string(),
+            messages: norm_messages,
+            requested_effort,
+            thinking_disabled: effort == "none",
+            thinking_budget: None,
+            requested_speed: None,
+            cwd: None,
+            ..Default::default()
         };
-        self.state().db.insert_chat_message(&assistant_msg)?;
-        Ok(assistant_msg)
+
+        let mut est_chars = system_prompt.len();
+        for m in &history {
+            est_chars += m.content.len();
+        }
+
+        let cancel = crate::cancel::CancelToken::new();
+        self.rt
+            .block_on(async { state.chat_cancels.lock().await.insert(chat_id.to_string(), cancel.clone()) });
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamEvent>();
+        let partial = Arc::new(Mutex::new(crate::types::PartialUsage::default()));
+        let partial_stream = partial.clone();
+        let stream_task = self.rt.spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    StreamEvent::Thinking(chunk) => {
+                        partial_stream.lock().await.note_streamed_text(chunk.len());
+                        if let Some(cb) = &on_event {
+                            cb(ChatStreamEvent {
+                                kind: "thinking",
+                                chunk,
+                            });
+                        }
+                    }
+                    StreamEvent::Text(chunk) => {
+                        partial_stream.lock().await.note_streamed_text(chunk.len());
+                        if let Some(cb) = &on_event {
+                            cb(ChatStreamEvent {
+                                kind: "text",
+                                chunk,
+                            });
+                        }
+                    }
+                    StreamEvent::ToolUse { name, input_json, .. } => {
+                        partial_stream.lock().await.note_streamed_text(input_json.len());
+                        if let Some(cb) = &on_event {
+                            cb(ChatStreamEvent {
+                                kind: "text",
+                                chunk: format!("\n\n[Tool Call: {name}]\n{input_json}"),
+                            });
+                        }
+                    }
+                    StreamEvent::Usage {
+                        input_tokens,
+                        output_tokens,
+                        cache_read_tokens,
+                        acu,
+                    } => {
+                        partial_stream
+                            .lock()
+                            .await
+                            .note_usage(input_tokens, output_tokens, cache_read_tokens, acu);
+                    }
+                    StreamEvent::ThinkingSignature(_) => {}
+                }
+            }
+        });
+
+        let (turn_res, partial) = self.rt.block_on(async {
+            let res = state
+                .router
+                .run_turn(unified, Some(tx), Some(cancel))
+                .await;
+            state.chat_cancels.lock().await.remove(chat_id);
+            let _ = stream_task.await;
+            let partial = *partial.lock().await;
+            (res, partial)
+        });
+        let s = self.rt.block_on(async { state.settings.read().await.clone() });
+
+        match turn_res {
+            Ok(out) => {
+                let res = out.turn;
+                let bkey = out.backend_key;
+                let blabel = out.backend_label;
+                let bkind = out.backend_kind;
+                let eff = out.effective_effort;
+                let in_tok = if res.usage.input_tokens > 0 {
+                    res.usage.input_tokens
+                } else {
+                    crate::pricing::estimate_tokens_from_chars(est_chars)
+                };
+                let out_tok = if res.usage.output_tokens > 0 {
+                    res.usage.output_tokens
+                } else {
+                    crate::pricing::estimate_tokens_from_chars(
+                        res.assistant_text.len() + res.thinking_text.len(),
+                    )
+                };
+                let (cost_usd, eq_usd) = crate::pricing::calculate_costs(
+                    &s,
+                    bkind,
+                    &res.model_id,
+                    in_tok,
+                    out_tok,
+                    res.usage.cache_read_tokens,
+                );
+                let latency_ms = started.elapsed().as_millis() as u64;
+                let src = if res.usage.measured { "measured" } else { "estimated" }.to_string();
+
+                let _ = state.db.insert_request_log(&RequestLogEntry {
+                    id: 0,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                    request_id: format!("chat_{}", uuid::Uuid::new_v4().simple()),
+                    protocol: format!("sandbox-{protocol}"),
+                    method: "CHAT".into(),
+                    path: "/sandbox".into(),
+                    model: model_id.to_string(),
+                    resolved_model: Some(res.model_id.clone()),
+                    effort: eff.clone(),
+                    backend_key: Some(bkey),
+                    account_label: Some(blabel),
+                    status: 200,
+                    latency_ms,
+                    input_tokens: in_tok,
+                    output_tokens: out_tok,
+                    cache_read_tokens: res.usage.cache_read_tokens,
+                    thinking_tokens: res.usage.thinking_tokens,
+                    usage_source: src.clone(),
+                    cost_usd,
+                    api_equivalent_usd: eq_usd,
+                    acu: res.usage.acu,
+                    error: None,
+                    prompt_preview: Some(content.chars().take(180).collect()),
+                    response_preview: Some(res.assistant_text.chars().take(180).collect()),
+                });
+
+                let reply = ChatMessageRecord {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    chat_id: chat_id.to_string(),
+                    role: "assistant".into(),
+                    content: res.assistant_text,
+                    thinking: res.thinking_text,
+                    model_id: Some(res.model_id),
+                    effort: Some(effort.to_string()),
+                    input_tokens: in_tok,
+                    output_tokens: out_tok,
+                    latency_ms,
+                    cost_usd,
+                    usage_source: src,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                };
+                state.db.insert_chat_message(&reply)?;
+                Ok(reply)
+            }
+            Err(err) => {
+                let latency_ms = started.elapsed().as_millis() as u64;
+                let backend_started = err.backend_key.is_some();
+                let (in_tok, out_tok, cache_tok, acu, usage_source) =
+                    crate::pricing::error_turn_counters(
+                        backend_started,
+                        err.cancelled,
+                        &partial,
+                        est_chars,
+                    );
+                let (cost_usd, eq_usd) = err
+                    .backend_kind
+                    .map(|kind| {
+                        crate::pricing::calculate_costs(
+                            &s,
+                            kind,
+                            err.resolved_model.as_deref().unwrap_or(model_id),
+                            in_tok,
+                            out_tok,
+                            cache_tok,
+                        )
+                    })
+                    .unwrap_or((0.0, 0.0));
+                let _ = state.db.insert_request_log(&RequestLogEntry {
+                    id: 0,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                    request_id: format!("chat_{}", uuid::Uuid::new_v4().simple()),
+                    protocol: format!("sandbox-{protocol}"),
+                    method: "CHAT".into(),
+                    path: "/sandbox".into(),
+                    model: model_id.to_string(),
+                    resolved_model: err.resolved_model,
+                    effort: err.effort,
+                    backend_key: err.backend_key,
+                    account_label: err.backend_label,
+                    status: if err.cancelled { 499 } else { 502 },
+                    latency_ms,
+                    input_tokens: in_tok,
+                    output_tokens: out_tok,
+                    cache_read_tokens: cache_tok,
+                    thinking_tokens: 0,
+                    usage_source: usage_source.into(),
+                    cost_usd,
+                    api_equivalent_usd: eq_usd,
+                    acu,
+                    error: Some(err.message.clone()),
+                    prompt_preview: Some(content.chars().take(180).collect()),
+                    response_preview: None,
+                });
+                Err(err.message)
+            }
+        }
     }
 
     pub fn autostart_enabled() -> bool {
@@ -515,8 +880,12 @@ impl Facade {
             .block_on(crate::updater::install_downloaded_update_headless())
     }
 
-    /// Stops listeners and proxy processes before process exit.
+    /// Stops listeners, restores the Windows system proxy if managed, and stops proxy processes
+    /// before process exit. Safe to call more than once.
     pub fn shutdown(&self) {
+        if crate::sysproxy::get_state_headless().applied_by_us {
+            let _ = crate::sysproxy::restore_headless();
+        }
         let _ = self.stop_proxy();
     }
 

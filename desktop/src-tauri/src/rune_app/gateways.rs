@@ -210,7 +210,7 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(text("API-токен").font(type_::LABEL).color(p.faint))
+                .child(text(crate::i18n::tr(p, "API-токен")).font(type_::LABEL).color(p.faint))
                 .child(
                     text(preview_token.clone())
                         .font(type_::BODY.mono())
@@ -354,10 +354,14 @@ fn compact_copy_button(
 }
 
 fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
+    let status_label = match card.active {
+        true => crate::i18n::tr(p, "работает"),
+        false => crate::i18n::tr(p, "выкл"),
+    };
     let (dot, state_label, state_color) = if card.active {
-        (p.success, "работает", p.faint)
+        (p.success, status_label, p.faint)
     } else {
-        (p.border_strong, "выкл", p.faint)
+        (p.border_strong, status_label, p.faint)
     };
     let header = row()
         .w_full()

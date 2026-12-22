@@ -203,7 +203,8 @@ pub struct InstalledAcpBinary {
     pub version: String,
 }
 
-fn emit_acp_progress(app: &AppHandle, agent_id: &str, status: &str, pct: f64, message: &str) {
+fn emit_acp_progress(app: Option<&AppHandle>, agent_id: &str, status: &str, pct: f64, message: &str) {
+    let Some(app) = app else { return };
     let _ = app.emit(
         "runtime-install-progress",
         crate::runtime_installer::RuntimeInstallProgress {
@@ -252,7 +253,7 @@ fn sanitize_id(id: &str) -> Result<String, String> {
 /// the registry provides one, extracts the archive and returns the command
 /// the frontend should store in a custom ACP entry.
 pub async fn install_binary(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     global_proxy: Option<&str>,
     agent_id: &str,
 ) -> Result<InstalledAcpBinary, String> {

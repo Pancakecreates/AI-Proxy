@@ -11,6 +11,7 @@ mod accounts;
 mod chat;
 mod common;
 mod gateways;
+mod i18n;
 mod icons;
 mod logs;
 mod models;
@@ -91,6 +92,49 @@ const SCENES: &[(&str, fn(&mut State))] = &[
     }),
     ("demo-usage", |s| {
         state::apply_demo(s);
+        s.tab = Tab::Usage;
+    }),
+    ("demo-overview-en", |s| {
+        state::apply_demo(s);
+        s.settings.language = "en".to_string();
+        s.draft.language = "en".to_string();
+        s.tab = Tab::Overview;
+    }),
+    ("demo-settings-en", |s| {
+        state::apply_demo(s);
+        s.settings.language = "en".to_string();
+        s.draft.language = "en".to_string();
+        s.tab = Tab::Settings;
+    }),
+    ("demo-models-en", |s| {
+        state::apply_demo(s);
+        s.settings.language = "en".to_string();
+        s.draft.language = "en".to_string();
+        s.tab = Tab::Models;
+    }),
+    ("demo-chat-en", |s| {
+        state::apply_demo(s);
+        s.settings.language = "en".to_string();
+        s.draft.language = "en".to_string();
+        s.tab = Tab::Chat;
+    }),
+    ("demo-accounts-en", |s| {
+        state::apply_demo(s);
+        s.settings.language = "en".to_string();
+        s.draft.language = "en".to_string();
+        s.tab = Tab::Accounts;
+    }),
+    ("demo-logs-en", |s| {
+        state::apply_demo(s);
+        s.settings.language = "en".to_string();
+        s.draft.language = "en".to_string();
+        s.tab = Tab::Logs;
+        s.logs_tab = LogsTab::Requests;
+    }),
+    ("demo-usage-en", |s| {
+        state::apply_demo(s);
+        s.settings.language = "en".to_string();
+        s.draft.language = "en".to_string();
         s.tab = Tab::Usage;
     }),
 ];
@@ -349,8 +393,7 @@ mod tests {
         assert_eq!(rt.cursor(), rune::Cursor::Pointer);
         assert!(rt.find("titlebar-restart-proxy").is_some());
         assert!(rt.find("backends-accounts").is_some());
-        assert!(rt.find("update-check").is_some());
-        assert!(rt.find("update-install").is_some());
+        assert!(rt.find("gw-regenerate-token").is_some());
         assert!(rt.find("gw-claude-create").is_some());
         assert!(rt.find("gw-codex-create").is_some());
         assert!(rt.find("gw-opencode-create").is_some());
@@ -431,7 +474,7 @@ mod tests {
     fn destructive_actions_require_a_second_click() {
         let mut state = State::new(None, None, true);
         state.tab = Tab::Settings;
-        let mut rt = runtime(state, (1180.0, 2600.0));
+        let mut rt = runtime(state, (1180.0, 7000.0));
         assert!(!rt.state.confirm_regenerate_key);
         click(&mut rt, "regenerate-key");
         assert!(rt.state.confirm_regenerate_key);
@@ -492,5 +535,288 @@ mod tests {
         let icon = tray_icon();
         assert!(TrayIcon::from_png(include_bytes!("../../icons/32x32.png")).is_ok());
         let _ = icon;
+    }
+
+    #[test]
+    fn all_pages_render_at_supported_sizes_in_dark_and_light() {
+        for theme in ["dark", "light"] {
+            for size in [(1440.0, 900.0), (920.0, 620.0)] {
+                for tab in [
+                    Tab::Overview,
+                    Tab::Chat,
+                    Tab::Models,
+                    Tab::Accounts,
+                    Tab::Usage,
+                    Tab::Logs,
+                    Tab::Settings,
+                ] {
+                    let mut state = State::new(None, None, true);
+                    state::apply_demo(&mut state);
+                    state.settings.theme = theme.to_string();
+                    state.draft.theme = theme.to_string();
+                    state.tab = tab;
+                    state.logs_tab = LogsTab::Requests;
+                    let rt = runtime(state, size);
+                    assert!(rt.find("sidebar").is_some(), "missing sidebar for {tab:?}");
+                    let key = match tab {
+                        Tab::Overview => "overview-refresh",
+                        Tab::Chat => "chat-input",
+                        Tab::Models => "models-search",
+                        Tab::Accounts => "accounts-refresh",
+                        Tab::Usage => "usage-refresh",
+                        Tab::Logs => "logs-search",
+                        Tab::Settings => "settings-save",
+                    };
+                    assert!(rt.find(key).is_some(), "missing {key} for {tab:?} at {size:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interface_switches_to_english_from_saved_language() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.settings.language = "en".to_string();
+        state.draft.language = "en".to_string();
+        state.tab = Tab::Overview;
+        let rt = runtime(state, (1180.0, 800.0));
+        let tree = rt.accessibility_tree();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == rune::a11y::Role::Button && n.label() == Some("Settings")));
+        assert!(!tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == rune::a11y::Role::Button && n.label() == Some("Настройки")));
+    }
+
+    #[test]
+    fn tray_popup_uses_english_language_and_ready_update_action() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.settings.language = "en".to_string();
+        let mut rt = rune::Runtime::new(
+            state,
+            tray_popup::view,
+            (tray_popup::POPUP_WIDTH, tray_popup::POPUP_HEIGHT),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let tree = rt.accessibility_tree();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == rune::a11y::Role::Button && n.label() == Some("Open window")));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == rune::a11y::Role::Button && n.label() == Some("Quit")));
+    }
+
+    #[test]
+    fn models_filter_and_toggle_update_state() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Models;
+        let mut rt = runtime(state, (1180.0, 900.0));
+        click(&mut rt, "models-filter-codex");
+        assert_eq!(rt.state.model_backend_filter, "codex");
+        assert!(rt.find("model-codex/gpt-5.2-codex").is_some());
+        assert!(rt.find("model-opencode/claude-sonnet-4-5").is_none());
+        click(&mut rt, "model-toggle-codex/gpt-5.2-codex");
+        assert!(rt
+            .state
+            .settings
+            .disabled_models
+            .iter()
+            .any(|m| m == "codex/gpt-5.2-codex"));
+        assert!(rt
+            .state
+            .draft
+            .disabled_models
+            .iter()
+            .any(|m| m == "codex/gpt-5.2-codex"));
+    }
+
+    #[test]
+    fn logs_level_filter_hides_other_levels() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Logs;
+        state.logs_tab = LogsTab::App;
+        let mut rt = runtime(state, (1180.0, 900.0));
+        click(&mut rt, "logs-level-error");
+        assert_eq!(rt.state.log_level_filter, "error");
+        assert!(rt.find("app-log-1").is_some());
+        assert!(rt.find("app-log-6").is_none());
+    }
+
+    #[test]
+    fn usage_range_selector_updates_requested_days() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Usage;
+        let mut rt = runtime(state, (1180.0, 2200.0));
+        click(&mut rt, "usage-range-7");
+        assert_eq!(rt.state.usage_days, 7);
+        click(&mut rt, "usage-range-90");
+        assert_eq!(rt.state.usage_days, 90);
+    }
+
+    #[test]
+    fn settings_save_validates_and_applies_extended_fields_in_preview() {
+        let mut state = State::new(None, None, true);
+        state.draft.model_map.insert("a".into(), "b".into());
+        state.model_map_input = rune::TextEdit::new("broken-line");
+        state::save_settings_action(&mut state);
+        assert_eq!(state.settings_message.as_ref().map(|(ok, _)| *ok), Some(false));
+
+        state.model_map_input = rune::TextEdit::new("claude-sonnet-4-5 = opencode/big-pickle");
+        state.request_timeout_min_input = rune::TextEdit::new("20");
+        state.max_sessions_input = rune::TextEdit::new("6");
+        state.idle_ttl_min_input = rune::TextEdit::new("45");
+        state.router_port_input = rune::TextEdit::new("53200");
+        state.api_key_input = rune::TextEdit::new("aipx_manual_key");
+        state.proxy_url_input = rune::TextEdit::new("http://127.0.0.1:8080");
+        state::save_settings_action(&mut state);
+        assert_eq!(state.settings_message.as_ref().map(|(ok, _)| *ok), Some(true));
+        assert_eq!(
+            state
+                .settings
+                .model_map
+                .get("claude-sonnet-4-5")
+                .map(String::as_str),
+            Some("opencode/big-pickle")
+        );
+        assert_eq!(state.settings.request_timeout_ms, 20 * 60_000);
+        assert_eq!(state.settings.max_sessions, 6);
+        assert_eq!(state.settings.idle_session_ttl_ms, 45 * 60_000);
+        assert_eq!(state.settings.router_proxy_port, 53200);
+        assert_eq!(state.settings.api_key.as_deref(), Some("aipx_manual_key"));
+        assert_eq!(state.settings.proxy_url.as_deref(), Some("http://127.0.0.1:8080"));
+    }
+
+    #[test]
+    fn chat_exposes_model_effort_protocol_and_system_prompt_controls() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Chat;
+        let mut rt = runtime(state, (1180.0, 900.0));
+        for key in [
+            "chat-model-toggle",
+            "chat-effort-cycle",
+            "chat-protocol-anthropic",
+            "chat-protocol-openai",
+            "chat-system-toggle",
+            "chat-input",
+            "chat-send",
+        ] {
+            assert!(rt.find(key).is_some(), "missing chat control {key}");
+        }
+        click(&mut rt, "chat-model-toggle");
+        assert!(rt.state.chat_picker_open);
+        assert!(rt.find("chat-model-search").is_some());
+        assert!(rt.find("chat-model-option-codex/gpt-5.2-codex").is_some());
+        click(&mut rt, "chat-model-option-opencode/claude-sonnet-4-5");
+        assert_eq!(rt.state.chat_model, "opencode/claude-sonnet-4-5");
+        assert!(!rt.state.chat_picker_open);
+        click(&mut rt, "chat-system-toggle");
+        assert!(rt.state.chat_show_system);
+        assert!(rt.find("chat-system-input").is_some());
+    }
+
+    #[test]
+    fn settings_controls_change_theme_accent_language_and_density_live() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Settings;
+        let mut rt = runtime(state, (1180.0, 1400.0));
+        let app_fill = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("app"))
+                .map(|e| e.fill)
+                .expect("app root")
+        };
+        let header_x = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("theme-row"))
+                .map(|e| e.rect[0])
+                .expect("theme row")
+        };
+        let action_fill = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("titlebar-update-ready"))
+                .map(|e| e.fill)
+                .expect("update-ready action")
+        };
+
+        let dark_fill = app_fill(&rt);
+        let copper_fill = action_fill(&rt);
+        let x_before = header_x(&rt);
+        click(&mut rt, "theme-seg-light");
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.theme, "light");
+        assert_ne!(app_fill(&rt), dark_fill, "light theme must repaint immediately");
+
+        click(&mut rt, "accent-cobalt");
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.accent, "cobalt");
+        assert_ne!(action_fill(&rt), copper_fill, "accent change must repaint immediately");
+
+        click(&mut rt, "density-seg-compact");
+        rt.frame(0.0);
+        rt.frame(0.1);
+        assert_eq!(rt.state.draft.density, "compact");
+        let x_after = header_x(&rt);
+        assert!(
+            x_after < x_before,
+            "compact density must tighten padding: before {x_before}, after {x_after}"
+        );
+
+        let saved_language = rt.state.settings.language.clone();
+        click(&mut rt, "language-seg-en");
+        rt.frame(0.0);
+        rt.frame(0.1);
+        assert_eq!(rt.state.draft.language, "en");
+        assert_eq!(rt.state.settings.language, saved_language);
+        let tree = rt.accessibility_tree();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == rune::a11y::Role::Button && n.label() == Some("Settings")));
+        click(&mut rt, "settings-save");
+        rt.frame(0.0);
+        assert_eq!(rt.state.settings.language, "en");
+        assert_eq!(rt.state.settings.theme, "light");
+        assert_eq!(rt.state.settings.accent, "cobalt");
+        assert_eq!(rt.state.settings.density, "compact");
+    }
+
+    #[test]
+    fn accounts_page_exposes_provider_and_acp_controls() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Accounts;
+        let mut rt = runtime(state, (1180.0, 6000.0));
+        for key in [
+            "accounts-refresh",
+            "provider-toggle-codex",
+            "accounts-add-codex",
+            "acp-form-toggle",
+            "acp-registry-refresh",
+            "acp-registry-search",
+        ] {
+            assert!(rt.find(key).is_some(), "missing accounts control {key}");
+        }
+        click(&mut rt, "provider-toggle-codex");
+        assert!(!rt.state.settings.enable_codex);
+        click(&mut rt, "acp-form-toggle");
+        assert!(rt.state.acp_form_open);
+        assert!(rt.find("acp-name-input").is_some());
     }
 }

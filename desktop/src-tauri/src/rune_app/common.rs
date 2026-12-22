@@ -3,6 +3,7 @@
 use rune::tok::{motion, radius, type_};
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
 
+use crate::i18n::tr;
 use crate::state::{State, check_updates, download_update, install_update};
 use crate::theme::{Paint, card_fill};
 
@@ -17,8 +18,8 @@ pub(crate) enum Btn {
 pub(crate) fn panel(p: Paint) -> El {
     col()
         .w_full()
-        .padding(16.0)
-        .gap(12.0)
+        .padding(if p.compact { 12.0 } else { 16.0 })
+        .gap(if p.compact { 8.0 } else { 12.0 })
         .fill(card_fill(p))
         .radius(8.0)
         .border(p.hair, p.border)
@@ -26,15 +27,20 @@ pub(crate) fn panel(p: Paint) -> El {
 }
 
 pub(crate) fn page_scroll(p: Paint) -> El {
+    let (px, pt, pb, gap) = if p.compact {
+        (18.0, 16.0, 22.0, 12.0)
+    } else {
+        (24.0, 22.0, 32.0, 18.0)
+    };
     col()
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec::default())
-        .px(24.0)
-        .pt(22.0)
-        .pb(32.0)
-        .gap(18.0)
+        .px(px)
+        .pt(pt)
+        .pb(pb)
+        .gap(gap)
         .clip_fade(0.0, 8.0, 0.0, 18.0)
         .fill(p.bg)
 }
@@ -46,6 +52,8 @@ pub(crate) fn page_header(
     actions: Vec<El>,
 ) -> El {
     let title_style = TextStyle::new(17.0, 600.0);
+    let title = tr(p, title).into_owned();
+    let description = tr(p, description).into_owned();
     row()
         .key("page-header")
         .w_full()
@@ -56,9 +64,9 @@ pub(crate) fn page_header(
                 .gap(2.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(title.to_string()).font(title_style).color(p.text))
+                .child(text(title).font(title_style).color(p.text))
                 .child(
-                    text(description.to_string())
+                    text(description)
                         .font(type_::LABEL)
                         .color(p.muted)
                         .wrap(),
@@ -68,10 +76,12 @@ pub(crate) fn page_header(
 }
 
 pub(crate) fn card_title(p: Paint, title: &str, subtitle: Option<&str>) -> El {
+    let title = tr(p, title).into_owned();
     let mut head = col().gap(2.0).grow(1.0).min_w(0.0);
-    head = head.child(text(title.to_string()).font(type_::TITLE).color(p.text));
+    head = head.child(text(title).font(type_::TITLE).color(p.text));
     if let Some(sub) = subtitle {
-        head = head.child(text(sub.to_string()).font(type_::LABEL).color(p.muted).wrap());
+        let sub = tr(p, sub).into_owned();
+        head = head.child(text(sub).font(type_::LABEL).color(p.muted).wrap());
     }
     head
 }
@@ -94,7 +104,8 @@ pub(crate) fn button_with_icon(
     leading: Option<&'static Icon>,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
-    let label = label.into();
+    let raw: String = label.into();
+    let label = tr(p, &raw).into_owned();
     let (fill, hover, fg) = match style {
         Btn::Primary => (p.accent, p.accent.alpha(0.90), p.accent_fg),
         Btn::Secondary => (p.subtle, p.hover, p.text),
@@ -147,7 +158,8 @@ pub(crate) fn icon_button(
 }
 
 pub(crate) fn badge(_p: Paint, label: impl Into<String>, fg: Color, bg: Color) -> El {
-    let label = label.into();
+    let raw: String = label.into();
+    let label = tr(_p, &raw).into_owned();
     el()
         .h(20.0)
         .px(8.0)
@@ -188,17 +200,19 @@ pub(crate) fn toggle_row(
     on: bool,
     flip: fn(&mut State),
 ) -> El {
+    let title = tr(p, title).into_owned();
     let mut left = col().gap(2.0).grow(1.0).min_w(0.0);
     left = left.child(
-        text(title.to_string())
+        text(title.clone())
             .key("label")
             .font(type_::BODY)
             .color(p.text)
             .a11y_hidden(),
     );
     if let Some(desc) = description {
+        let desc = tr(p, desc).into_owned();
         left = left.child(
-            text(desc.to_string())
+            text(desc)
                 .font(type_::LABEL)
                 .color(p.muted)
                 .wrap()
@@ -208,7 +222,7 @@ pub(crate) fn toggle_row(
     row()
         .key(key)
         .role("switch")
-        .label(title.to_string())
+        .label(title)
         .checked(on)
         .focusable(true)
         .w_full()
@@ -232,6 +246,7 @@ pub(crate) fn setting_row(
     title: &str,
     control: El,
 ) -> El {
+    let title = tr(p, title).into_owned();
     row()
         .key(key)
         .w_full()
@@ -241,7 +256,7 @@ pub(crate) fn setting_row(
         .gap(12.0)
         .center_y()
         .justify_between()
-        .child(text(title.to_string()).font(type_::BODY).color(p.text))
+        .child(text(title).font(type_::BODY).color(p.text))
         .child(control)
 }
 
@@ -263,11 +278,12 @@ pub(crate) fn segmented(
     let mut segs = row().key("segments");
     for (i, (value, title)) in options.iter().copied().enumerate() {
         let selected = i == idx;
+        let title = tr(p, title).into_owned();
         segs = segs.child(
             el()
                 .key(format!("{key}-{value}"))
                 .role("segment")
-                .label(title)
+                .label(title.clone())
                 .checked(selected)
                 .focusable(true)
                 .size(seg_w, h - 2.0 * pad)
@@ -314,6 +330,7 @@ pub(crate) fn stat_cell(
     hint: Option<String>,
 ) -> El {
     let big = TextStyle::new(22.0, 600.0);
+    let label = tr(p, label).into_owned();
     let mut column = col()
         .key(key)
         .grow(1.0)
@@ -322,13 +339,14 @@ pub(crate) fn stat_cell(
         .gap(4.0)
         .fill(card_fill(p))
         .child(
-            text(label.to_string())
+            text(label)
                 .font(type_::SECTION)
                 .color(p.muted)
                 .wrap(),
         )
         .child(text(value.into()).font(big).color(p.text).wrap());
     if let Some(hint) = hint {
+        let hint = tr(p, &hint).into_owned();
         column = column.child(
             text(hint)
                 .font(type_::LABEL)
@@ -354,13 +372,14 @@ pub(crate) fn stat_card(
 }
 
 pub(crate) fn message_line(p: Paint, error: bool, message: &str) -> El {
+    let message = tr(p, message).into_owned();
     let mut line = row()
         .w_full()
         .padding(10.0)
         .radius(radius::MD)
         .fill(if error { p.danger_soft } else { p.success_soft });
     line = line.child(
-        text(message.to_string())
+        text(message)
             .font(type_::LABEL)
             .color(if error { p.danger } else { p.success })
             .wrap()
@@ -370,7 +389,8 @@ pub(crate) fn message_line(p: Paint, error: bool, message: &str) -> El {
 }
 
 pub(crate) fn error_line(p: Paint, message: &str) -> El {
-    text(message.to_string())
+    let message = tr(p, message).into_owned();
+    text(message)
         .font(type_::LABEL)
         .color(p.danger)
         .wrap()
@@ -510,7 +530,8 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
     } else {
         "Получать бета-версии можно включить в Настройках — тогда приложение увидит предрелизы вроде 1.0.0-beta.1."
     };
-    body.child(text(channel_hint).font(type_::LABEL).color(p.faint).wrap())
+    let channel_hint = tr(p, channel_hint);
+    body.child(text(channel_hint.into_owned()).font(type_::LABEL).color(p.faint).wrap())
 }
 
 trait PaintExt {
