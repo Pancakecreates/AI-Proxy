@@ -4,15 +4,15 @@ use rune::tok::type_;
 use rune::{Color, Cursor, Cx, El, GridTrack, TextStyle, col, el, icon, row, text, Tx};
 
 use crate::common::{
-    Btn, button_with_icon, card_title, icon_button, message_line, page_header, page_scroll, panel,
+    Btn, button_with_icon, card_title, message_line, page_header, page_scroll, panel,
     stat_cell,
 };
 use crate::gateways::gateway_panel;
 use crate::icons::brand_badge;
 use crate::state::{
     APP_VERSION, State, Tab, install_update, refresh_accounts_page, refresh_chats,
-    refresh_system_proxy_state_action, request_usage, warm_up_backend_action,
-    warm_up_backends_action,
+    refresh_gateway_configs, refresh_system_proxy_state_action, request_usage,
+    warm_up_backend_action,
 };
 use crate::theme::{Paint, fmt_count, fmt_usd, paint, plural_ru, truncate_chars};
 
@@ -45,7 +45,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let (content, content_key) = match s.tab {
         Tab::Overview => (overview_full(p, s), "page-overview"),
-        Tab::Chat => (crate::chat::page(p, s), "page-chat"),
+        Tab::Chat => (crate::chat::page(p, s, cx.window_width()), "page-chat"),
         Tab::Models => (crate::models::page(p, s), "page-models"),
         Tab::Accounts => (crate::accounts::page(p, s), "page-accounts"),
         Tab::Usage => (crate::usage::page(p, s), "page-usage"),
@@ -77,6 +77,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     col()
                         .key("main")
                         .grow(1.0)
+                        .min_w(0.0)
                         .min_h(0.0)
                         .fill(p.bg)
                         .children(s.fatal_error.as_ref().map(|err| {
@@ -94,6 +95,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(content.key(content_key)),
                 ),
         )
+        .children(crate::settings::select_overlay(p, s))
+        .children(crate::chat::select_overlay(p, s))
+        .children(crate::models::select_overlay(p, s))
 }
 
 fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
@@ -117,10 +121,12 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                     .role("button")
                     .label(update_text)
                     .focusable(true)
-                    .h(26.0)
-                    .px(8.0)
+                    .h(30.0)
+                    .min_w(96.0)
+                    .px(10.0)
                     .gap(5.0)
                     .center_y()
+                    .justify_center()
                     .radius(5.0)
                     .fill(p.accent)
                     .hover(p.accent.alpha(0.90))
@@ -131,9 +137,11 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
         } else if dl.downloading {
             right = right.child(
                 row()
-                    .h(26.0)
-                    .px(8.0)
+                    .h(30.0)
+                    .min_w(96.0)
+                    .px(10.0)
                     .center_y()
+                    .justify_center()
                     .radius(5.0)
                     .fill(p.accent_soft)
                     .child(
@@ -178,10 +186,12 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                 })
                 .checked(running)
                 .focusable(true)
-                .h(26.0)
-                .px(8.0)
+                .h(30.0)
+                .min_w(96.0)
+                .px(10.0)
                 .gap(6.0)
                 .center_y()
+                .justify_center()
                 .radius(5.0)
                 .fill(toggle_fill)
                 .hover(if running { p.hover } else { p.accent.alpha(0.90) })
@@ -201,25 +211,41 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                     .a11y_hidden(),
                 ),
         )
-        .child(icon_button(
-            p,
-            "titlebar-restart-proxy",
-            "Перезапустить прокси",
-            &crate::icons::ROTATE_CW,
-            |s: &mut State| crate::state::restart_proxy(s),
-        ))
+        .child(
+            row()
+                .key("titlebar-restart-proxy")
+                .role("button")
+                .label(crate::i18n::tr(p, "Перезапустить прокси"))
+                .focusable(true)
+                .h(30.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(5.0)
+                .fill(p.subtle)
+                .hover(p.hover)
+                .on_press(|s: &mut State| crate::state::restart_proxy(s))
+                .child(icon(&crate::icons::ROTATE_CW, 12.0).color(p.muted).a11y_hidden())
+                .child(
+                    text(crate::i18n::tr(p, "Перезапустить"))
+                        .font(type_::LABEL)
+                        .color(p.text)
+                        .a11y_hidden(),
+                ),
+        )
         .child(
             el()
                 .key("titlebar-theme")
                 .role("button")
                 .label(crate::i18n::tr(p, "Переключить тему"))
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(30.0, 30.0)
                 .center()
                 .radius(6.0)
-                .hover(p.subtle)
+                .fill(p.subtle)
+                .hover(p.hover)
                 .on_press(|s: &mut State| crate::state::cycle_theme(s))
-                .child(icon(theme_icon, 14.0).color(p.muted).a11y_hidden()),
+                .child(icon(theme_icon, 15.0).color(p.muted).a11y_hidden()),
         )
         .child(el().w(p.hair).h(18.0).ml(4.0).fill(p.border).a11y_hidden())
         .child(
@@ -233,7 +259,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                 .center()
                 .hover(p.subtle)
                 .on_press(|_s: &mut State, tx: &mut Tx| tx.minimize())
-                .child(icon(&crate::icons::MINUS, 13.0).color(p.muted).a11y_hidden()),
+                .child(icon(&crate::icons::MINUS, 20.0).color(p.muted).a11y_hidden()),
         )
         .child(
             el()
@@ -252,7 +278,7 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                 .child(
                     icon(
                         if maximized { &crate::icons::RESTORE } else { &crate::icons::SQUARE },
-                        11.0,
+                        18.0,
                     )
                     .color(p.muted)
                     .a11y_hidden(),
@@ -267,9 +293,9 @@ fn titlebar(p: Paint, s: &State, theme_key: &str, maximized: bool) -> El {
                 .w(46.0)
                 .h_full()
                 .center()
-                .hover(Color::srgb(0xc42b1c))
+                .hover(p.subtle)
                 .on_press(|s: &mut State, tx: &mut Tx| crate::state::close_main_window(s, tx))
-                .child(icon(&crate::icons::CLOSE, 13.0).color(p.muted).a11y_hidden()),
+                .child(icon(&crate::icons::CLOSE, 18.0).color(p.muted).a11y_hidden()),
         );
 
     row()
@@ -491,7 +517,9 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune:
         .hover(if active { p.nav_active } else { p.subtle })
         .on_press(move |s: &mut State| {
             s.tab = tab;
-            if tab == Tab::Accounts && s.runtimes.is_none() {
+            if tab == Tab::Overview {
+                refresh_gateway_configs(s);
+            } else if tab == Tab::Accounts && s.runtimes.is_none() {
                 refresh_accounts_page(s);
             } else if tab == Tab::Chat && s.chats.is_empty() {
                 refresh_chats(s);
@@ -525,23 +553,11 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune:
 }
 
 fn overview_full(p: Paint, s: &State) -> El {
-    let refresh_label = if s.warming_up || s.busy.models || s.busy.status {
-        "Обновление…"
-    } else {
-        "Обновить бэкенды"
-    };
     let header = page_header(
         p,
         "Обзор",
         "Локальный прокси-шлюз Anthropic Messages и OpenAI Chat / Responses API поверх локальных CLI.",
-        vec![button_with_icon(
-            p,
-            "overview-refresh",
-            refresh_label,
-            Btn::Secondary,
-            Some(&crate::icons::REFRESH),
-            |s| warm_up_backends_action(s),
-        )],
+        Vec::new(),
     );
 
     let mut page = page_scroll(p).child(header);
@@ -642,7 +658,6 @@ fn overview_stats(p: Paint, s: &State) -> El {
         ])
         .fill(p.border)
         .radius(8.0)
-        .border(p.hair, p.border)
         .clip_rounded(8.0)
         .child(stat_cell(
             p,

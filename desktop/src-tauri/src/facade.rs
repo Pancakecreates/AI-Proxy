@@ -12,8 +12,8 @@ use crate::db::AppDb;
 use crate::discovery::merge_antigravity_accounts;
 pub use crate::acp_registry::{AcpRegistryAgentInfo, InstalledAcpBinary};
 pub use crate::commands::{
-    CustomAcpAuthStatus, CustomAcpLoginStart, ExternalProviderTestResult, ProxyTestResult,
-    RouterProxyStatus,
+    CustomAcpAuthStatus, CustomAcpLoginStart, ExternalProviderTestResult, GatewayConfigState,
+    ProxyTestResult, RouterProxyStatus,
 };
 pub use crate::sysproxy::SystemProxyState;
 pub use crate::types::{
@@ -54,14 +54,17 @@ impl Facade {
     }
 
     pub fn open_with_auto_start(auto_start: bool) -> Result<Arc<Self>, String> {
+        // Same as the Tauri setup: a previous run may have exited without
+        // restoring WinINET, leaving the machine offline. Put the original
+        // proxy configuration back before anything starts using the proxy.
+        let _ = crate::sysproxy::restore_headless();
+
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .map_err(|e| format!("Failed to start async runtime: {e}"))?;
 
-        let data_dir = dirs::data_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("com.pancakecreates.aiproxy");
+        let data_dir = resolve_data_dir();
         let db = Arc::new(AppDb::open(&data_dir.join("proxy.db"))?);
 
         let mut settings = db.load_settings().ok().flatten().unwrap_or_default();
@@ -112,6 +115,22 @@ impl Facade {
             let st = state.clone();
             rt.spawn(async move {
                 crate::forward_proxy::sync_with_settings(&st).await;
+            });
+        }
+
+        // One-time move of installed CLIs, ACP agents and accounts from the
+        // legacy OpenBot directory into %APPDATA%/AI-Proxy, same as the Tauri
+        // setup (no webview events to emit here).
+        {
+            let st = state.clone();
+            rt.spawn(async move {
+                if let Err(e) = commands::migrate_legacy_openbot_data_headless(&st).await {
+                    (st.log)(
+                        "warn",
+                        "migration",
+                        &format!("Legacy OpenBot data migration failed: {e}"),
+                    );
+                }
             });
         }
 
@@ -171,9 +190,11 @@ impl Facade {
         self.rt.block_on(async { Ok(self.state().settings.read().await.clone()) })
     }
 
-    /// Persists settings and applies them without OS autostart, system-proxy or
-    /// UI-event side effects. The router restarts only when it is running and
-    /// `restart_if_running` is set, mirroring the Tauri command.
+    /// Persists settings and applies them without OS autostart or UI-event
+    /// side effects. The router restarts only when it is running and
+    /// `restart_if_running` is set, mirroring the Tauri command; on Windows the
+    /// managed system proxy is reapplied for the new port/upstream so WinINET
+    /// never points at a dead listener.
     pub fn save_settings(
         &self,
         new_settings: AppSettings,
@@ -188,6 +209,13 @@ impl Facade {
                 let _ = state.start_proxy_internal(None).await;
             }
             crate::forward_proxy::sync_with_settings(state).await;
+            #[cfg(target_os = "windows")]
+            commands::reapply_system_proxy_after_settings(
+                state,
+                &new_settings,
+                commands::SystemProxyScope::Headless,
+            )
+            .await;
             Ok(new_settings)
         })
     }
@@ -265,6 +293,12 @@ impl Facade {
         )
     }
 
+    pub fn rename_chat(&self, chat_id: &str, title: &str) -> Result<(), String> {
+        self.state()
+            .db
+            .update_chat_meta(chat_id, Some(title), None, None, None, None)
+    }
+
     pub fn stop_chat_generation(&self, chat_id: &str) -> Result<(), String> {
         self.rt.block_on(async {
             if let Some(cancel) = self.state().chat_cancels.lock().await.get(chat_id).cloned() {
@@ -275,8 +309,22 @@ impl Facade {
     }
 
     pub fn download_provider_runtime(&self, provider: &str) -> Result<String, String> {
+        self.download_provider_runtime_with_progress(provider, |_, _| {})
+    }
+
+    /// Same as [`Facade::download_provider_runtime`], but reports install
+    /// progress to `on_progress(message, percent)` (`percent` is 0..=100), the
+    /// way the Tauri build emits `runtime-install-progress`.
+    pub fn download_provider_runtime_with_progress<F>(
+        &self,
+        provider: &str,
+        on_progress: F,
+    ) -> Result<String, String>
+    where
+        F: FnMut(String, f32) + Send + 'static,
+    {
         let path = self.rt.block_on(
-            crate::runtime_installer::install_provider_runtime(provider, None),
+            crate::runtime_installer::install_provider_runtime_with_progress(provider, on_progress),
         )?;
         (self.state().log)(
             "info",
@@ -293,10 +341,29 @@ impl Facade {
     }
 
     pub fn install_acp_registry_binary(&self, agent_id: &str) -> Result<InstalledAcpBinary, String> {
+        self.install_acp_registry_binary_with_progress(agent_id, |_, _| {})
+    }
+
+    /// Same as [`Facade::install_acp_registry_binary`], but reports install
+    /// progress to `on_progress(message, percent)` (`percent` is 0..=100), the
+    /// way the Tauri build emits `runtime-install-progress` for
+    /// `acp:<agent_id>`.
+    pub fn install_acp_registry_binary_with_progress<F>(
+        &self,
+        agent_id: &str,
+        on_progress: F,
+    ) -> Result<InstalledAcpBinary, String>
+    where
+        F: FnMut(String, f32) + Send + 'static,
+    {
         let proxy = self.settings()?.proxy_url;
-        let result =
-            self.rt
-                .block_on(crate::acp_registry::install_binary(None, proxy.as_deref(), agent_id))?;
+        let result = self.rt.block_on(
+            crate::acp_registry::install_binary_with_progress(
+                proxy.as_deref(),
+                agent_id,
+                on_progress,
+            ),
+        )?;
         (self.state().log)(
             "info",
             "installer",
@@ -481,6 +548,19 @@ impl Facade {
             gateway,
             model,
         ))
+    }
+
+    /// Checks whether the client config exists and already contains AI Proxy.
+    pub fn gateway_config_state(&self, gateway: &str) -> GatewayConfigState {
+        dirs::home_dir()
+            .map(|home| commands::gateway_config_state_for(&home, gateway))
+            .unwrap_or(GatewayConfigState::Missing)
+    }
+
+    /// Removes AI Proxy entries from the client config; deletes the file when nothing is left.
+    pub fn remove_gateway_config(&self, gateway: &str) -> Result<String, String> {
+        let home = dirs::home_dir().ok_or("Home directory not found")?;
+        commands::remove_gateway_config_for(&home, gateway)
     }
 
     pub fn list_chats(&self) -> Result<Vec<ChatSummary>, String> {
@@ -891,8 +971,18 @@ impl Facade {
 
     /// Data directory that holds `proxy.db` (exposed for diagnostics/tests).
     pub fn data_dir() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("com.pancakecreates.aiproxy")
+        resolve_data_dir()
     }
+}
+
+fn resolve_data_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("AI_PROXY_DATA_DIR") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("com.pancakecreates.aiproxy")
 }

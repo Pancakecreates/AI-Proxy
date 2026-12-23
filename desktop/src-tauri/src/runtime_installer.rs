@@ -200,23 +200,78 @@ fn find_executable_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn emit_progress(app: &Option<AppHandle>, provider: &str, status: &str, pct: f64, message: &str) {
-    if let Some(h) = app {
-        let _ = h.emit(
-            "runtime-install-progress",
-            RuntimeInstallProgress {
+/// Destination for install progress. The Tauri host emits
+/// `runtime-install-progress` to the webview; the Rune facade has no
+/// `AppHandle` and forwards the same updates to a callback instead. Keeping
+/// one sink type means the download/extract code never branches on the
+/// listener.
+pub enum InstallProgress {
+    /// Nobody listens (preserved for callers that pass `None`).
+    None,
+    Tauri {
+        app: AppHandle,
+        provider: String,
+    },
+    /// Called with `(message, percent)` where percent is 0..=100.
+    Callback(Box<dyn FnMut(String, f32) + Send>),
+}
+
+impl InstallProgress {
+    pub fn from_app(app: Option<&AppHandle>, provider: &str) -> Self {
+        match app {
+            Some(app) => InstallProgress::Tauri {
+                app: app.clone(),
                 provider: provider.to_string(),
-                status: status.to_string(),
-                progress_percent: pct,
-                message: message.to_string(),
             },
-        );
+            None => InstallProgress::None,
+        }
+    }
+
+    pub fn from_callback(on_progress: impl FnMut(String, f32) + Send + 'static) -> Self {
+        InstallProgress::Callback(Box::new(on_progress))
+    }
+
+    pub fn report(&mut self, status: &str, percent: f64, message: &str) {
+        match self {
+            InstallProgress::None => {}
+            InstallProgress::Tauri { app, provider } => {
+                let _ = app.emit(
+                    "runtime-install-progress",
+                    RuntimeInstallProgress {
+                        provider: provider.clone(),
+                        status: status.to_string(),
+                        progress_percent: percent,
+                        message: message.to_string(),
+                    },
+                );
+            }
+            InstallProgress::Callback(on_progress) => {
+                on_progress(message.to_string(), percent as f32);
+            }
+        }
     }
 }
 
 pub async fn install_provider_runtime(
     provider: &str,
     app: Option<AppHandle>,
+) -> Result<String, String> {
+    let progress = InstallProgress::from_app(app.as_ref(), provider);
+    install_provider_runtime_with_sink(provider, progress).await
+}
+
+/// Same as [`install_provider_runtime`], but reports progress to
+/// `on_progress(message, percent)` instead of the Tauri webview event.
+pub async fn install_provider_runtime_with_progress(
+    provider: &str,
+    on_progress: impl FnMut(String, f32) + Send + 'static,
+) -> Result<String, String> {
+    install_provider_runtime_with_sink(provider, InstallProgress::from_callback(on_progress)).await
+}
+
+async fn install_provider_runtime_with_sink(
+    provider: &str,
+    mut progress: InstallProgress,
 ) -> Result<String, String> {
     let spec = spec_for_provider(provider)?;
     let plat = platform_key();
@@ -231,7 +286,7 @@ pub async fn install_provider_runtime(
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    emit_progress(&app, provider, "downloading", 5.0, &format!("Downloading {} v{}...", provider, spec.version));
+    progress.report("downloading", 5.0, &format!("Downloading {} v{}...", provider, spec.version));
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
@@ -263,9 +318,7 @@ pub async fn install_provider_runtime(
             let pct = ((downloaded as f64 / total as f64) * 80.0).min(80.0);
             if pct - last_pct >= 4.0 {
                 last_pct = pct;
-                emit_progress(
-                    &app,
-                    provider,
+                progress.report(
                     "downloading",
                     pct,
                     &format!("Downloaded {:.1} MB...", downloaded as f64 / 1_048_576.0),
@@ -275,7 +328,7 @@ pub async fn install_provider_runtime(
     }
     drop(out_file);
 
-    emit_progress(&app, provider, "extracting", 85.0, "Extracting...");
+    progress.report("extracting", 85.0, "Extracting...");
 
     let extract_dir = staging.join("extracted");
     fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
@@ -325,7 +378,7 @@ pub async fn install_provider_runtime(
     }
 
     let _ = fs::remove_dir_all(&staging);
-    emit_progress(&app, provider, "done", 100.0, &format!("Installed: {}", final_exe.display()));
+    progress.report("done", 100.0, &format!("Installed: {}", final_exe.display()));
     Ok(final_exe.to_string_lossy().to_string())
 }
 

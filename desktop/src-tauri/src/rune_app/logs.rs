@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use ai_proxy_desktop_lib::facade::{AppLogEntry, RequestLogEntry};
+use chrono::{DateTime, Local, NaiveDateTime};
 use rune::tok::{radius, type_};
 use rune::{Align, Color, El, GrowthSpec, GridTrack, TextStyle, col, el, row, text, text_input};
 
@@ -10,6 +11,7 @@ use crate::common::{
     Btn, badge, button_with_icon, error_line, message_line, page_header, page_scroll, panel,
     segmented, stat_card,
 };
+use crate::icons::brand_badge;
 use crate::state::{
     LogsTab, State, clear_current_logs, refresh_logs_page, request_logs, select_logs_tab,
     set_logs_search,
@@ -36,12 +38,186 @@ fn pick_logs_tab(s: &mut State, value: &'static str) {
     );
 }
 
-fn fmt_latency(ms: u64) -> String {
-    if ms >= 1000 {
-        format!("{:.2} s", ms as f64 / 1000.0)
-    } else {
-        format!("{ms} ms")
+/// Local wall-clock time (`HH:MM:SS`) from an RFC 3339 / naive timestamp, like
+/// the React view's `toLocaleTimeString`. Falls back to the raw timestamp when
+/// it cannot be parsed (for example, already formatted demo strings).
+fn local_time(raw: &str) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
+        return dt.with_timezone(&Local).format("%H:%M:%S").to_string();
     }
+    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
+        if let Ok(dt) = NaiveDateTime::parse_from_str(raw, fmt) {
+            if let Some(local) = dt.and_local_timezone(Local).single() {
+                return local.format("%H:%M:%S").to_string();
+            }
+            return dt.format("%H:%M:%S").to_string();
+        }
+    }
+    short_time(raw)
+}
+
+/// Duration matches `formatDuration` in the React build: one decimal for
+/// seconds, whole milliseconds under a second, localized units.
+fn fmt_latency(p: Paint, ms: u64) -> String {
+    let en = p.lang == crate::i18n::Lang::En;
+    if ms >= 1000 {
+        let seconds = ms as f64 / 1000.0;
+        if en {
+            format!("{seconds:.1}s")
+        } else {
+            format!("{seconds:.1} с").replace('.', ",")
+        }
+    } else if en {
+        format!("{ms}ms")
+    } else {
+        format!("{ms} мс")
+    }
+}
+
+/// Provider key → (brand hint, display name), mirroring `PROVIDER_META` in
+/// `desktop/src/backendDisplay.ts`.
+fn provider_meta(key: &str) -> Option<(&'static str, &'static str)> {
+    Some(match key {
+        "devin" => ("devin", "Devin"),
+        "antigravity" => ("gemini", "Antigravity"),
+        "opencode" => ("opencode", "OpenCode"),
+        "grok" => ("grok", "Grok"),
+        "codex" => ("openai", "Codex"),
+        "copilot" => ("copilot", "GitHub Copilot"),
+        "cursor" => ("cursor", "Cursor"),
+        "cline" => ("cline", "Cline"),
+        "mistral" => ("mistral", "Mistral Vibe"),
+        "kimi" => ("kimi", "Kimi"),
+        "hermes" => ("hermes", "Hermes"),
+        "claude" => ("claude", "Claude Code"),
+        _ => return None,
+    })
+}
+
+/// Last-resort backend inference from the requested model name for rows where
+/// the proxy did not record a backend key.
+fn infer_backend_key_from_model(model: &str) -> Option<String> {
+    let low = model.to_lowercase();
+    if let Some(idx) = low.find("-acp-agy-") {
+        let rest = &low[idx + "-acp-agy-".len()..];
+        let id = rest.split('.').next().unwrap_or(rest);
+        if !id.is_empty() {
+            return Some(format!("antigravity:{id}"));
+        }
+    }
+    if let Some(rest) = low.strip_prefix("agy-") {
+        let id = rest.split('.').next().unwrap_or(rest);
+        if !id.is_empty() {
+            return Some(format!("antigravity:{id}"));
+        }
+    }
+    let prefixes = [
+        ("oc.", "opencode"),
+        ("oc-", "opencode"),
+        ("grok.", "grok"),
+        ("codex.", "codex"),
+        ("copilot.", "copilot"),
+        ("cursor.", "cursor"),
+        ("cline.", "cline"),
+        ("mistral.", "mistral"),
+        ("kimi.", "kimi"),
+        ("hermes.", "hermes"),
+    ];
+    for (prefix, key) in prefixes {
+        if low.starts_with(prefix) || low.contains(&format!("-acp-{prefix}")) {
+            return Some(key.to_string());
+        }
+    }
+    None
+}
+
+/// Resolved account presentation for a request row: brand hint for the icon,
+/// title, optional subtitle, and whether the account was inferred from the model.
+fn account_info(s: &State, r: &RequestLogEntry) -> (String, String, Option<String>, bool) {
+    let inferred_key = if r.backend_key.is_none() {
+        infer_backend_key_from_model(&r.model)
+    } else {
+        None
+    };
+    let inferred = r.backend_key.is_none() && inferred_key.is_some();
+    let key = r
+        .backend_key
+        .clone()
+        .or_else(|| inferred_key.clone())
+        .unwrap_or_default();
+
+    if key.is_empty() {
+        if let Some(label) = r.account_label.clone().filter(|v| !v.is_empty()) {
+            return ("custom".to_string(), label, None, false);
+        }
+        return ("custom".to_string(), "—".to_string(), None, false);
+    }
+
+    if let Some(id) = key.strip_prefix("antigravity:") {
+        let title = r
+            .account_label
+            .clone()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                s.accounts
+                    .iter()
+                    .find(|a| a.account_key == key)
+                    .and_then(|a| a.email.clone().or_else(|| Some(a.label.clone())))
+            })
+            .or_else(|| {
+                s.settings
+                    .antigravity_accounts
+                    .iter()
+                    .find(|a| a.id == id)
+                    .and_then(|a| a.email.clone().or_else(|| Some(a.label.clone())))
+            })
+            .unwrap_or_else(|| format!("Antigravity ({id})"));
+        let subtitle = if title.contains("Antigravity") {
+            Some(id.to_string())
+        } else {
+            Some(format!("Antigravity · {id}"))
+        };
+        return ("gemini".to_string(), title, subtitle, inferred);
+    }
+
+    if let Some(id) = key.strip_prefix("custom:") {
+        let title = r
+            .account_label
+            .clone()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                s.acp_registry
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| a.name.clone())
+            })
+            .unwrap_or_else(|| id.to_string());
+        return ("agent".to_string(), title, Some("Custom ACP".to_string()), inferred);
+    }
+
+    if let Some((brand, name)) = provider_meta(&key) {
+        let title = r
+            .account_label
+            .clone()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| name.to_string());
+        return (brand.to_string(), title, None, inferred);
+    }
+
+    let live = s
+        .status
+        .as_ref()
+        .and_then(|st| st.backends.iter().find(|b| b.key == key));
+    let brand = live
+        .map(|b| b.key.clone())
+        .unwrap_or_else(|| "custom".to_string());
+    let title = r
+        .account_label
+        .clone()
+        .filter(|v| !v.is_empty())
+        .or_else(|| live.map(|b| b.label.clone()))
+        .unwrap_or_else(|| key.clone());
+    (brand, title, None, inferred)
 }
 
 fn level_color(p: Paint, level: &str) -> Color {
@@ -161,12 +337,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .single_line()
         .color(p.text)
         .grow(1.0)
-        .h(34.0)
-        .padding(9.0)
+        .h(30.0)
+        .padding(8.0)
         .radius(radius::MD)
         .fill(p.subtle)
-        .border(p.hair, p.border)
         .on_edit(|s: &mut State| &mut s.log_search)
+        .on_input_change(|s: &mut State, _tx: &mut rune::Tx| {
+            set_logs_search(s);
+        })
         .on_submit(|s: &mut State, tx: &mut rune::Tx| {
             set_logs_search(s);
             tx.instant();
@@ -220,19 +398,11 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     .label(format!("Уровень {label}"))
                     .checked(selected)
                     .focusable(true)
-                    .h(26.0)
-                    .px(8.0)
+                    .h(30.0)
+                    .px(10.0)
                     .center_y()
                     .radius(radius::SM)
                     .fill(if selected { p.accent_soft } else { p.subtle })
-                    .border(
-                        p.hair,
-                        if selected {
-                            p.accent.alpha(0.45)
-                        } else {
-                            p.border
-                        },
-                    )
                     .hover(p.hover)
                     .on_press(move |s: &mut State| {
                         s.log_level_filter = value_string.clone();
@@ -248,17 +418,19 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         toolbar_row = toolbar_row.child(levels);
     }
     let toolbar_hint = if s.busy.logs {
-        "Загрузка…"
-    } else if s.logs_tab == LogsTab::Requests {
-        "Enter — обновить выборку"
+        Some("Загрузка…")
+    } else if s.logs_tab == LogsTab::App {
+        Some("Автообновление каждые 5 с")
     } else {
-        "Автообновление каждые 5 с"
+        None
     };
-    toolbar_row = toolbar_row.child(
-        text(crate::i18n::tr(p, toolbar_hint))
-        .font(type_::LABEL)
-        .color(p.faint),
-    );
+    if let Some(hint) = toolbar_hint {
+        toolbar_row = toolbar_row.child(
+            text(crate::i18n::tr(p, hint))
+                .font(type_::LABEL)
+                .color(p.faint),
+        );
+    }
     let toolbar = panel(p).child(toolbar_row);
 
     let mut page = scroll.child(header).child(stats).child(toolbar);
@@ -288,8 +460,23 @@ fn request_log_rows(p: Paint, s: &State, list: El) -> El {
         .filter_map(|(index, r)| {
             (query.is_empty()
                 || r.model.to_lowercase().contains(&query)
+                || r.resolved_model
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query)
                 || r.path.to_lowercase().contains(&query)
                 || r.backend_key
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query)
+                || r.account_label
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query)
+                || r.effort
                     .as_deref()
                     .unwrap_or("")
                     .to_lowercase()
@@ -390,7 +577,6 @@ fn preview_block(p: Paint, label: &str, body: &str) -> El {
                 .py(7.0)
                 .radius(radius::SM)
                 .fill(p.subtle)
-                .border(p.hair, p.border)
                 .child(
                     text(body.to_string())
                         .font(TextStyle::new(11.0, 400.0))
@@ -402,7 +588,7 @@ fn preview_block(p: Paint, label: &str, body: &str) -> El {
 
 fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: bool) -> El {
     let mono = TextStyle::new(12.0, 400.0).mono();
-    let ok = r.status < 400;
+    let ok = (200..400).contains(&r.status);
     let cancelled = r.status == 499;
     let expanded = s.expanded_request_id == Some(r.id);
     let (status_fg, status_bg) = if cancelled {
@@ -412,105 +598,149 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
     } else {
         (p.danger, p.danger_soft)
     };
-    let mut top = row()
-        .gap(8.0)
-        .center_y()
-        .child(badge(
-            p,
-            if cancelled {
-                "499".to_string()
-            } else {
-                r.status.to_string()
-            },
-            status_fg,
-            status_bg,
-        ))
-        .child(
-            text(truncate_chars(
-                &r.resolved_model.clone().unwrap_or_else(|| r.model.clone()),
-                44,
-            ))
-            .font(type_::TITLE)
-            .color(p.text),
-        );
-    if let Some(backend) = &r.backend_key {
-        top = top.child(badge(p, truncate_chars(backend, 18), p.muted, p.subtle));
-    }
-    if let Some(effort) = &r.effort {
-        top = top.child(badge(p, effort.clone(), p.muted, p.hover));
-    }
-    let mut left = col()
-        .gap(3.0)
+    let en = p.lang == crate::i18n::Lang::En;
+    let status_badge = badge(
+        p,
+        if cancelled {
+            "Отменён".to_string()
+        } else {
+            r.status.to_string()
+        },
+        status_fg,
+        status_bg,
+    );
+    let status_cell = el().w(52.0).child(status_badge);
+    let model_text = truncate_chars(
+        &r.resolved_model.clone().unwrap_or_else(|| r.model.clone()),
+        42,
+    );
+    let mut model_col = col()
         .grow(1.0)
         .min_w(0.0)
-        .child(top)
+        .gap(2.0)
+        .child(
+            text(model_text)
+                .font(type_::TITLE)
+                .color(p.text)
+                .wrap(),
+        )
         .child(
             text(format!(
                 "{} {} · {} · {}",
                 r.method,
-                truncate_chars(&r.path, 50),
+                truncate_chars(&r.path, 34),
                 r.protocol,
-                short_time(&r.created_at)
+                local_time(&r.created_at)
             ))
             .font(mono)
             .color(p.faint)
             .wrap(),
         );
+    if let Some(backend) = &r.backend_key {
+        model_col = model_col.child(
+            text(truncate_chars(backend, 28))
+                .font(type_::MONO_CAPTION)
+                .color(p.faint)
+                .wrap(),
+        );
+    }
     if let Some(err) = &r.error {
-        left = left.child(
-            text(truncate_chars(err, 120))
+        model_col = model_col.child(
+            text(truncate_chars(err, 90))
                 .font(type_::LABEL)
                 .color(if cancelled { p.muted } else { p.danger })
                 .wrap(),
         );
     }
     if r.resolved_model.is_some() && r.resolved_model.as_deref() != Some(r.model.as_str()) {
-        let requested = if p.lang == crate::i18n::Lang::En {
+        let requested = if en {
             format!("Requested: {}", r.model)
         } else {
             format!("Запрошено: {}", r.model)
         };
-        left = left.child(
+        model_col = model_col.child(
             text(requested)
                 .font(type_::MONO_CAPTION)
                 .color(p.faint),
         );
     }
 
-    let mut right = col().gap(2.0).child(
-        text(fmt_latency(r.latency_ms))
+    let (acc_brand, acc_title, acc_subtitle, acc_inferred) = account_info(s, r);
+    let mut account_cell = col().w(190.0).gap(1.0);
+    if acc_title == "—" {
+        account_cell = account_cell.child(text("—").font(type_::LABEL).color(p.faint));
+    } else {
+        let hints = [
+            acc_brand.as_str(),
+            acc_title.as_str(),
+            r.backend_key.as_deref().unwrap_or(""),
+            r.model.as_str(),
+        ];
+        let display_title = if acc_inferred {
+            format!("~ {acc_title}")
+        } else {
+            acc_title.clone()
+        };
+        account_cell = account_cell.child(
+            row()
+                .w_full()
+                .gap(5.0)
+                .center_y()
+                .child(brand_badge(p, &hints, 14.0))
+                .child(
+                    text(truncate_chars(&display_title, 24))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(type_::LABEL)
+                        .color(if acc_inferred { p.muted } else { p.text })
+                        .truncate(),
+                ),
+        );
+        if let Some(sub) = acc_subtitle.as_deref().filter(|v| !v.is_empty()) {
+            account_cell = account_cell.child(
+                text(truncate_chars(sub, 26))
+                    .font(type_::MONO_CAPTION)
+                    .color(p.faint)
+                    .truncate(),
+            );
+        }
+    }
+
+    let tok = if en { "tok." } else { "ток." };
+    let tokens_text = if r.input_tokens > 0 || r.output_tokens > 0 {
+        format!(
+            "{} → {} {tok}",
+            fmt_count(r.input_tokens),
+            fmt_count(r.output_tokens)
+        )
+    } else {
+        "—".to_string()
+    };
+    let tokens_cell = col().w(170.0).align(Align::End).child(
+        text(tokens_text)
+            .font(mono)
+            .color(if r.input_tokens > 0 || r.output_tokens > 0 { p.muted } else { p.faint })
+            .align(Align::End),
+    );
+    let latency_cell = col().w(64.0).align(Align::End).child(
+        text(fmt_latency(p, r.latency_ms))
             .font(type_::LABEL)
             .color(p.muted)
             .align(Align::End),
     );
-    if r.input_tokens > 0 || r.output_tokens > 0 {
-        let tok = if p.lang == crate::i18n::Lang::En { "tok." } else { "ток." };
-        right = right.child(
-            text(format!(
-                "{} → {} {tok}",
-                fmt_count(r.input_tokens),
-                fmt_count(r.output_tokens)
-            ))
-            .font(mono)
-            .color(p.faint)
-            .align(Align::End),
-        );
-    }
-    if r.cost_usd > 0.0 {
-        right = right.child(
-            text(format!("${:.4}", r.cost_usd))
-                .font(type_::LABEL)
-                .color(p.text)
-                .align(Align::End),
-        );
+    let (cost_text, cost_color) = if r.cost_usd > 0.0 {
+        (format!("${:.4}", r.cost_usd), p.text)
     } else if r.api_equivalent_usd > 0.0 {
-        right = right.child(
-            text(format!("~{}", fmt_usd(r.api_equivalent_usd)))
-                .font(type_::LABEL)
-                .color(p.faint)
-                .align(Align::End),
-        );
-    }
+        (format!("~{}", fmt_usd(r.api_equivalent_usd)), p.faint)
+    } else {
+        ("—".to_string(), p.faint)
+    };
+    let cost_cell = col().w(72.0).align(Align::End).child(
+        text(cost_text)
+            .font(type_::LABEL)
+            .color(cost_color)
+            .align(Align::End),
+    );
 
     let content = row()
         .w_full()
@@ -519,11 +749,14 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
         .py(8.0)
         .gap(12.0)
         .center_y()
-        .justify_between()
         .radius(radius::MD)
         .hover(p.hover)
-        .child(left)
-        .child(right);
+        .child(status_cell)
+        .child(model_col)
+        .child(account_cell)
+        .child(tokens_cell)
+        .child(latency_cell)
+        .child(cost_cell);
 
     let request_id = r.id;
     let row_label = if p.lang == crate::i18n::Lang::En {
@@ -560,6 +793,20 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
     }
     block = block.child(content);
     if expanded {
+        let account_detail = if acc_title == "—" {
+            "—".to_string()
+        } else {
+            let mut parts = vec![acc_title.clone()];
+            if let Some(sub) = acc_subtitle.as_deref().filter(|v| !v.is_empty()) {
+                parts.push(sub.to_string());
+            }
+            if let Some(bk) = r.backend_key.as_deref().filter(|v| !v.is_empty()) {
+                if acc_brand != bk && !acc_title.contains(bk) {
+                    parts.push(bk.to_string());
+                }
+            }
+            parts.join(" · ")
+        };
         let mut details = col()
             .key(format!("request-details-{}", r.id))
             .w_full()
@@ -568,7 +815,6 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
             .py(9.0)
             .radius(radius::MD)
             .fill(p.bg)
-            .border(p.hair, p.border)
             .child(
                 row()
                     .w_full()
@@ -589,11 +835,7 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
                         "Бэкенд",
                         r.backend_key.as_deref().unwrap_or("—"),
                     ))
-                    .child(detail_item(
-                        p,
-                        "Аккаунт",
-                        r.account_label.as_deref().unwrap_or("—"),
-                    ))
+                    .child(detail_item(p, "Аккаунт", &account_detail))
                     .child(detail_item(
                         p,
                         "Усилие",
@@ -739,7 +981,7 @@ fn app_log_row(p: Paint, l: &AppLogEntry, with_separator: bool) -> El {
         )
         .child(badge(p, l.level.to_uppercase(), color, p.subtle))
         .child(
-            text(short_time(&l.created_at))
+            text(local_time(&l.created_at))
                 .font(mono)
                 .color(p.faint),
         );
@@ -765,7 +1007,7 @@ fn app_log_row(p: Paint, l: &AppLogEntry, with_separator: bool) -> El {
                 .min_w(0.0)
                 .child(top)
                 .child(
-                    text(truncate_chars(&l.message, 260))
+                    text(l.message.clone())
                         .font(type_::BODY)
                         .color(p.text)
                         .wrap(),

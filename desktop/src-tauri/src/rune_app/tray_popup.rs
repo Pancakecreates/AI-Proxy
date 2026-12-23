@@ -73,7 +73,8 @@ fn update_state(s: &State) -> (bool, bool, bool, bool, bool) {
         .as_ref()
         .is_some_and(|dl| dl.ready && !dl.downloading);
     let update_busy = checking || downloading;
-    let up_to_date = s.update_info.as_ref().is_some_and(|info| !info.has_update)
+    let up_to_date = s.tray_popup.checked_update
+        && s.update_info.as_ref().is_some_and(|info| !info.has_update)
         && !update_busy
         && !ready;
     (checking, downloading, ready, update_busy, up_to_date)
@@ -126,12 +127,12 @@ fn action_button(
         .w_full()
         .h(ACTION_HEIGHT)
         .px(10.0)
-        .gap(9.0)
+        .gap(10.0)
         .center_y()
         .radius(radius::SM)
         .hover(p.subtle)
         .on_press(on_press)
-        .child(icon(ic, 13.0).color(color).a11y_hidden())
+        .child(icon(ic, 14.0).color(color).a11y_hidden())
         .child(
             text(label)
                 .key("label")
@@ -350,58 +351,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let update_error = s.update_error.clone();
 
-    let mut actions = col().w_full().gap(0.0).px(6.0).py(0.0);
-    actions = actions
-        .child(el().w_full().h(6.0).a11y_hidden())
-        .child(
-            row()
-                .key("tray-proxy-toggle")
-            .role("switch")
-            .label(crate::i18n::tr(p, "Прокси"))
-            .checked(running)
-            .focusable(true)
-            .w_full()
-            .h(TOGGLE_HEIGHT)
-            .px(10.0)
-            .gap(8.0)
-            .center_y()
-            .justify_between()
-            .radius(radius::SM)
-            .hover(p.subtle)
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                if s.busy.action || s.status.as_ref().is_some_and(|st| st.starting) {
-                    return;
-                }
-                toggle_proxy(s);
-                close_tray_popup(s, tx);
-            })
-            .child(
-                text(crate::i18n::tr(p, "Прокси"))
-                    .key("label")
-                    .font(TextStyle::new(12.0, 500.0))
-                    .color(p.text)
-                    .a11y_hidden(),
-            )
-            .child(toggle(p, running).a11y_hidden()),
-        )
-        .child(el().w_full().h(6.0).a11y_hidden())
-        .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden());
-    if running {
-        actions = actions.child(action_button(
-            p,
-            "tray-restart-proxy",
-            "Перезапустить",
-            &crate::icons::ROTATE_CW,
-            p.muted,
-            |s: &mut State, tx: &mut Tx| {
-                if s.busy.action || s.status.as_ref().is_some_and(|st| st.starting) {
-                    return;
-                }
-                restart_proxy(s);
-                close_tray_popup(s, tx);
-            },
-        ));
-    }
+    let mut actions = col().w_full().gap(0.0).px(6.0).py(6.0);
     actions = actions
         .child(action_button(
             p,
@@ -482,7 +432,55 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             |s: &mut State, _tx: &mut Tx| install_update(s),
         ));
     }
+    actions = actions.child(
+        row()
+            .key("tray-proxy-toggle")
+            .role("switch")
+            .label(crate::i18n::tr(p, "Прокси"))
+            .checked(running)
+            .focusable(true)
+            .w_full()
+            .h(TOGGLE_HEIGHT)
+            .px(10.0)
+            .gap(8.0)
+            .center_y()
+            .justify_between()
+            .radius(radius::SM)
+            .hover(p.subtle)
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                if s.busy.action || s.status.as_ref().is_some_and(|st| st.starting) {
+                    return;
+                }
+                toggle_proxy(s);
+                close_tray_popup(s, tx);
+            })
+            .child(
+                text(crate::i18n::tr(p, "Прокси"))
+                    .key("label")
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(p.text)
+                    .a11y_hidden(),
+            )
+            .child(toggle(p, running).a11y_hidden()),
+    );
+    if running {
+        actions = actions.child(action_button(
+            p,
+            "tray-restart-proxy",
+            "Перезапустить",
+            &crate::icons::ROTATE_CW,
+            p.muted,
+            |s: &mut State, tx: &mut Tx| {
+                if s.busy.action || s.status.as_ref().is_some_and(|st| st.starting) {
+                    return;
+                }
+                restart_proxy(s);
+                close_tray_popup(s, tx);
+            },
+        ));
+    }
     actions = actions
+        .child(el().w_full().h(4.0).a11y_hidden())
         .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())
         .child(action_button(
             p,
@@ -506,8 +504,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w_full()
                 .h_full()
                 .radius(10.0)
-                .fill(if p.dark { p.sidebar } else { p.card })
-                .border(p.hair, p.border)
+                .fill(p.card)
                 .clip_rounded(10.0)
                 .child(header)
                 .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())

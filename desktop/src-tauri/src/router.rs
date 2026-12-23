@@ -1754,6 +1754,15 @@ impl BackendRouter {
         all
     }
 
+    /// Models from the in-memory/persisted catalog without warming any backend.
+    pub async fn cached_models(&self) -> Vec<BackendModelEntry> {
+        let cached = self.model_cache.read().await.clone();
+        let mut all: Vec<BackendModelEntry> = cached.into_values().flatten().collect();
+        crate::models::dedupe_model_entries(&mut all);
+        assign_unique_display_names(&mut all);
+        all
+    }
+
     pub async fn get_health_statuses(&self) -> Vec<BackendHealthStatus> {
         let snapshot = self.backends.read().await.clone();
         let cached = self.model_cache.read().await.clone();

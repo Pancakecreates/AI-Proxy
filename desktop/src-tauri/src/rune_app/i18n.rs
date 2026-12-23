@@ -11,22 +11,78 @@ pub(crate) enum Lang {
     En,
 }
 
+/// Windows display language tag, for example `ru-RU` or `en-US`.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn system_locale() -> String {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+
+    let mut count = 0u32;
+    let mut chars = 0u32;
+    // First call measures the double-NUL-terminated language list buffer.
+    let measured = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            std::ptr::null_mut(),
+            &mut chars,
+        )
+    };
+    if measured == 0 || chars == 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; chars as usize];
+    let ok = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buf.as_mut_ptr(), &mut chars)
+    };
+    if ok == 0 {
+        return String::new();
+    }
+    buf.split(|c| *c == 0)
+        .find(|part| !part.is_empty())
+        .map(String::from_utf16_lossy)
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_locale() -> String {
+    String::new()
+}
+
+fn env_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()))
+        .unwrap_or_default()
+}
+
+/// Russian and its closest neighbour languages use Russian; everything else uses English.
+fn lang_for_locale(tag: &str) -> Lang {
+    let primary = tag
+        .trim()
+        .to_lowercase()
+        .split(['-', '_', '.', '@'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    match primary.as_str() {
+        "ru" | "uk" | "be" | "kk" | "ky" | "uz" | "tg" | "hy" | "az" => Lang::Ru,
+        _ => Lang::En,
+    }
+}
+
 pub(crate) fn resolve(setting: &str) -> Lang {
     match setting {
         "en" => Lang::En,
         "ru" => Lang::Ru,
         _ => {
-            let raw = std::env::var("LC_ALL")
-                .or_else(|_| std::env::var("LANG"))
-                .unwrap_or_default()
-                .to_lowercase();
-            if raw.is_empty() {
-                Lang::Ru
-            } else if raw.starts_with("ru") {
-                Lang::Ru
+            let locale = system_locale();
+            let locale = if locale.is_empty() {
+                env_locale()
             } else {
-                Lang::En
-            }
+                locale
+            };
+            lang_for_locale(&locale)
         }
     }
 }
@@ -111,7 +167,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Без ключа" => Some("No key"),
         "Без подтверждений" => Some("Never ask"),
         "Бесплатно" => Some("Free"),
-        "Бета-канал" => Some("Beta channel"),
+        "Добавить наши" => Some("Add AI Proxy"),
         "Бинарный файл будет скачан и установлен автоматически." => Some("The binary is downloaded and installed automatically."),
         "Быстрая" => Some("Fast"),
         "Бэкенд" => Some("Backend"),
@@ -137,7 +193,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Включить локальный роутер-прокси" => Some("Enable local router proxy"),
         "Включить правило {pattern}" => Some("Enable rule {pattern}"),
         "Включён AI Proxy: {server}" => Some("Enabled by AI Proxy: {server}"),
-        "Включён приём бета-версий: предрелизы 1.0.0 предлагаются вместе со стабильными сборками." => Some("Beta updates enabled: 1.0.0 prereleases are offered alongside stable builds."),
+        "Включён приём бета-версий: бета-сборки предлагаются вместе со стабильными." => Some("Beta updates enabled: beta builds are offered alongside stable builds."),
         "Внешний upstream-прокси" => Some("Upstream proxy"),
         "Внешний вид и поведение" => Some("Appearance and behavior"),
         "Внутренний Claude-ID (claude-fable-acp-…) прокси сгенерирует автоматически." => Some("The proxy generates the internal Claude ID (claude-fable-acp-…) automatically."),
@@ -155,6 +211,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Вход выполнен: {email}" => Some("Signed in: {email}"),
         "Вход и выход по датам" => Some("Input and output by date"),
         "Вход не выполнен" => Some("Not signed in"),
+        "Вход не подтверждён" => Some("Sign-in not confirmed"),
         "Вход не завершён" => Some("Sign-in did not complete"),
         "Вход…" => Some("Signing in…"),
         "Вы" => Some("You"),
@@ -230,10 +287,10 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Изображения" => Some("Images"),
         "Или cached_token" => Some("Or cached_token"),
         "Исполнено" => Some("Executed"),
-        "История в SQLite" => Some("Stored in SQLite"),
+        "В очередь" => Some("Queue"),
         "История запросов к локальному прокси, события приложения и расходы за 30 дней." => Some("Proxy request history, application events and 30-day usage."),
         "Исходные настройки прокси восстановлены" => Some("Original proxy settings restored"),
-        "Как в чате (выкл.)" => Some("As in chat (off)"),
+        "Не генерировать" => Some("Do not generate"),
         "Как везде" => Some("Inherit"),
         "Как глобально" => Some("Same as global"),
         "Как у провайдера" => Some("Same as provider"),
@@ -428,7 +485,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Показывать рассуждения модели по умолчанию" => Some("Show model thinking by default"),
         "Полное время обработки запроса" => Some("Full request processing time"),
         "Получать бета-версии" => Some("Receive beta versions"),
-        "Получать бета-версии можно включить в Настройках — тогда приложение увидит предрелизы вроде 1.0.0-beta.1." => Some("Enable beta updates in Settings to see prereleases such as 1.0.0-beta.1."),
+        "Бета-версии можно включить в Настройках — тогда приложение покажет бета-сборки." => Some("Enable beta versions in Settings to see beta builds."),
         "Порт" => Some("Port"),
         "Порт Anthropic" => Some("Anthropic port"),
         "Порт OpenAI" => Some("OpenAI port"),
@@ -436,7 +493,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Порт роутер-прокси" => Some("Router proxy port"),
         "Правила доменов" => Some("Domain rules"),
         "Правила роутер-прокси" => Some("Router proxy rules"),
-        "Предлагать предрелизы вместе со стабильными версиями" => Some("Offer prereleases together with stable builds"),
+        "Предлагать бета-сборки вместе со стабильными версиями" => Some("Offer beta builds together with stable versions"),
         "При закрытии окна приложение остаётся в трее; иначе полностью завершает работу" => Some("Closing the window keeps the app in the tray; otherwise it quits completely"),
         "Приложение" => Some("Application"),
         "Принимать Anthropic-совместимые запросы" => Some("Accept Anthropic-compatible requests"),
@@ -456,7 +513,19 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Проверить подключение" => Some("Test connection"),
         "Проверить прокси" => Some("Test proxy"),
         "Проверка идёт через GitHub Releases. Перед установкой приложение закроет прокси." => Some("Checks run through GitHub Releases. The app stops the proxy before installing."),
-        "Проверка моделей и диалогов через локальный прокси. История хранится в SQLite." => Some("Test models and conversations through the local proxy. History is stored in SQLite."),
+        "Проверка моделей и диалогов через локальный прокси." => Some("Test models and conversations through the local proxy."),
+        "Прикрепить" => Some("Attach"),
+        "Прикрепить файл" => Some("Attach file"),
+        "Прикрепить файлы" => Some("Attach files"),
+        "Прикрепить папку" => Some("Attach folder"),
+        "Файл" => Some("File"),
+        "Папка" => Some("Folder"),
+        "Несколько файлов" => Some("Multiple files"),
+        "Убрать файл" => Some("Remove file"),
+        "Переименовать" => Some("Rename"),
+        "Экспорт MD" => Some("Export MD"),
+        "Название чата" => Some("Chat title"),
+        "Скопировать ID чата" => Some("Copy chat ID"),
         "Проверка сборок на GitHub Releases" => Some("Checks GitHub Releases builds"),
         "Проверка…" => Some("Checking…"),
         "Проверяем обновления…" => Some("Checking for updates…"),
@@ -550,8 +619,8 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Создание…" => Some("Creating…"),
         "Создать файл" => Some("Create file"),
         "Сообщение" => Some("Message"),
-        "Сообщения сохраняются в SQLite, ответы измеряются по токенам, времени и стоимости." => Some("Messages are stored in SQLite; replies report tokens, latency and cost."),
-        "Сообщения сохраняются в локальную SQLite, ответы измеряются по токенам, времени ответа и стоимости." => Some("Messages are stored in local SQLite; responses are measured by tokens, response time and cost."),
+        "Ответы измеряются по токенам, времени и стоимости." => Some("Replies are measured by tokens, latency and cost."),
+        "Можно прикрепить не больше 8 файлов." => Some("You can attach up to 8 files."),
         "Сохранение…" => Some("Saving…"),
         "Сохранено" => Some("Saved"),
         "Сохранить" => Some("Save"),
@@ -564,7 +633,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Среднее время ответа" => Some("Average response time"),
         "Среднее время ответа {duration}" => Some("Average response time {duration}"),
         "Средний ответ" => Some("Average response"),
-        "Стабильный канал" => Some("Stable channel"),
+        "Удаление…" => Some("Removing…"),
         "Стандартная" => Some("Standard"),
         "Старт" => Some("Start"),
         "Стартует свёрнутым в трей через корневой лаунчер — всегда открывает новую версию" => Some("Starts minimized to tray through the root launcher — always opens the newest version"),
@@ -580,7 +649,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Таймаут считается по молчанию процесса: пока модель присылает мысли, текст или вызовы инструментов, запрос живёт." => Some("Timeout is silence-based: as long as the model sends thoughts, text or tool calls, the request stays alive."),
         "Текущая версия" => Some("Current version"),
         "Тема" => Some("Theme"),
-        "Тема, язык, плотность, автозапуск и канал обновлений" => Some("Theme, language, density, autostart and update channel"),
+        "Тема, язык, плотность и автозапуск" => Some("Theme, language, density and autostart"),
         "Тема: {theme}" => Some("Theme: {theme}"),
         "Тест" => Some("Test"),
         "Тест-чат" => Some("Test chat"),
@@ -730,7 +799,14 @@ const MESSAGE_PREFIXES: &[(&str, &str)] = &[
     ("Не удалось запустить прокси: ", "Failed to start proxy: "),
     ("Не удалось остановить прокси: ", "Failed to stop proxy: "),
     ("Не удалось перезапустить прокси: ", "Failed to restart proxy: "),
-    ("Не удалось создать файл: ", "Failed to create file: "),
+    ("Чат сохранён: ", "Chat saved: "),
+    ("Не удалось сохранить чат: ", "Failed to save chat: "),
+    ("Не удалось открыть диалог: ", "Failed to open the dialog: "),
+    ("Не удалось открыть файл: ", "Failed to open the file: "),
+    ("Не удалось сохранить настройки: ", "Failed to save settings: "),
+    ("Не удалось удалить настройки: ", "Failed to remove settings: "),
+    ("Настройки AI Proxy сохранены: ", "AI Proxy settings saved: "),
+    ("Настройки AI Proxy удалены: ", "AI Proxy settings removed: "),
     ("Ошибка обновления: ", "Update error: "),
     ("Ошибка проверки прокси: ", "Proxy check error: "),
     ("Ошибка проверки провайдера: ", "Provider check error: "),
@@ -757,4 +833,23 @@ pub(crate) fn tr_message<'a>(p: Paint, source: &'a str) -> Cow<'a, str> {
         }
     }
     Cow::Borrowed(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_language_follows_locale_and_close_neighbours() {
+        assert_eq!(lang_for_locale("ru-RU"), Lang::Ru);
+        assert_eq!(lang_for_locale("uk-UA"), Lang::Ru);
+        assert_eq!(lang_for_locale("be-BY"), Lang::Ru);
+        assert_eq!(lang_for_locale("kk-KZ"), Lang::Ru);
+        assert_eq!(lang_for_locale("en-US"), Lang::En);
+        assert_eq!(lang_for_locale("es-ES"), Lang::En);
+        assert_eq!(lang_for_locale("de_DE.UTF-8"), Lang::En);
+        assert_eq!(lang_for_locale(""), Lang::En);
+        assert_eq!(resolve("ru"), Lang::Ru);
+        assert_eq!(resolve("en"), Lang::En);
+    }
 }

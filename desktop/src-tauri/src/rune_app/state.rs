@@ -4,12 +4,12 @@ use ai_proxy_desktop_lib::facade::{
     AccountQuotaReport, AcpRegistryAgentInfo, AppLogEntry, AppSettings, AppUpdateInfo,
     BackendHealthStatus, BackendKind, BackendModelEntry, ChatMessageRecord, ChatStreamEvent,
     ChatSummary, CustomAcpAgentConfig, CustomAcpAuthStatus, CustomAcpLoginStart, DetectedRuntimes,
-    DevinMode, ExternalApiFormat, ExternalManualModel, ExternalProviderConfig, Facade, IdentityMode,
-    InstalledAcpBinary, KiloFilterMode, OpenCodeFilterMode, ProcessModel, ProxyMode, ProxyRuntimeStatus, QuotaWindowInfo, RequestLogEntry, RouteAction, RouteRule,
-    ShowToolsMode, SpeedMode, SystemProxyState, ThoughtLevel, UpdateDownloadState, UsageSummary,
+    ExternalApiFormat, ExternalManualModel, ExternalProviderConfig, Facade, GatewayConfigState,
+    IdentityMode, InstalledAcpBinary, ProxyMode, ProxyRuntimeStatus, QuotaWindowInfo,
+    RequestLogEntry, RouteAction, RouteRule, SystemProxyState, UpdateDownloadState, UsageSummary,
 };
 use rune::{CloseResponse, Latest, TextEdit, Tx, Waker};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -162,6 +162,7 @@ pub(crate) enum AccountOutcome {
 pub(crate) struct TrayPopupState {
     pub open: bool,
     pub auto_download_update: bool,
+    pub checked_update: bool,
     pub anchor: Option<[i32; 4]>,
     pub height: f32,
 }
@@ -181,6 +182,23 @@ pub(crate) struct ChatSendRequest {
     pub protocol: String,
     pub system_prompt: String,
     pub on_event: Arc<dyn Fn(ChatStreamEvent) + Send + Sync>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ChatAttachment {
+    pub name: String,
+    pub size: u64,
+    pub content: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct QueuedChatMessage {
+    pub chat_id: String,
+    pub content: String,
+    pub model_id: String,
+    pub effort: String,
+    pub protocol: String,
+    pub system_prompt: String,
 }
 
 pub(crate) struct ChatSnapshot {
@@ -247,6 +265,8 @@ pub(crate) struct State {
     pub chat_protocol: String,
     pub chat_show_system: bool,
     pub chat_picker_open: bool,
+    /// Key of the currently open dropdown select (settings and chat share one overlay slot).
+    pub open_select: Option<String>,
     pub chat_stream: Arc<StdMutex<ChatStreamBuffer>>,
     pub chat_stream_seen: u64,
     pub chat_stream_text: String,
@@ -263,6 +283,7 @@ pub(crate) struct State {
     pub copied_link: Option<&'static str>,
     pub gateway_busy: Option<&'static str>,
     pub gateway_message: Option<(bool, String)>,
+    pub gateway_configs: HashMap<&'static str, GatewayConfigState>,
 
     pub status: Option<ProxyRuntimeStatus>,
     pub status_error: Option<String>,
@@ -282,6 +303,10 @@ pub(crate) struct State {
     pub acp_registry: Vec<AcpRegistryAgentInfo>,
     pub acp_registry_error: Option<String>,
     pub acp_registry_loaded: bool,
+    pub acp_registry_loading: bool,
+    pub acp_install_progress: HashMap<String, (String, f32)>,
+    pub runtime_install_progress: HashMap<String, (String, f32)>,
+    pub install_progress: Arc<StdMutex<HashMap<String, (String, f32)>>>,
     pub acp_registry_search: TextEdit,
     pub acp_auth: HashMap<String, CustomAcpAuthStatus>,
     pub acp_login: HashMap<String, AcpLoginFlowState>,
@@ -296,6 +321,12 @@ pub(crate) struct State {
     pub active_chat_id: Option<String>,
     pub chat_messages: Vec<ChatMessageRecord>,
     pub chat_error: Option<String>,
+    pub chat_renaming: bool,
+    pub chat_title_input: TextEdit,
+    pub chat_attachments: Vec<ChatAttachment>,
+    pub chat_queue: VecDeque<QueuedChatMessage>,
+    pub chat_pending_send: Option<QueuedChatMessage>,
+    pub chat_export_message: Option<(bool, String)>,
 
     pub update_info: Option<AppUpdateInfo>,
     pub update_download: Option<UpdateDownloadState>,
@@ -320,6 +351,7 @@ pub(crate) struct State {
     pub latest_chats: Latest<Result<ChatSnapshot, String>>,
     pub latest_chat_send: Latest<Result<ChatMessageRecord, String>>,
     pub latest_gateway: Latest<(String, Result<String, String>)>,
+    pub latest_gateway_remove: Latest<(String, Result<String, String>)>,
     pub latest_proxy_action: Latest<(ProxyOp, Result<ProxyRuntimeStatus, String>)>,
     pub latest_settings_action: Latest<(SettingsOp, Result<AppSettings, String>)>,
     pub latest_update_check: Latest<Result<AppUpdateInfo, String>>,
@@ -338,6 +370,7 @@ impl State {
             .and_then(|f| f.settings().ok())
             .unwrap_or_default();
         let draft = settings.clone();
+        let gateway_configs = gateway_configs_snapshot(facade.as_ref());
         Self {
             facade,
             main_handle: None,
@@ -401,6 +434,13 @@ impl State {
             chat_protocol: "anthropic".to_string(),
             chat_show_system: false,
             chat_picker_open: false,
+            chat_renaming: false,
+            chat_title_input: TextEdit::new(""),
+            chat_attachments: Vec::new(),
+            chat_queue: VecDeque::new(),
+            chat_pending_send: None,
+            chat_export_message: None,
+            open_select: None,
             chat_stream: Arc::new(StdMutex::new(ChatStreamBuffer::default())),
             chat_stream_seen: 0,
             chat_stream_text: String::new(),
@@ -417,6 +457,7 @@ impl State {
             copied_link: None,
             gateway_busy: None,
             gateway_message: None,
+            gateway_configs,
             settings,
             draft,
             status: None,
@@ -437,6 +478,10 @@ impl State {
             acp_registry: Vec::new(),
             acp_registry_error: None,
             acp_registry_loaded: false,
+            acp_registry_loading: false,
+            acp_install_progress: HashMap::new(),
+            runtime_install_progress: HashMap::new(),
+            install_progress: Arc::new(StdMutex::new(HashMap::new())),
             acp_registry_search: TextEdit::new(""),
             acp_auth: HashMap::new(),
             acp_login: HashMap::new(),
@@ -473,6 +518,7 @@ impl State {
             latest_chats: Latest::default(),
             latest_chat_send: Latest::default(),
             latest_gateway: Latest::default(),
+            latest_gateway_remove: Latest::default(),
             latest_proxy_action: Latest::default(),
             latest_settings_action: Latest::default(),
             latest_update_check: Latest::default(),
@@ -625,6 +671,9 @@ pub(crate) fn apply_demo(s: &mut State) {
     settings.api_key = Some("aipx_demo_7f3c9a12b4d8e6f0a1c2b3d4e5f60718".to_string());
     settings.receive_beta_updates = true;
     settings.theme = "dark".to_string();
+    settings.language = "ru".to_string();
+    s.gateway_configs = gateway_configs_snapshot(None);
+    s.gateway_message = None;
     s.sync_inputs(&settings);
     s.draft = settings.clone();
     s.settings = settings;
@@ -977,6 +1026,7 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.latest_chats.set_waker(waker.clone());
     s.latest_chat_send.set_waker(waker.clone());
     s.latest_gateway.set_waker(waker.clone());
+    s.latest_gateway_remove.set_waker(waker.clone());
     s.latest_proxy_action.set_waker(waker.clone());
     s.latest_settings_action.set_waker(waker.clone());
     s.latest_update_check.set_waker(waker.clone());
@@ -1122,6 +1172,9 @@ pub(crate) fn refresh_all(s: &mut State) {
     request_models(s);
     refresh_logs_page(s);
     refresh_accounts_page(s);
+    if !s.acp_registry_loaded {
+        request_acp_registry(s);
+    }
     refresh_chats(s);
     if s.settings.check_updates_on_start {
         check_updates(s);
@@ -1173,6 +1226,7 @@ pub(crate) fn on_quit(s: &mut State, _tx: &mut Tx) {
 pub(crate) fn close_tray_popup(s: &mut State, tx: &mut Tx) {
     s.tray_popup.open = false;
     s.tray_popup.auto_download_update = false;
+    s.tray_popup.checked_update = false;
     s.tray_popup.anchor = None;
     if matches!(
         s.copied_link,
@@ -1228,6 +1282,7 @@ pub(crate) fn open_tray_popup(
 ) {
     s.tray_popup.open = true;
     s.tray_popup.auto_download_update = false;
+    s.tray_popup.checked_update = false;
     s.tray_popup.anchor = tray_rect;
     if matches!(
         s.copied_link,
@@ -1323,6 +1378,9 @@ pub(crate) fn toggle_autostart(s: &mut State) {
 
 pub(crate) fn refresh_accounts_page(s: &mut State) {
     let Some(f) = s.facade.clone() else { return };
+    if !s.acp_registry_loaded && !s.acp_registry_loading {
+        request_acp_registry(s);
+    }
     s.busy.accounts = true;
     s.accounts_error = None;
     s.latest_accounts.request((), move |_| {
@@ -1420,15 +1478,31 @@ pub(crate) fn download_runtime_action(s: &mut State, provider: String) {
     let action = AccountAction::DownloadRuntime {
         provider: provider.clone(),
     };
-    s.latest_account_action.request((action, f), |(action, f)| {
-        let AccountAction::DownloadRuntime { provider } = &action else {
-            unreachable!()
-        };
-        let result = f
-            .download_provider_runtime(provider)
-            .map(|path| AccountOutcome::Message(format!("CLI {provider} установлен: {path}")));
-        (action, result)
-    });
+    let progress = s.install_progress.clone();
+    s.latest_account_action
+        .request((action, f, progress), |(action, f, progress)| {
+            let AccountAction::DownloadRuntime { provider } = &action else {
+                unreachable!()
+            };
+            let key = format!("runtime:{provider}");
+            let progress_cb = progress.clone();
+            let progress_key = key.clone();
+            let result = f
+                .download_provider_runtime_with_progress(provider, move |msg, pct| {
+                    if let Ok(mut map) = progress_cb.lock() {
+                        if pct >= 100.0 {
+                            map.remove(&progress_key);
+                        } else {
+                            map.insert(progress_key.clone(), (msg, pct));
+                        }
+                    }
+                })
+                .map(|path| AccountOutcome::Message(format!("CLI {provider} установлен: {path}")));
+            if let Ok(mut map) = progress.lock() {
+                map.remove(&key);
+            }
+            (action, result)
+        });
 }
 
 pub(crate) fn login_provider_action(s: &mut State, provider: String, account_id: Option<String>) {
@@ -1556,6 +1630,7 @@ pub(crate) fn regenerate_machine_action(
 pub(crate) fn request_acp_registry(s: &mut State) {
     let Some(f) = s.facade.clone() else { return };
     s.acp_registry_error = None;
+    s.acp_registry_loading = true;
     s.latest_acp_registry.request((), move |_| f.get_acp_registry());
 }
 
@@ -1729,6 +1804,17 @@ pub(crate) fn remove_custom_acp_agent_action(s: &mut State, agent_id: String) {
     s.accounts_feedback = Some((true, "ACP-агент удалён".to_string()));
 }
 
+fn upsert_custom_acp_agent(agents: &mut Vec<CustomAcpAgentConfig>, entry: CustomAcpAgentConfig) {
+    if let Some(existing) = agents
+        .iter_mut()
+        .find(|a| a.id == entry.id || a.name == entry.name)
+    {
+        *existing = entry;
+    } else {
+        agents.push(entry);
+    }
+}
+
 pub(crate) fn add_registry_agent_action(s: &mut State, agent_id: String) {
     let Some(agent) = s
         .acp_registry
@@ -1738,13 +1824,6 @@ pub(crate) fn add_registry_agent_action(s: &mut State, agent_id: String) {
     else {
         return;
     };
-    if s.settings
-        .custom_acp_agents
-        .iter()
-        .any(|c| c.id == agent.id || c.name == agent.name)
-    {
-        return;
-    }
     if agent.has_npx {
         if let Some(package) = &agent.npx_package {
             let mut args = vec!["-y".to_string(), package.clone()];
@@ -1760,9 +1839,9 @@ pub(crate) fn add_registry_agent_action(s: &mut State, agent_id: String) {
                 enabled: true,
             };
             let mut agents = s.settings.custom_acp_agents.clone();
-            agents.push(entry);
+            upsert_custom_acp_agent(&mut agents, entry);
             persist_custom_acp_agents(s, agents);
-            s.accounts_feedback = Some((true, format!("{} добавлен из реестра", agent.name)));
+            s.accounts_feedback = Some((true, format!("{} сохранён из реестра", agent.name)));
             return;
         }
     }
@@ -1782,9 +1861,9 @@ pub(crate) fn add_registry_agent_action(s: &mut State, agent_id: String) {
                     enabled: true,
                 };
                 let mut agents = s.settings.custom_acp_agents.clone();
-                agents.push(entry);
+                upsert_custom_acp_agent(&mut agents, entry);
                 persist_custom_acp_agents(s, agents);
-                s.accounts_feedback = Some((true, format!("{} добавлен из реестра", agent.name)));
+                s.accounts_feedback = Some((true, format!("{} сохранён из реестра", agent.name)));
             }
         }
         return;
@@ -1797,18 +1876,34 @@ pub(crate) fn add_registry_agent_action(s: &mut State, agent_id: String) {
     let action = AccountAction::InstallRegistryAgent {
         agent: agent.clone(),
     };
-    s.latest_account_action.request((action, f), |(action, f)| {
-        let AccountAction::InstallRegistryAgent { agent } = &action else {
-            unreachable!()
-        };
-        let result = f
-            .install_acp_registry_binary(&agent.id)
-            .map(|binary| AccountOutcome::InstalledAcp {
-                agent: agent.clone(),
-                binary,
-            });
-        (action, result)
-    });
+    let progress = s.install_progress.clone();
+    s.latest_account_action
+        .request((action, f, progress), |(action, f, progress)| {
+            let AccountAction::InstallRegistryAgent { agent } = &action else {
+                unreachable!()
+            };
+            let key = format!("acp:{}", agent.id);
+            let progress_cb = progress.clone();
+            let progress_key = key.clone();
+            let result = f
+                .install_acp_registry_binary_with_progress(&agent.id, move |msg, pct| {
+                    if let Ok(mut map) = progress_cb.lock() {
+                        if pct >= 100.0 {
+                            map.remove(&progress_key);
+                        } else {
+                            map.insert(progress_key.clone(), (msg, pct));
+                        }
+                    }
+                })
+                .map(|binary| AccountOutcome::InstalledAcp {
+                    agent: agent.clone(),
+                    binary,
+                });
+            if let Ok(mut map) = progress.lock() {
+                map.remove(&key);
+            }
+            (action, result)
+        });
 }
 
 pub(crate) fn refresh_chats(s: &mut State) {
@@ -1945,8 +2040,53 @@ pub(crate) fn select_chat_action(s: &mut State, chat_id: String) {
     s.chat_messages = Vec::new();
     s.chat_error = None;
     s.chat_picker_open = false;
+    s.chat_renaming = false;
+    s.chat_export_message = None;
+    s.chat_queue.clear();
+    s.chat_pending_send = None;
     s.chat_open_thinking.clear();
     request_chat_snapshot(s, Some(chat_id));
+}
+
+pub(crate) fn begin_rename_chat_action(s: &mut State) {
+    let Some(chat) = s
+        .active_chat_id
+        .as_deref()
+        .and_then(|id| s.chats.iter().find(|c| c.id == id))
+    else {
+        return;
+    };
+    s.chat_title_input = TextEdit::new(chat.title.clone());
+    s.chat_renaming = true;
+}
+
+pub(crate) fn cancel_rename_chat_action(s: &mut State) {
+    s.chat_renaming = false;
+}
+
+pub(crate) fn save_rename_chat_action(s: &mut State) {
+    if !s.chat_renaming {
+        return;
+    }
+    let Some(chat_id) = s.active_chat_id.clone() else {
+        s.chat_renaming = false;
+        return;
+    };
+    let title = s.chat_title_input.text.trim().to_string();
+    if title.is_empty() {
+        s.chat_renaming = false;
+        return;
+    }
+    if let Some(f) = s.facade.clone() {
+        if let Err(err) = f.rename_chat(&chat_id, &title) {
+            s.chat_error = Some(err);
+            return;
+        }
+    }
+    if let Some(chat) = s.chats.iter_mut().find(|c| c.id == chat_id) {
+        chat.title = title;
+    }
+    s.chat_renaming = false;
 }
 
 pub(crate) fn set_chat_model_action(s: &mut State, model_id: String) {
@@ -1959,17 +2099,6 @@ pub(crate) fn set_chat_model_action(s: &mut State, model_id: String) {
     }
     s.chat_picker_open = false;
     s.chat_model_search = TextEdit::new("");
-    persist_chat_meta(s);
-}
-
-pub(crate) fn cycle_chat_effort_action(s: &mut State) {
-    let options = chat_effort_options(s);
-    let idx = options
-        .iter()
-        .position(|lvl| *lvl == s.chat_effort.as_str())
-        .unwrap_or(0);
-    let next = options[(idx + 1) % options.len()];
-    s.chat_effort = next.to_string();
     persist_chat_meta(s);
 }
 
@@ -1997,6 +2126,8 @@ pub(crate) fn stop_chat_generation_action(s: &mut State) {
     if let Some(chat_id) = target {
         let _ = f.stop_chat_generation(&chat_id);
     }
+    s.chat_queue.clear();
+    s.chat_pending_send = None;
 }
 
 pub(crate) fn delete_chat_action(s: &mut State, chat_id: String) {
@@ -2009,16 +2140,20 @@ pub(crate) fn delete_chat_action(s: &mut State, chat_id: String) {
     if s.active_chat_id.as_deref() == Some(chat_id.as_str()) {
         s.active_chat_id = None;
         s.chat_messages.clear();
+        s.chat_queue.clear();
+        s.chat_pending_send = None;
+        s.chat_renaming = false;
     }
     refresh_chats(s);
 }
 
 pub(crate) fn send_chat_action(s: &mut State) {
-    if s.busy.chat_send {
-        return;
-    }
     let content = s.chat_input.text.trim().to_string();
     if content.is_empty() {
+        return;
+    }
+    if s.busy.chat_send {
+        queue_chat_action(s, content);
         return;
     }
     let Some(f) = s.facade.clone() else { return };
@@ -2049,6 +2184,9 @@ pub(crate) fn send_chat_action(s: &mut State) {
         return;
     };
     persist_chat_meta(s);
+    let attachments = std::mem::take(&mut s.chat_attachments);
+    let content = compose_chat_content(&content, &attachments);
+    s.chat_input = TextEdit::new("");
     let model = default_chat_model(s);
     let effort = s.chat_effort.clone();
     let protocol = if s.chat_protocol.is_empty() {
@@ -2057,7 +2195,183 @@ pub(crate) fn send_chat_action(s: &mut State) {
         s.chat_protocol.clone()
     };
     let system_prompt = s.chat_system_prompt.text.clone();
+    start_chat_send(
+        s,
+        QueuedChatMessage {
+            chat_id,
+            content,
+            model_id: model,
+            effort,
+            protocol,
+            system_prompt,
+        },
+    );
+}
+
+fn queue_chat_action(s: &mut State, content: String) {
+    let Some(chat_id) = s.active_chat_id.clone() else {
+        return;
+    };
+    let attachments = std::mem::take(&mut s.chat_attachments);
+    let content = compose_chat_content(&content, &attachments);
     s.chat_input = TextEdit::new("");
+    let model = default_chat_model(s);
+    let protocol = if s.chat_protocol.is_empty() {
+        "anthropic".to_string()
+    } else {
+        s.chat_protocol.clone()
+    };
+    s.chat_queue.push_back(QueuedChatMessage {
+        chat_id,
+        content,
+        model_id: model,
+        effort: s.chat_effort.clone(),
+        protocol,
+        system_prompt: s.chat_system_prompt.text.clone(),
+    });
+}
+
+fn compose_chat_content(content: &str, attachments: &[ChatAttachment]) -> String {
+    let mut out = content.to_string();
+    for a in attachments {
+        out.push_str("\n\n");
+        match &a.content {
+            Some(text) => {
+                out.push_str(&format!("[Файл: {}]\n```\n{}\n```", a.name, text));
+            }
+            None => {
+                out.push_str(&format!(
+                    "[Файл: {} — {} байт, нетекстовое или слишком большое содержимое]",
+                    a.name, a.size
+                ));
+            }
+        }
+    }
+    out
+}
+
+const MAX_CHAT_ATTACHMENTS: usize = 8;
+const MAX_ATTACHMENT_BYTES: u64 = 256 * 1024;
+const MAX_FOLDER_FILES: usize = 8;
+
+fn attach_chat_path(s: &mut State, name: String, path: &std::path::Path) {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let content = if size <= MAX_ATTACHMENT_BYTES {
+        std::fs::read_to_string(path).ok()
+    } else {
+        None
+    };
+    s.chat_attachments
+        .push(ChatAttachment { name, size, content });
+}
+
+fn file_display_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string()
+}
+
+pub(crate) fn attach_chat_file(s: &mut State, path: std::path::PathBuf) {
+    if s.chat_attachments.len() >= MAX_CHAT_ATTACHMENTS {
+        s.chat_error = Some("Можно прикрепить не больше 8 файлов.".to_string());
+        return;
+    }
+    s.chat_error = None;
+    let name = file_display_name(&path);
+    attach_chat_path(s, name, &path);
+}
+
+pub(crate) fn attach_chat_files(s: &mut State, paths: Vec<std::path::PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    s.chat_error = None;
+    for path in paths {
+        if s.chat_attachments.len() >= MAX_CHAT_ATTACHMENTS {
+            break;
+        }
+        let name = file_display_name(&path);
+        attach_chat_path(s, name, &path);
+    }
+}
+
+fn collect_folder_files(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+    budget: &mut usize,
+) {
+    if *budget == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    paths.sort();
+    for path in paths {
+        if *budget == 0 {
+            return;
+        }
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if matches!(name, "node_modules" | "target" | "dist" | "build") {
+                continue;
+            }
+            collect_folder_files(&path, out, budget);
+        } else {
+            out.push(path);
+            *budget = budget.saturating_sub(1);
+        }
+    }
+}
+
+pub(crate) fn attach_chat_folder(s: &mut State, dir: std::path::PathBuf) {
+    let mut files = Vec::new();
+    let mut budget = 400usize;
+    collect_folder_files(&dir, &mut files, &mut budget);
+    s.chat_error = None;
+    let folder_name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("folder")
+        .to_string();
+    let mut added = 0usize;
+    for file in files {
+        if added >= MAX_FOLDER_FILES || s.chat_attachments.len() >= MAX_CHAT_ATTACHMENTS {
+            break;
+        }
+        let rel = file.strip_prefix(&dir).unwrap_or(&file);
+        let rel_name = rel.to_string_lossy().replace('\\', "/");
+        attach_chat_path(s, format!("{folder_name}/{rel_name}"), &file);
+        added += 1;
+    }
+    if added == 0 {
+        s.chat_error = Some("В папке нет файлов для вложения.".to_string());
+    }
+}
+
+pub(crate) fn remove_chat_attachment(s: &mut State, index: usize) {
+    if index < s.chat_attachments.len() {
+        s.chat_attachments.remove(index);
+    }
+}
+
+fn start_chat_send(s: &mut State, msg: QueuedChatMessage) {
+    let Some(f) = s.facade.clone() else { return };
+    let QueuedChatMessage {
+        chat_id,
+        content,
+        model_id: model,
+        effort,
+        protocol,
+        system_prompt,
+    } = msg;
     s.busy.chat_send = true;
     s.chat_error = None;
     s.chat_generating_chat_id = Some(chat_id.clone());
@@ -2165,15 +2479,15 @@ pub(crate) fn save_settings_action(s: &mut State) {
         return;
     }
     let Ok(anthropic_port) = s.anthropic_port_input.text.trim().parse::<u16>() else {
-        s.settings_message = Some((false, "Порт Anthropic должен быть числом от 1 до 65535".to_string()));
+        s.settings_message = Some((false, "Порт Anthropic должен быть числом от 1024 до 65535".to_string()));
         return;
     };
     let Ok(openai_port) = s.openai_port_input.text.trim().parse::<u16>() else {
-        s.settings_message = Some((false, "Порт OpenAI должен быть числом от 1 до 65535".to_string()));
+        s.settings_message = Some((false, "Порт OpenAI должен быть числом от 1024 до 65535".to_string()));
         return;
     };
-    if anthropic_port == 0 || openai_port == 0 {
-        s.settings_message = Some((false, "Порт должен быть больше нуля".to_string()));
+    if !(1024..=65535).contains(&anthropic_port) || !(1024..=65535).contains(&openai_port) {
+        s.settings_message = Some((false, "Порт должен быть числом от 1024 до 65535".to_string()));
         return;
     }
     let Ok(timeout_min) = s.request_timeout_min_input.text.trim().parse::<u64>() else {
@@ -2201,21 +2515,14 @@ pub(crate) fn save_settings_action(s: &mut State) {
         return;
     }
     let Ok(router_port) = s.router_port_input.text.trim().parse::<u16>() else {
-        s.settings_message = Some((false, "Порт роутер-прокси должен быть числом от 1 до 65535".to_string()));
+        s.settings_message = Some((false, "Порт роутер-прокси должен быть числом от 1024 до 65535".to_string()));
         return;
     };
-    if router_port == 0 {
-        s.settings_message = Some((false, "Порт роутер-прокси должен быть больше нуля".to_string()));
+    if !(1024..=65535).contains(&router_port) {
+        s.settings_message = Some((false, "Порт роутер-прокси должен быть числом от 1024 до 65535".to_string()));
         return;
     }
-    let (model_map, invalid_map_lines) = parse_model_map(&s.model_map_input.text);
-    if invalid_map_lines > 0 {
-        s.settings_message = Some((
-            false,
-            format!("В подмене id моделей есть строки без «=»: {invalid_map_lines}"),
-        ));
-        return;
-    }
+    let (model_map, _invalid_map_lines) = parse_model_map(&s.model_map_input.text);
 
     let mut next = s.draft.clone();
     next.host = host;
@@ -2291,141 +2598,6 @@ pub(crate) fn reset_settings_draft(s: &mut State) {
     s.settings_message = None;
     s.proxy_test_message = None;
     s.external_test_message = None;
-}
-
-pub(crate) fn cycle_auto_title_model(s: &mut State) {
-    let mut options: Vec<Option<String>> = vec![None, Some("free".to_string())];
-    for m in s.models.iter().filter(|m| m.is_free).take(20) {
-        options.push(Some(m.qualified_id.clone()));
-    }
-    let idx = options
-        .iter()
-        .position(|o| *o == s.draft.auto_title_model)
-        .map(|i| (i + 1) % options.len())
-        .unwrap_or(1);
-    s.draft.auto_title_model = options[idx].clone();
-    s.draft.auto_title_model = match &s.draft.auto_title_model {
-        Some(v) if v == "free" => Some("free".to_string()),
-        other => other.clone(),
-    };
-}
-
-pub(crate) fn cycle_thought_level(s: &mut State) {
-    const LEVELS: [Option<ThoughtLevel>; 8] = [
-        None,
-        Some(ThoughtLevel::None),
-        Some(ThoughtLevel::Minimal),
-        Some(ThoughtLevel::Low),
-        Some(ThoughtLevel::Medium),
-        Some(ThoughtLevel::High),
-        Some(ThoughtLevel::Xhigh),
-        Some(ThoughtLevel::Max),
-    ];
-    let idx = LEVELS
-        .iter()
-        .position(|l| *l == s.draft.thought_level)
-        .map(|i| (i + 1) % LEVELS.len())
-        .unwrap_or(0);
-    s.draft.thought_level = LEVELS[idx];
-}
-
-pub(crate) fn cycle_speed(s: &mut State) {
-    const SPEEDS: [Option<SpeedMode>; 4] = [
-        None,
-        Some(SpeedMode::Standard),
-        Some(SpeedMode::Fast),
-        Some(SpeedMode::Ultrafast),
-    ];
-    let idx = SPEEDS
-        .iter()
-        .position(|v| *v == s.draft.speed)
-        .map(|i| (i + 1) % SPEEDS.len())
-        .unwrap_or(0);
-    s.draft.speed = SPEEDS[idx];
-}
-
-pub(crate) fn cycle_show_tools(s: &mut State) {
-    s.draft.show_tools = match s.draft.show_tools {
-        ShowToolsMode::Thinking => ShowToolsMode::Text,
-        ShowToolsMode::Text => ShowToolsMode::None,
-        ShowToolsMode::None => ShowToolsMode::Thinking,
-    };
-}
-
-pub(crate) fn cycle_opencode_filter(s: &mut State) {
-    s.draft.opencode_filter = match s.draft.opencode_filter {
-        OpenCodeFilterMode::GoFree => OpenCodeFilterMode::All,
-        OpenCodeFilterMode::All => OpenCodeFilterMode::Custom,
-        OpenCodeFilterMode::Custom => OpenCodeFilterMode::GoFree,
-    };
-}
-
-pub(crate) fn cycle_kilo_filter(s: &mut State) {
-    s.draft.kilo_filter = match s.draft.kilo_filter {
-        KiloFilterMode::FreeOnly => KiloFilterMode::All,
-        KiloFilterMode::All => KiloFilterMode::FreeOnly,
-    };
-}
-
-pub(crate) fn cycle_process_model(s: &mut State) {
-    s.draft.process_model = match s.draft.process_model {
-        ProcessModel::InProcess => ProcessModel::Daemon,
-        ProcessModel::Daemon => ProcessModel::InProcess,
-    };
-}
-
-pub(crate) fn cycle_devin_mode(s: &mut State) {
-    const MODES: [DevinMode; 5] = [
-        DevinMode::Bypass,
-        DevinMode::AcceptEdits,
-        DevinMode::Smart,
-        DevinMode::Ask,
-        DevinMode::Plan,
-    ];
-    let idx = MODES
-        .iter()
-        .position(|m| *m == s.draft.mode)
-        .map(|i| (i + 1) % MODES.len())
-        .unwrap_or(0);
-    s.draft.mode = MODES[idx];
-}
-
-pub(crate) fn cycle_provider_proxy_mode(s: &mut State, key: String) {
-    let current = s
-        .draft
-        .provider_proxies
-        .get(&key)
-        .map(|p| p.mode)
-        .unwrap_or(ProxyMode::Inherit);
-    let next = match current {
-        ProxyMode::Inherit => ProxyMode::Disabled,
-        ProxyMode::Disabled => ProxyMode::Custom,
-        ProxyMode::Custom => ProxyMode::Inherit,
-    };
-    let entry = s.draft.provider_proxies.entry(key).or_default();
-    entry.mode = next;
-}
-
-pub(crate) fn cycle_provider_identity_mode(s: &mut State, key: String, account_scoped: bool) {
-    let current = s
-        .draft
-        .provider_proxies
-        .get(&key)
-        .map(|p| p.identity_mode)
-        .unwrap_or(IdentityMode::Inherit);
-    let next = if account_scoped {
-        match current {
-            IdentityMode::Inherit => IdentityMode::Enabled,
-            IdentityMode::Enabled => IdentityMode::Disabled,
-            IdentityMode::Disabled => IdentityMode::Inherit,
-        }
-    } else if current == IdentityMode::Enabled {
-        IdentityMode::Inherit
-    } else {
-        IdentityMode::Enabled
-    };
-    let entry = s.draft.provider_proxies.entry(key).or_default();
-    entry.identity_mode = next;
 }
 
 pub(crate) fn router_toggle_rule(s: &mut State, index: usize) {
@@ -2537,21 +2709,6 @@ pub(crate) fn restore_system_proxy_action(s: &mut State) {
         .request((SysProxyAction::Restore, f), |(action, f)| {
             (action, f.restore_system_proxy())
         });
-}
-
-pub(crate) fn cycle_ext_format(s: &mut State) {
-    s.ext_format = match s.ext_format {
-        ExternalApiFormat::Openai => ExternalApiFormat::Anthropic,
-        ExternalApiFormat::Anthropic => ExternalApiFormat::Openai,
-    };
-}
-
-pub(crate) fn cycle_ext_proxy_mode(s: &mut State) {
-    s.ext_proxy_mode = match s.ext_proxy_mode {
-        ProxyMode::Inherit => ProxyMode::Disabled,
-        ProxyMode::Disabled => ProxyMode::Custom,
-        ProxyMode::Custom => ProxyMode::Inherit,
-    };
 }
 
 pub(crate) fn reset_external_form(s: &mut State) {
@@ -2874,11 +3031,44 @@ pub(crate) fn start_periodic_refresh(handle: rune::AppHandle<State>) {
                 if s.tab == Tab::Logs {
                     request_logs(s);
                 }
+                if s.tab == Tab::Overview {
+                    refresh_gateway_configs(s);
+                }
+                let waiting: Vec<String> = s
+                    .acp_login
+                    .iter()
+                    .filter(|(_, flow)| flow.phase == "waiting")
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if !waiting.is_empty() {
+                    request_acp_auth_for(s, waiting);
+                }
                 tx.instant();
             }
             false
         });
     });
+}
+
+/// Reads the AI Proxy presence in each client config (Claude, Codex, OpenCode).
+fn gateway_configs_snapshot(
+    facade: Option<&Arc<Facade>>,
+) -> HashMap<&'static str, GatewayConfigState> {
+    let state_for = |gateway: &str| match facade {
+        Some(f) => f.gateway_config_state(gateway),
+        None => GatewayConfigState::Missing,
+    };
+    [
+        ("claude", state_for("claude")),
+        ("codex", state_for("codex")),
+        ("opencode", state_for("opencode")),
+    ]
+    .into_iter()
+    .collect()
+}
+
+pub(crate) fn refresh_gateway_configs(s: &mut State) {
+    s.gateway_configs = gateway_configs_snapshot(s.facade.as_ref());
 }
 
 pub(crate) fn write_gateway_action(s: &mut State, gateway: &'static str, model: Option<String>) {
@@ -2888,7 +3078,7 @@ pub(crate) fn write_gateway_action(s: &mut State, gateway: &'static str, model: 
     let Some(f) = s.facade.clone() else {
         s.gateway_message = Some((
             false,
-            "Создание файла доступно только в запущенном приложении".to_string(),
+            "Сохранение настроек доступно только в запущенном приложении".to_string(),
         ));
         return;
     };
@@ -2901,15 +3091,45 @@ pub(crate) fn write_gateway_action(s: &mut State, gateway: &'static str, model: 
         });
 }
 
+pub(crate) fn remove_gateway_action(s: &mut State, gateway: &'static str) {
+    if s.gateway_busy.is_some() {
+        return;
+    }
+    let Some(f) = s.facade.clone() else {
+        s.gateway_message = Some((
+            false,
+            "Удаление настроек доступно только в запущенном приложении".to_string(),
+        ));
+        return;
+    };
+    s.gateway_busy = Some(gateway);
+    s.gateway_message = None;
+    s.latest_gateway_remove.request(gateway.to_string(), move |gw| {
+        let result = f.remove_gateway_config(&gw);
+        (gw, result)
+    });
+}
+
 pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
     let mut dirty = false;
 
     if let Some((_gateway, res)) = s.latest_gateway.take() {
         s.gateway_busy = None;
         s.gateway_message = Some(match res {
-            Ok(path) => (true, format!("Файл создан: {path}")),
-            Err(err) => (false, format!("Не удалось создать файл: {err}")),
+            Ok(path) => (true, format!("Настройки AI Proxy сохранены: {path}")),
+            Err(err) => (false, format!("Не удалось сохранить настройки: {err}")),
         });
+        refresh_gateway_configs(s);
+        dirty = true;
+    }
+
+    if let Some((_gateway, res)) = s.latest_gateway_remove.take() {
+        s.gateway_busy = None;
+        s.gateway_message = Some(match res {
+            Ok(path) => (true, format!("Настройки AI Proxy удалены: {path}")),
+            Err(err) => (false, format!("Не удалось удалить настройки: {err}")),
+        });
+        refresh_gateway_configs(s);
         dirty = true;
     }
 
@@ -3007,14 +3227,15 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                     let _ = account_id;
                 }
                 AccountOutcome::InstalledAcp { agent, binary } => {
-                    if !s
+                    let existed = s
                         .settings
                         .custom_acp_agents
                         .iter()
-                        .any(|a| a.id == agent.id || a.name == agent.name)
-                    {
-                        let mut agents = s.settings.custom_acp_agents.clone();
-                        agents.push(CustomAcpAgentConfig {
+                        .any(|a| a.id == agent.id || a.name == agent.name);
+                    let mut agents = s.settings.custom_acp_agents.clone();
+                    upsert_custom_acp_agent(
+                        &mut agents,
+                        CustomAcpAgentConfig {
                             id: agent.id.clone(),
                             name: agent.name.clone(),
                             command: binary.command,
@@ -3023,12 +3244,17 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                             cwd: None,
                             auth_method_id: None,
                             enabled: true,
-                        });
-                        persist_custom_acp_agents(s, agents);
-                    }
+                        },
+                    );
+                    persist_custom_acp_agents(s, agents);
+                    s.acp_install_progress.remove(&agent.id);
                     s.accounts_feedback = Some((
                         true,
-                        format!("{} установлен и добавлен", agent.name),
+                        if existed {
+                            format!("{} обновлён", agent.name)
+                        } else {
+                            format!("{} установлен и добавлен", agent.name)
+                        },
                     ));
                 }
                 AccountOutcome::AcpLoginStarted { agent_id, start } => {
@@ -3087,6 +3313,7 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
     }
 
     if let Some(res) = s.latest_acp_registry.take() {
+        s.acp_registry_loading = false;
         match res {
             Ok(agents) => {
                 s.acp_registry = agents;
@@ -3100,6 +3327,33 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
 
     if let Some(res) = s.latest_acp_auth.take() {
         if let Ok(map) = res {
+            for (agent_id, status) in &map {
+                if status.signed_in == Some(true) {
+                    if let Some(flow) = s.acp_login.get_mut(agent_id) {
+                        if flow.phase == "waiting" || flow.phase == "starting" {
+                            flow.phase = "done".to_string();
+                            flow.message = Some(
+                                status
+                                    .email
+                                    .clone()
+                                    .unwrap_or_else(|| "Вход выполнен".to_string()),
+                            );
+                            flow.error = None;
+                            s.accounts_feedback = Some((
+                                true,
+                                format!(
+                                    "Вход выполнен{}",
+                                    status
+                                        .email
+                                        .as_ref()
+                                        .map(|e| format!(": {e}"))
+                                        .unwrap_or_default()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
             s.acp_auth.extend(map);
         }
         dirty = true;
@@ -3161,6 +3415,15 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
             }
             Err(err) => s.chat_error = Some(err),
         }
+        if let Some(pending) = s.chat_pending_send.take() {
+            if !s.busy.chat_send {
+                if s.active_chat_id.as_deref() == Some(pending.chat_id.as_str()) {
+                    start_chat_send(s, pending);
+                } else {
+                    s.chat_queue.push_front(pending);
+                }
+            }
+        }
         dirty = true;
     }
 
@@ -3194,13 +3457,15 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
         match res {
             Ok(_assistant_msg) => {
                 s.chat_error = None;
-                refresh_chats(s);
             }
             Err(err) => {
                 s.chat_error = Some(err);
-                refresh_chats(s);
             }
         }
+        if let Some(next) = s.chat_queue.pop_front() {
+            s.chat_pending_send = Some(next);
+        }
+        refresh_chats(s);
         dirty = true;
     }
 
@@ -3292,6 +3557,9 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
         let auto_download = std::mem::take(&mut s.tray_popup.auto_download_update);
         match res {
             Ok(info) => {
+                if auto_download {
+                    s.tray_popup.checked_update = !info.has_update;
+                }
                 if !info.has_update {
                     let channel = if s.settings.receive_beta_updates {
                         "стабильные и бета-версии"
@@ -3309,9 +3577,9 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                     }
                 }
                 s.update_error = None;
-                let has_update = info.has_update;
+                let should_download = info.has_update && info.asset_url.is_some();
                 s.update_info = Some(info);
-                if auto_download && has_update {
+                if should_download {
                     download_update(s);
                 }
             }
@@ -3345,8 +3613,14 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
             Ok((message, should_restart)) => {
                 s.update_message = Some(message);
                 if should_restart {
-                    shutdown_once(s);
-                    std::process::exit(0);
+                    s.shutting_down = true;
+                    if let Some(facade) = s.facade.clone() {
+                        std::thread::spawn(move || facade.shutdown());
+                    }
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(600));
+                        std::process::exit(0);
+                    });
                 }
             }
             Err(err) => {
@@ -3354,6 +3628,27 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                 s.update_error = Some(err);
             }
         }
+        dirty = true;
+    }
+
+    let progress_snapshot = s
+        .install_progress
+        .lock()
+        .map(|map| map.clone())
+        .unwrap_or_default();
+    let mut acp_progress = HashMap::new();
+    let mut runtime_progress = HashMap::new();
+    for (key, value) in progress_snapshot {
+        if let Some(id) = key.strip_prefix("acp:") {
+            acp_progress.insert(id.to_string(), value);
+        } else if let Some(provider) = key.strip_prefix("runtime:") {
+            runtime_progress.insert(provider.to_string(), value);
+        }
+    }
+    if s.acp_install_progress != acp_progress || s.runtime_install_progress != runtime_progress
+    {
+        s.acp_install_progress = acp_progress;
+        s.runtime_install_progress = runtime_progress;
         dirty = true;
     }
 

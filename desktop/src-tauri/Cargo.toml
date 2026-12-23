@@ -39,7 +39,7 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "311cae719ff747100b34e2adf71ef495f458f6ea", optional = true }
+rune = { git = "https://github.com/anomalyco/rune", rev = "311cae719ff747100b34e2adf71ef495f458f6ea", optional = true, features = ["native-file-dialog"] }
 
 [features]
 default = []
@@ -52,7 +52,7 @@ required-features = ["rune-app"]
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet", "Win32_System_Threading", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet", "Win32_System_Threading", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Globalization"] }
 
 [profile.release]
 panic = "abort"

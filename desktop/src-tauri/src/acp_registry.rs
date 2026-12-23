@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Emitter};
+use crate::runtime_installer::InstallProgress;
+use tauri::AppHandle;
 
 const REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const CACHE_MAX_AGE_SECS: u64 = 6 * 60 * 60;
@@ -203,19 +204,6 @@ pub struct InstalledAcpBinary {
     pub version: String,
 }
 
-fn emit_acp_progress(app: Option<&AppHandle>, agent_id: &str, status: &str, pct: f64, message: &str) {
-    let Some(app) = app else { return };
-    let _ = app.emit(
-        "runtime-install-progress",
-        crate::runtime_installer::RuntimeInstallProgress {
-            provider: format!("acp:{agent_id}"),
-            status: status.to_string(),
-            progress_percent: pct,
-            message: message.to_string(),
-        },
-    );
-}
-
 fn find_executable_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
@@ -254,6 +242,27 @@ fn sanitize_id(id: &str) -> Result<String, String> {
 /// the frontend should store in a custom ACP entry.
 pub async fn install_binary(
     app: Option<&AppHandle>,
+    global_proxy: Option<&str>,
+    agent_id: &str,
+) -> Result<InstalledAcpBinary, String> {
+    let progress = InstallProgress::from_app(app, &format!("acp:{agent_id}"));
+    install_binary_with_sink(progress, global_proxy, agent_id).await
+}
+
+/// Same as [`install_binary`], but reports progress to
+/// `on_progress(message, percent)` instead of the Tauri webview event. Used by
+/// the Rune facade, which has no `AppHandle`.
+pub async fn install_binary_with_progress(
+    global_proxy: Option<&str>,
+    agent_id: &str,
+    on_progress: impl FnMut(String, f32) + Send + 'static,
+) -> Result<InstalledAcpBinary, String> {
+    install_binary_with_sink(InstallProgress::from_callback(on_progress), global_proxy, agent_id)
+        .await
+}
+
+async fn install_binary_with_sink(
+    mut progress: InstallProgress,
     global_proxy: Option<&str>,
     agent_id: &str,
 ) -> Result<InstalledAcpBinary, String> {
@@ -321,7 +330,7 @@ pub async fn install_binary(
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    emit_acp_progress(app, &agent_id, "downloading", 5.0, &format!("Downloading {} v{}...", agent.name, version));
+    progress.report("downloading", 5.0, &format!("Downloading {} v{}...", agent.name, version));
 
     let client = build_client(global_proxy, Some(std::time::Duration::from_secs(600)), None)?;
     let resp = client
@@ -351,9 +360,7 @@ pub async fn install_binary(
             let pct = ((downloaded as f64 / total as f64) * 75.0).min(75.0);
             if pct - last_pct >= 4.0 {
                 last_pct = pct;
-                emit_acp_progress(
-                    app,
-                    &agent_id,
+                progress.report(
                     "downloading",
                     pct,
                     &format!("Downloaded {:.1} MB...", downloaded as f64 / 1_048_576.0),
@@ -371,7 +378,7 @@ pub async fn install_binary(
         }
     }
 
-    emit_acp_progress(app, &agent_id, "extracting", 85.0, "Extracting...");
+    progress.report("extracting", 85.0, "Extracting...");
     let extract_dir = staging.join("extracted");
     fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
 
@@ -456,7 +463,7 @@ pub async fn install_binary(
     }
 
     let _ = fs::remove_dir_all(&staging);
-    emit_acp_progress(app, &agent_id, "done", 100.0, "Installed");
+    progress.report("done", 100.0, "Installed");
     Ok(InstalledAcpBinary {
         command: final_exe.to_string_lossy().to_string(),
         args,

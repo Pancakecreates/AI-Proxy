@@ -46,8 +46,14 @@ pub static LOGS: Icon = Icon {
 
 pub static SETTINGS: Icon = Icon {
     name: "ai-proxy-settings",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 2V3.6M8 12.4V14M2 8H3.6M12.4 8H14M3.76 3.76L4.89 4.89M11.11 11.11L12.24 12.24M3.76 12.24L4.89 11.11M11.11 4.89L12.24 3.76" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.7"/>"#,
+};
+
+pub static CHEVRON_DOWN: Icon = Icon {
+    name: "ai-proxy-chevron-down",
+    view: 24.0,
+    body: r#"<path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static PLAY: Icon = Icon {
@@ -131,7 +137,7 @@ pub static CLOSE: Icon = Icon {
 pub static SEND: Icon = Icon {
     name: "ai-proxy-send",
     view: 16.0,
-    body: r#"<path d="M2.5 8L13.5 3L10.5 13L7.8 9.2L2.5 8Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+    body: r#"<path d="M8 13V3.5M3.8 7.7L8 3.5L12.2 7.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static PLUS: Icon = Icon {
@@ -378,6 +384,36 @@ pub(crate) fn brand_badge(p: Paint, hints: &[&str], size: f32) -> El {
                 .a11y_hidden(),
         )
 }
+
+pub static FILE: Icon = Icon {
+    name: "ai-proxy-file",
+    view: 16.0,
+    body: r#"<path d="M4 2.5H9.5L12.5 5.5V13.5H4Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9.5 2.5V5.5H12.5M6 8.5H10.5M6 11H9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#,
+};
+
+pub static FILES: Icon = Icon {
+    name: "ai-proxy-files",
+    view: 16.0,
+    body: r#"<path d="M5.5 4.5V2.5H10L13 5.5V11.5H11" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><rect x="3" y="4.5" width="8.5" height="9" rx="1" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+
+pub static FOLDER: Icon = Icon {
+    name: "ai-proxy-folder",
+    view: 16.0,
+    body: r#"<path d="M2.5 4.5A1 1 0 0 1 3.5 3.5H6.5L8 5H12.5A1 1 0 0 1 13.5 6V11.5A1 1 0 0 1 12.5 12.5H3.5A1 1 0 0 1 2.5 11.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+};
+
+pub static PENCIL: Icon = Icon {
+    name: "ai-proxy-pencil",
+    view: 16.0,
+    body: r#"<path d="M3 13L3.5 10L10.5 3L13 5.5L6 12.5L3 13Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 4.5L11.5 7" stroke="currentColor" stroke-width="1.3"/>"#,
+};
+
+pub static EXPORT: Icon = Icon {
+    name: "ai-proxy-export",
+    view: 16.0,
+    body: r#"<path d="M8 2.5V10M5 7.5L8 10.5L11 7.5M3 12.5H13" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 pub static LOGO_MARK: Icon = Icon {
     name: "ai-proxy-logo-mark",

@@ -150,6 +150,17 @@ pub(crate) fn short_time(raw: &str) -> String {
     }
 }
 
+/// Local date and time in the user-friendly form `dd.mm.yyyy hh:mm`.
+pub(crate) fn local_datetime(raw: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%d.%m.%Y %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| raw.replace('T', " "))
+}
+
 pub(crate) fn plural_ru<'a>(n: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
     let mod100 = n % 100;
     let mod10 = n % 10;

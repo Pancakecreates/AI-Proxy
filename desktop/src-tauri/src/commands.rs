@@ -316,35 +316,67 @@ pub async fn save_settings(
     // Reapply the current address; if there is no longer any way to proxy —
     // restore the original settings.
     #[cfg(target_os = "windows")]
-    {
-        let sys = crate::sysproxy::get_state(&app);
-        if sys.applied_by_us && sys.enabled {
-            let fp = state.forward_proxy.lock().await;
-            let router_alive = fp.shutdown_tx.is_some() && new_settings.router_proxy_enabled;
-            drop(fp);
-            let effective = if router_alive {
-                Some(format!("http://127.0.0.1:{}", new_settings.router_proxy_port))
-            } else {
-                new_settings
-                    .proxy_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|u| !u.is_empty())
-                    .map(str::to_string)
-            };
-            match effective {
-                Some(url) => {
-                    let _ = crate::sysproxy::apply(&app, &url);
-                }
-                None => {
-                    let _ = crate::sysproxy::restore(&app);
-                }
-            }
-        }
-    }
+    reapply_system_proxy_after_settings(&state, &new_settings, SystemProxyScope::App(&app)).await;
 
     let _ = app.emit("settings-updated", &new_settings);
     Ok(new_settings)
+}
+
+/// Which system-proxy entry points to use after settings were saved: the
+/// Tauri command goes through the app-scoped backup file, the Rune facade has
+/// no `AppHandle` and uses the headless helpers.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+pub enum SystemProxyScope<'a> {
+    App(&'a AppHandle),
+    Headless,
+}
+
+/// Keeps WinINET pointed at a living listener after settings changed: when the
+/// system proxy is managed by us, reapply the current effective address (local
+/// router or configured upstream) or restore the user's original settings when
+/// there is nothing left to proxy through. Shared by the Tauri `save_settings`
+/// command and `Facade::save_settings`.
+#[cfg(target_os = "windows")]
+pub async fn reapply_system_proxy_after_settings(
+    state: &AppState,
+    new_settings: &AppSettings,
+    scope: SystemProxyScope<'_>,
+) {
+    let sys = match scope {
+        SystemProxyScope::App(app) => crate::sysproxy::get_state(app),
+        SystemProxyScope::Headless => crate::sysproxy::get_state_headless(),
+    };
+    if !(sys.applied_by_us && sys.enabled) {
+        return;
+    }
+    let fp = state.forward_proxy.lock().await;
+    let router_alive = fp.shutdown_tx.is_some() && new_settings.router_proxy_enabled;
+    drop(fp);
+    let effective = if router_alive {
+        Some(format!("http://127.0.0.1:{}", new_settings.router_proxy_port))
+    } else {
+        new_settings
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string)
+    };
+    match (scope, effective) {
+        (SystemProxyScope::App(app), Some(url)) => {
+            let _ = crate::sysproxy::apply(app, &url);
+        }
+        (SystemProxyScope::App(app), None) => {
+            let _ = crate::sysproxy::restore(app);
+        }
+        (SystemProxyScope::Headless, Some(url)) => {
+            let _ = crate::sysproxy::apply_headless(&url);
+        }
+        (SystemProxyScope::Headless, None) => {
+            let _ = crate::sysproxy::restore_headless();
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -441,6 +473,323 @@ fn merge_opencode_jsonc(existing: &str, base_url: &str, token: &str) -> Result<S
         serde_json::json!({ "format": "openrouter" }),
     );
     serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
+}
+
+/// Presence of AI Proxy settings in a client config file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayConfigState {
+    /// No config file exists yet.
+    Missing,
+    /// The file exists, but has no AI Proxy provider.
+    OtherOnly,
+    /// The file contains the AI Proxy provider.
+    Installed,
+}
+
+const AIPROXY_PROVIDER: &str = "aiproxy";
+
+fn opencode_config_dir(home: &Path) -> std::path::PathBuf {
+    home.join(".config").join("opencode")
+}
+
+fn gateway_paths(home: &Path, gateway: &str) -> Vec<std::path::PathBuf> {
+    match gateway {
+        "claude" => vec![home.join(".claude").join("settings.json")],
+        "codex" => vec![home.join(".codex").join("config.toml")],
+        "opencode" => {
+            let dir = opencode_config_dir(home);
+            vec![dir.join("opencode.jsonc"), dir.join("opencode.json")]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a JSON value still carries user data (ignores `$schema` and empty containers).
+fn json_has_content(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
+        serde_json::Value::String(s) => !s.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().any(json_has_content),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .any(|(key, item)| key != "$schema" && json_has_content(item)),
+    }
+}
+
+/// OpenCode config layout: 1 = legacy `provider`, 2 = `providers`, 0 = neither yet.
+fn opencode_doc_version(doc: &serde_json::Value) -> u8 {
+    if doc.get("providers").and_then(|v| v.as_object()).is_some() {
+        2
+    } else if doc.get("provider").and_then(|v| v.as_object()).is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+fn opencode_doc_has_aiproxy(doc: &serde_json::Value) -> bool {
+    doc.get("providers")
+        .and_then(|p| p.get(AIPROXY_PROVIDER))
+        .is_some()
+        || doc.get("provider")
+            .and_then(|p| p.get(AIPROXY_PROVIDER))
+            .is_some()
+}
+
+fn codex_doc_has_aiproxy(raw: &str) -> bool {
+    raw.parse::<toml_edit::DocumentMut>()
+        .ok()
+        .and_then(|doc| {
+            doc.get("model_providers")
+                .and_then(|p| p.get(AIPROXY_PROVIDER))
+                .map(|_| ())
+        })
+        .is_some()
+}
+
+fn claude_doc_has_aiproxy(raw: &str) -> bool {
+    json5::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|doc| {
+            let env = doc.get("env")?;
+            (env.get("ANTHROPIC_AUTH_TOKEN").is_some()
+                || env.get("ANTHROPIC_BASE_URL").is_some())
+                .then_some(())
+        })
+        .is_some()
+}
+
+/// Checks whether the client config for `claude`, `codex` or `opencode` exists and
+/// already contains the AI Proxy provider.
+pub fn gateway_config_state_for(home: &Path, gateway: &str) -> GatewayConfigState {
+    let paths = gateway_paths(home, gateway);
+    let mut any_exists = false;
+    for path in &paths {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        any_exists = true;
+        let installed = match gateway {
+            "claude" => claude_doc_has_aiproxy(&raw),
+            "codex" => codex_doc_has_aiproxy(&raw),
+            "opencode" => json5::from_str::<serde_json::Value>(&raw)
+                .map(|doc| opencode_doc_has_aiproxy(&doc))
+                .unwrap_or(false),
+            _ => false,
+        };
+        if installed {
+            return GatewayConfigState::Installed;
+        }
+    }
+    if any_exists {
+        GatewayConfigState::OtherOnly
+    } else {
+        GatewayConfigState::Missing
+    }
+}
+
+/// Installed OpenCode major version (`1` or `2`), when the CLI answers `--version`.
+fn opencode_installed_major(settings: &AppSettings) -> Option<u32> {
+    let exe = resolve_provider_exe(settings, "opencode")?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--version");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.split_whitespace().next()?;
+    first
+        .trim_start_matches('v')
+        .split('.')
+        .next()?
+        .parse::<u32>()
+        .ok()
+}
+
+/// Merges the AI Proxy provider into a legacy OpenCode config (v1, top-level `provider`).
+/// Existing providers and models are preserved; our models are added when missing.
+fn merge_opencode_v1_jsonc(
+    existing: &str,
+    base_url: &str,
+    token: &str,
+    models: &[(String, String)],
+) -> Result<String, String> {
+    let mut doc: serde_json::Value = if existing.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        json5::from_str(existing).map_err(|e| format!("OpenCode config could not be parsed: {e}"))?
+    };
+    let root = doc
+        .as_object_mut()
+        .ok_or("OpenCode config must contain a JSON object")?;
+    if !root.contains_key("provider") {
+        root.insert("provider".to_string(), serde_json::json!({}));
+    }
+    let providers = root
+        .get_mut("provider")
+        .and_then(|v| v.as_object_mut())
+        .ok_or("The provider key in the OpenCode config must be an object")?;
+    let provider = providers
+        .entry("aiproxy".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let provider = provider
+        .as_object_mut()
+        .ok_or("provider.aiproxy in the OpenCode config must be an object")?;
+    provider
+        .entry("name".to_string())
+        .or_insert_with(|| serde_json::json!("AI Proxy (local)"));
+    provider.insert(
+        "npm".to_string(),
+        serde_json::json!("@ai-sdk/openai-compatible"),
+    );
+    let options = provider
+        .entry("options".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let options = options
+        .as_object_mut()
+        .ok_or("provider.aiproxy.options must be an object")?;
+    options.insert("baseURL".to_string(), serde_json::json!(base_url));
+    options.insert("apiKey".to_string(), serde_json::json!(token));
+    let model_map = provider
+        .entry("models".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let model_map = model_map
+        .as_object_mut()
+        .ok_or("provider.aiproxy.models must be an object")?;
+    for (id, display) in models {
+        model_map
+            .entry(id.clone())
+            .or_insert_with(|| serde_json::json!({ "name": display }));
+    }
+    serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
+}
+
+/// Removes AI Proxy from a JSON map key (`providers` or `provider`) and drops the key
+/// when it becomes empty. Returns `true` when our provider was present.
+fn strip_aiproxy_from_map(root: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> bool {
+    let (removed, empty) = match root.get_mut(key).and_then(|v| v.as_object_mut()) {
+        Some(map) => {
+            let removed = map.remove(AIPROXY_PROVIDER).is_some();
+            (removed, map.is_empty())
+        }
+        None => (false, false),
+    };
+    if removed && empty {
+        root.remove(key);
+    }
+    removed
+}
+
+/// Removes AI Proxy entries from a client config. Other providers and settings stay;
+/// when nothing else is left the file itself is deleted.
+///
+/// Returns the config path, or an error when AI Proxy settings were not found.
+pub fn remove_gateway_config_for(home: &Path, gateway: &str) -> Result<String, String> {
+    for path in gateway_paths(home, gateway) {
+        if !path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        match gateway {
+            "claude" => {
+                let mut doc: serde_json::Value = if raw.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    json5::from_str(&raw)
+                        .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?
+                };
+                let root = doc
+                    .as_object_mut()
+                    .ok_or_else(|| format!("{} must contain a JSON object", path.display()))?;
+                let mut removed = false;
+                let mut env_empty = false;
+                if let Some(env) = root.get_mut("env").and_then(|e| e.as_object_mut()) {
+                    removed = env.remove("ANTHROPIC_BASE_URL").is_some();
+                    removed |= env.remove("ANTHROPIC_AUTH_TOKEN").is_some();
+                    env_empty = env.is_empty();
+                }
+                if !removed {
+                    return Err(format!(
+                        "AI Proxy settings were not found in {}",
+                        path.display()
+                    ));
+                }
+                if env_empty {
+                    root.remove("env");
+                }
+                if json_has_content(&doc) {
+                    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, format!("{text}\n")).map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                }
+                return Ok(path.to_string_lossy().to_string());
+            }
+            "codex" => {
+                if !codex_doc_has_aiproxy(&raw) {
+                    continue;
+                }
+                let mut doc: toml_edit::DocumentMut = raw
+                    .parse()
+                    .map_err(|e| format!("{} is not valid TOML: {e}", path.display()))?;
+                let providers_empty = match doc
+                    .get_mut("model_providers")
+                    .and_then(|p| p.as_table_mut())
+                {
+                    Some(providers) => {
+                        providers.remove(AIPROXY_PROVIDER);
+                        providers.is_empty()
+                    }
+                    None => false,
+                };
+                if providers_empty {
+                    doc.remove("model_providers");
+                }
+                let ours_selected = doc
+                    .get("model_provider")
+                    .and_then(|v| v.as_str())
+                    == Some(AIPROXY_PROVIDER);
+                if ours_selected {
+                    doc.remove("model_provider");
+                    doc.remove("model");
+                }
+                if doc.as_table().is_empty() {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())?;
+                }
+                return Ok(path.to_string_lossy().to_string());
+            }
+            "opencode" => {
+                let Ok(mut doc) = json5::from_str::<serde_json::Value>(&raw) else {
+                    continue;
+                };
+                let Some(root) = doc.as_object_mut() else {
+                    continue;
+                };
+                let removed = strip_aiproxy_from_map(root, "providers")
+                    | strip_aiproxy_from_map(root, "provider");
+                if !removed {
+                    continue;
+                }
+                if json_has_content(&doc) {
+                    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, format!("{text}\n")).map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                }
+                return Ok(path.to_string_lossy().to_string());
+            }
+            other => return Err(format!("Unknown gateway «{other}»")),
+        }
+    }
+    Err(format!(
+        "AI Proxy settings were not found in the {gateway} config"
+    ))
 }
 
 fn gateway_host(host: &str) -> &str {
@@ -558,20 +907,76 @@ pub(crate) async fn write_gateway_config_for(
             Ok(path.to_string_lossy().to_string())
         }
         "opencode" => {
-            let dir = home.join(".config").join("opencode");
-            let path = dir.join("opencode.jsonc");
+            let dir = opencode_config_dir(&home);
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            let existing_path = gateway_paths(&home, "opencode")
+                .into_iter()
+                .find(|p| p.is_file());
+            let existing = existing_path
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default();
+            let existing_doc: serde_json::Value = if existing.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                json5::from_str(&existing).map_err(|e| {
+                    let shown = existing_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "opencode config".to_string());
+                    format!("{shown}: OpenCode config could not be parsed: {e}")
+                })?
+            };
+            let mut version = opencode_doc_version(&existing_doc);
+            if version == 0 {
+                version = if opencode_installed_major(&s) == Some(1) {
+                    1
+                } else {
+                    2
+                };
+            }
+            let path = match existing_path {
+                Some(path) => path,
+                None => dir.join(if version == 1 {
+                    "opencode.json"
+                } else {
+                    "opencode.jsonc"
+                }),
+            };
             let port = if s.openai_port != s.anthropic_port {
                 s.openai_port
             } else {
                 s.anthropic_port
             };
-            let text = merge_opencode_jsonc(&existing, &format!("http://{host}:{port}/v1"), &token)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let base_url = format!("http://{host}:{port}/v1");
+            let text = if version == 1 {
+                let models: Vec<(String, String)> = state
+                    .router
+                    .cached_models()
+                    .await
+                    .into_iter()
+                    .filter(|m| !crate::router::is_model_disabled(&s, m))
+                    .map(|m| {
+                        let name = if m.display_name.trim().is_empty() {
+                            m.gateway_id.clone()
+                        } else {
+                            m.display_name.clone()
+                        };
+                        (m.gateway_id, name)
+                    })
+                    .collect();
+                merge_opencode_v1_jsonc(&existing, &base_url, &token, &models)
+            } else {
+                merge_opencode_jsonc(&existing, &base_url, &token)
+            }
+            .map_err(|e| format!("{}: {e}", path.display()))?;
             if path.exists() {
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("opencode.jsonc");
                 let backup = dir.join(format!(
-                    "opencode.jsonc.bak-aiproxy-{}",
+                    "{file_name}.bak-aiproxy-{}",
                     chrono::Local::now().format("%Y%m%d-%H%M%S")
                 ));
                 let _ = std::fs::copy(&path, backup);
@@ -610,14 +1015,30 @@ pub async fn migrate_legacy_openbot_data(
     state: &Arc<AppState>,
     app: &AppHandle,
 ) -> Result<(), String> {
+    if let Some(settings) = migrate_legacy_openbot_data_state(state).await? {
+        let _ = app.emit("settings-updated", &settings);
+        let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
+    }
+    Ok(())
+}
+
+/// Same migration as [`migrate_legacy_openbot_data`], but without a Tauri
+/// `AppHandle`: the Rune facade has no webview to notify with events.
+pub async fn migrate_legacy_openbot_data_headless(state: &Arc<AppState>) -> Result<(), String> {
+    migrate_legacy_openbot_data_state(state).await.map(|_| ())
+}
+
+async fn migrate_legacy_openbot_data_state(
+    state: &Arc<AppState>,
+) -> Result<Option<AppSettings>, String> {
     let legacy = crate::discovery::legacy_openbot_data_dir();
     let dest = crate::discovery::ai_proxy_data_dir();
     if !legacy.is_dir() {
-        return Ok(());
+        return Ok(None);
     }
     let marker = dest.join(".legacy-openbot-migrated");
     if marker.exists() {
-        return Ok(());
+        return Ok(None);
     }
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
 
@@ -678,10 +1099,10 @@ pub async fn migrate_legacy_openbot_data(
         state.db.save_settings(&s)?;
         *state.settings.write().await = s.clone();
         state.router.rebuild_backends().await;
-        let _ = app.emit("settings-updated", &s);
-        let _ = app.emit("proxy-status-updated", &state.runtime_status().await);
+        Ok(Some(s))
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -3075,5 +3496,124 @@ mod tests {
         let doc: serde_json::Value = serde_json::from_str(&fresh).unwrap();
         assert_eq!(doc["providers"]["aiproxy"]["settings"]["apiKey"], "aipx_x");
         assert!(merge_opencode_jsonc("[1,2]", "u", "t").is_err());
+    }
+
+    #[test]
+    fn gateway_configs_add_and_remove_only_our_entries() {
+        let dir = std::env::temp_dir().join(format!("aipx-gw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::create_dir_all(dir.join(".codex")).unwrap();
+        std::fs::create_dir_all(dir.join(".config").join("opencode")).unwrap();
+
+        // Codex: missing -> other only -> installed -> removal keeps other providers.
+        assert_eq!(
+            gateway_config_state_for(&dir, "codex"),
+            GatewayConfigState::Missing
+        );
+        let codex = dir.join(".codex").join("config.toml");
+        std::fs::write(
+            &codex,
+            "model_provider = \"other\"\n\n[model_providers.other]\nname = \"Other\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            gateway_config_state_for(&dir, "codex"),
+            GatewayConfigState::OtherOnly
+        );
+        std::fs::write(
+            &codex,
+            "model_provider = \"aiproxy\"\nmodel = \"flex\"\n\n[model_providers.aiproxy]\nname = \"AI Proxy\"\n\n[model_providers.other]\nname = \"Other\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            gateway_config_state_for(&dir, "codex"),
+            GatewayConfigState::Installed
+        );
+        remove_gateway_config_for(&dir, "codex").unwrap();
+        let left = std::fs::read_to_string(&codex).unwrap();
+        assert!(left.contains("[model_providers.other]"));
+        assert!(!left.contains("aiproxy"));
+        assert_eq!(
+            gateway_config_state_for(&dir, "codex"),
+            GatewayConfigState::OtherOnly
+        );
+        // Only our provider: the file is deleted.
+        std::fs::write(
+            &codex,
+            "model_provider = \"aiproxy\"\nmodel = \"flex\"\n\n[model_providers.aiproxy]\nname = \"AI Proxy\"\n",
+        )
+        .unwrap();
+        remove_gateway_config_for(&dir, "codex").unwrap();
+        assert!(!codex.exists());
+
+        // Claude: other env keys and settings stay; file goes when nothing is left.
+        let claude = dir.join(".claude").join("settings.json");
+        std::fs::write(
+            &claude,
+            r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"t","FOO":"bar"},"theme":"dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            gateway_config_state_for(&dir, "claude"),
+            GatewayConfigState::Installed
+        );
+        remove_gateway_config_for(&dir, "claude").unwrap();
+        let left = std::fs::read_to_string(&claude).unwrap();
+        assert!(left.contains("FOO") && left.contains("theme") && !left.contains("ANTHROPIC"));
+        std::fs::write(
+            &claude,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787","ANTHROPIC_AUTH_TOKEN":"t"}}"#,
+        )
+        .unwrap();
+        remove_gateway_config_for(&dir, "claude").unwrap();
+        assert!(!claude.exists());
+
+        // OpenCode v1: merge preserves other providers and adds our models.
+        let v1_existing = r#"{"provider":{"ollama":{"name":"Ollama","models":{"qwen":{}}}}}"#;
+        let merged = merge_opencode_v1_jsonc(
+            v1_existing,
+            "http://127.0.0.1:8788/v1",
+            "tok",
+            &[("flex".into(), "AI Proxy Flex".into())],
+        )
+        .unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(doc["provider"]["ollama"]["name"], "Ollama");
+        assert_eq!(doc["provider"]["aiproxy"]["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(doc["provider"]["aiproxy"]["options"]["apiKey"], "tok");
+        assert_eq!(
+            doc["provider"]["aiproxy"]["models"]["flex"]["name"],
+            "AI Proxy Flex"
+        );
+        let open_dir = dir.join(".config").join("opencode");
+        let v1 = open_dir.join("opencode.json");
+        std::fs::write(&v1, merged).unwrap();
+        assert_eq!(
+            gateway_config_state_for(&dir, "opencode"),
+            GatewayConfigState::Installed
+        );
+        remove_gateway_config_for(&dir, "opencode").unwrap();
+        let left = std::fs::read_to_string(&v1).unwrap();
+        assert!(left.contains("ollama") && !left.contains("aiproxy"));
+
+        // OpenCode v2 with only our provider: the file is deleted.
+        std::fs::remove_file(&v1).unwrap();
+        let v2 = open_dir.join("opencode.jsonc");
+        std::fs::write(
+            &v2,
+            r#"{"$schema":"https://opencode.ai/config.json","providers":{"aiproxy":{"name":"AI Proxy"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            gateway_config_state_for(&dir, "opencode"),
+            GatewayConfigState::Installed
+        );
+        remove_gateway_config_for(&dir, "opencode").unwrap();
+        assert!(!v2.exists());
+        assert_eq!(
+            gateway_config_state_for(&dir, "opencode"),
+            GatewayConfigState::Missing
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

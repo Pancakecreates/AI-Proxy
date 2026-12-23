@@ -4,7 +4,8 @@ use rune::tok::{radius, type_};
 use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, text, text_input};
 
 use crate::common::{
-    Btn, badge, button_with_icon, message_line, page_header, page_scroll, panel, toggle,
+    Btn, badge, button_with_icon, message_line, page_header, page_scroll, panel, select_menu,
+    select_trigger, toggle,
 };
 use crate::icons::brand_badge;
 use crate::state::{
@@ -54,15 +55,15 @@ fn small_button(
         .role("button")
         .label(label.clone())
         .focusable(true)
-        .h(24.0)
-        .px(7.0)
+        .h(30.0)
+        .px(8.0)
         .gap(4.0)
         .center_y()
         .radius(radius::SM)
         .fill(p.subtle)
         .hover(p.hover)
         .on_press(on_press)
-        .child(icon(ic, 11.0).color(p.muted).a11y_hidden())
+        .child(icon(ic, 12.0).color(p.muted).a11y_hidden())
         .child(
             text(label)
                 .font(type_::LABEL)
@@ -153,94 +154,53 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .color(p.text)
         .grow(1.0)
         .min_w(220.0)
-        .h(34.0)
-        .padding(9.0)
+        .h(30.0)
+        .padding(8.0)
         .radius(radius::MD)
         .fill(p.subtle)
-        .border(p.hair, p.border)
         .on_edit(|s: &mut State| &mut s.model_search);
 
-    let mut chips = row().key("models-filters").flex_wrap().gap(6.0).center_y();
-    let all_selected = s.model_backend_filter == "all";
-    chips = chips.child(
-        el()
-            .key("models-filter-all")
-            .role("button")
-            .label(crate::i18n::tr(p, "Все провайдеры"))
-            .checked(all_selected)
-            .focusable(true)
-            .h(26.0)
-            .px(9.0)
-            .center_y()
-            .radius(radius::SM)
-            .fill(if all_selected { p.accent_soft } else { p.subtle })
-            .border(p.hair, if all_selected { p.accent.alpha(0.45) } else { p.border })
-            .hover(p.hover)
-            .on_press(|s: &mut State| s.model_backend_filter = "all".to_string())
-            .child(
-                text(if p.lang == crate::i18n::Lang::En {
-                    format!("All · {}", s.models.len())
-                } else {
-                    format!("Все · {}", s.models.len())
-                })
-                    .font(type_::LABEL)
-                    .color(if all_selected { p.accent } else { p.muted }),
-            ),
-    );
-    for (key, label) in &providers {
-        let selected = s.model_backend_filter == *key;
-        let key_str = key.to_string();
-        chips = chips.child(
-            el()
-                .key(format!("models-filter-{key}"))
-                .role("button")
-                .label(match p.lang {
-                    crate::i18n::Lang::En => format!("Provider {label}"),
-                    crate::i18n::Lang::Ru => format!("Провайдер {label}"),
-                })
-                .checked(selected)
-                .focusable(true)
-                .h(26.0)
-                .px(9.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(if selected { p.accent_soft } else { p.subtle })
-                .border(p.hair, if selected { p.accent.alpha(0.45) } else { p.border })
-                .hover(p.hover)
-                .on_press(move |s: &mut State| s.model_backend_filter = key_str.clone())
-                .child(
-                    text((*label).to_string())
-                        .font(type_::LABEL)
-                        .color(if selected { p.accent } else { p.muted }),
-                ),
-        );
-    }
-
-    let filter_panel = panel(p)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .flex_wrap()
-                .child(search)
-                .child(chips),
-        )
-        .child(
-            text(if s.warming_up || s.busy.models {
-                if p.lang == crate::i18n::Lang::En {
-                    "Loading and warming up backends…"
-                } else {
-                    "Загрузка и прогрев бэкендов…"
-                }
-            } else if p.lang == crate::i18n::Lang::En {
-                "Search and filters apply instantly; disabled models are hidden from the proxy API."
+    let filter_options = backend_filter_options(p, s);
+    let current_filter = filter_options
+        .iter()
+        .find(|(key, _)| key == &s.model_backend_filter)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| {
+            if p.lang == crate::i18n::Lang::En {
+                "All providers".to_string()
             } else {
-                "Поиск и фильтр применяются сразу; выключенные модели скрываются из API прокси."
+                "Все провайдеры".to_string()
+            }
+        });
+    let filter_title = crate::i18n::tr(p, "Провайдер").into_owned();
+    let filter_select = select_trigger(
+        p,
+        s,
+        "models-backend-select",
+        &filter_title,
+        current_filter,
+        230.0,
+    );
+
+    let mut filter_panel = panel(p).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(search)
+            .child(filter_select),
+    );
+    if s.warming_up || s.busy.models {
+        filter_panel = filter_panel.child(
+            text(if p.lang == crate::i18n::Lang::En {
+                "Loading and warming up backends…"
+            } else {
+                "Загрузка и прогрев бэкендов…"
             })
             .font(type_::LABEL)
             .color(p.faint),
         );
+    }
 
     let mut page = page_scroll(p).child(header).child(filter_panel);
 
@@ -354,8 +314,8 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .role("button")
                 .label(crate::i18n::tr(p, "Скопировать ID для OpenAI и Codex"))
                 .focusable(true)
-                .h(22.0)
-                .px(5.0)
+                .h(26.0)
+                .px(6.0)
                 .gap(4.0)
                 .center_y()
                 .radius(radius::SM)
@@ -398,8 +358,8 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                                 .role("button")
                                 .label(crate::i18n::tr(p, "Скопировать ID для Claude Code"))
                                 .focusable(true)
-                                .h(22.0)
-                                .px(5.0)
+                                .h(26.0)
+                                .px(6.0)
                                 .center_y()
                                 .radius(radius::SM)
                                 .hover(p.hover)
@@ -524,4 +484,46 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     .color(p.faint),
             ),
     )
+}
+
+fn backend_filter_options(p: Paint, s: &State) -> Vec<(String, String)> {
+    let mut options = vec![(
+        "all".to_string(),
+        if p.lang == crate::i18n::Lang::En {
+            format!("All providers · {}", s.models.len())
+        } else {
+            format!("Все провайдеры · {}", s.models.len())
+        },
+    )];
+    for m in &s.models {
+        if !options.iter().any(|(key, _)| key == &m.backend_key) {
+            options.push((m.backend_key.clone(), m.backend_label.clone()));
+        }
+    }
+    options
+}
+
+/// Root-level dropdown list for the Models provider filter select.
+pub(crate) fn select_overlay(p: Paint, s: &State) -> Vec<El> {
+    if s.open_select.as_deref() != Some("models-backend-select") {
+        return Vec::new();
+    }
+    let menu = select_menu(
+        p,
+        "models-backend-select",
+        "models-backend-select-menu",
+        240.0,
+        backend_filter_options(p, s),
+        &s.model_backend_filter,
+        std::rc::Rc::new(|s: &mut State, value: &str| {
+            s.model_backend_filter = value.to_string();
+        }),
+    );
+    let scrim = el()
+        .key("models-select-scrim")
+        .w_full()
+        .h_full()
+        .anchored_backdrop("models-backend-select")
+        .on_press(|s: &mut State| s.open_select = None);
+    vec![scrim, menu]
 }

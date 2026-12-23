@@ -1,7 +1,7 @@
 //! Shared Rune building blocks styled with the AI-Proxy tokens.
 
 use rune::tok::{motion, radius, type_};
-use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::i18n::{tr, tr_message};
 use crate::state::{State, check_updates, download_update, install_update};
@@ -18,19 +18,18 @@ pub(crate) enum Btn {
 pub(crate) fn panel(p: Paint) -> El {
     col()
         .w_full()
-        .padding(if p.compact { 12.0 } else { 16.0 })
-        .gap(if p.compact { 8.0 } else { 12.0 })
+        .padding(if p.compact { 10.0 } else { 12.0 })
+        .gap(if p.compact { 6.0 } else { 8.0 })
         .fill(card_fill(p))
         .radius(8.0)
-        .border(p.hair, p.border)
         .shadow(0.0, 4.0, p.shadow_soft)
 }
 
 pub(crate) fn page_scroll(p: Paint) -> El {
     let (px, pt, pb, gap) = if p.compact {
-        (18.0, 16.0, 22.0, 12.0)
+        (16.0, 12.0, 18.0, 8.0)
     } else {
-        (24.0, 22.0, 32.0, 18.0)
+        (20.0, 16.0, 24.0, 12.0)
     };
     col()
         .grow(1.0)
@@ -109,8 +108,8 @@ pub(crate) fn button_with_icon(
     let (fill, hover, fg) = match style {
         Btn::Primary => (p.accent, p.accent.alpha(0.90), p.accent_fg),
         Btn::Secondary => (p.subtle, p.hover, p.text),
-        Btn::Danger => (Color::TRANSPARENT, p.danger_soft, p.danger),
-        Btn::Ghost => (Color::TRANSPARENT, p.subtle, p.muted),
+        Btn::Danger => (p.danger_soft, p.danger.alpha(0.22), p.danger),
+        Btn::Ghost => (p.subtle, p.hover, p.muted),
     };
     let mut btn = el()
         .key(key)
@@ -137,25 +136,66 @@ pub(crate) fn button_with_icon(
     )
 }
 
-pub(crate) fn icon_button(
+/// Button that looks and behaves disabled (dimmed, not focusable). The press handler
+/// stays attached for callers whose actions already guard on busy flags; pass a no-op
+/// handler when there is nothing to run.
+pub(crate) fn disabled_button(
     p: Paint,
     key: &'static str,
-    label: &'static str,
-    ic: &'static Icon,
+    label: impl Into<String>,
+    style: Btn,
+    disabled: bool,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
+    let btn = button(p, key, label, style, on_press);
+    if disabled {
+        btn.disabled(true).opacity(0.45)
+    } else {
+        btn
+    }
+}
+
+/// Text/button that opens a URL with the OS default handler via `tx.open_url`.
+pub(crate) fn link_button(p: Paint, key: &'static str, label: &str, url: String) -> El {
     let label = tr(p, label).into_owned();
     el()
         .key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .focusable(true)
-        .size(26.0, 26.0)
-        .center()
-        .radius(5.0)
-        .hover(p.subtle)
-        .on_press(on_press)
-        .child(icon(ic, 12.0).color(p.faint).a11y_hidden())
+        .h(30.0)
+        .px(10.0)
+        .center_y()
+        .radius(6.0)
+        .fill(p.subtle)
+        .hover(p.hover)
+        .on_press(move |_s: &mut State, tx: &mut Tx| {
+            let _ = tx.open_url(&url);
+        })
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(p.text)
+                .a11y_hidden(),
+        )
+}
+
+/// Horizontal progress track with a proportional accent fill.
+pub(crate) fn progress_bar(p: Paint, key: &'static str, percent: f64) -> El {
+    let pct = (percent.clamp(0.0, 100.0) / 100.0) as f32;
+    row()
+        .key(key)
+        .w_full()
+        .h(6.0)
+        .radius(3.0)
+        .fill(p.hover)
+        .child(
+            el()
+                .grow((pct * 100.0).max(1.0))
+                .h_full()
+                .radius(3.0)
+                .fill(p.accent),
+        )
 }
 
 pub(crate) fn badge(_p: Paint, label: impl Into<String>, fg: Color, bg: Color) -> El {
@@ -227,10 +267,10 @@ pub(crate) fn toggle_row(
         .checked(on)
         .focusable(true)
         .w_full()
-        .min_h(50.0)
-        .px(14.0)
-        .py(8.0)
-        .gap(12.0)
+        .min_h(38.0)
+        .px(10.0)
+        .py(4.0)
+        .gap(10.0)
         .center_y()
         .justify_between()
         .radius(radius::MD)
@@ -251,14 +291,131 @@ pub(crate) fn setting_row(
     row()
         .key(key)
         .w_full()
-        .min_h(46.0)
-        .px(14.0)
-        .py(6.0)
-        .gap(12.0)
+        .min_h(36.0)
+        .px(10.0)
+        .py(3.0)
+        .gap(10.0)
         .center_y()
         .justify_between()
         .child(text(title).font(type_::BODY).color(p.text))
         .child(control)
+}
+
+/// Dropdown select trigger matching the React `Select` control: a subtle filled button
+/// showing the current value with a chevron. Pressing toggles [`State::open_select`].
+pub(crate) fn select_trigger(
+    p: Paint,
+    s: &State,
+    id: &str,
+    label: &str,
+    current: String,
+    width: f32,
+) -> El {
+    let open = s.open_select.as_deref() == Some(id);
+    let id_owned = id.to_string();
+    let id_toggle = id.to_string();
+    el()
+        .key(id)
+        .role("combobox")
+        .label(label.to_string())
+        .checked(open)
+        .focusable(true)
+        .h(30.0)
+        .w(width)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .radius(radius::MD)
+        .fill(p.subtle)
+        .hover(p.hover)
+        .on_press(move |s: &mut State| {
+            s.open_select = if s.open_select.as_deref() == Some(id_toggle.as_str()) {
+                None
+            } else {
+                Some(id_owned.clone())
+            };
+        })
+        .child(
+            text(current)
+                .font(type_::LABEL)
+                .color(p.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .a11y_hidden(),
+        )
+        .child(icon(&crate::icons::CHEVRON_DOWN, 12.0).color(p.faint).a11y_hidden())
+}
+
+/// Anchored dropdown list for the open select. Mount it at the root so it escapes the
+/// scrolling panel's clipping; `anchor` is the trigger's element key.
+pub(crate) fn select_menu(
+    p: Paint,
+    anchor: &str,
+    key: &str,
+    width: f32,
+    options: Vec<(String, String)>,
+    current: &str,
+    on_pick: std::rc::Rc<dyn Fn(&mut State, &str)>,
+) -> El {
+    let mut list = col()
+        .key(key)
+        .w(width.max(176.0))
+        .max_h(272.0)
+        .scroll(ScrollSpec::default())
+        .padding(4.0)
+        .gap(1.0)
+        .radius(radius::MD)
+        .fill(if p.dark {
+            Color::srgb(0x18181b)
+        } else {
+            Color::srgb(0xffffff)
+        })
+        .shadow(0.0, 10.0, p.shadow)
+        .anchored_fit(anchor, rune::Side::Bottom, rune::Align::Start, 4.0)
+        .anchored_round();
+    for (value, label) in options {
+        let selected = value == current;
+        let pick = std::rc::Rc::clone(&on_pick);
+        let value_for_press = value.clone();
+        let row_key = format!("{key}-{value}");
+        list = list.child(
+            row()
+                .key(row_key)
+                .role("option")
+                .label(label.clone())
+                .checked(selected)
+                .focusable(true)
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if selected { p.accent_soft } else { Color::TRANSPARENT })
+                .hover(p.hover)
+                .on_press(move |s: &mut State| {
+                    pick(s, &value_for_press);
+                    s.open_select = None;
+                })
+                .child(
+                    text(label)
+                        .font(type_::LABEL)
+                        .color(if selected { p.text } else { p.muted })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .children(selected.then(|| {
+                    icon(&crate::icons::CHECK, 12.0)
+                        .color(p.accent)
+                        .a11y_hidden()
+                })),
+        );
+    }
+    list
 }
 
 pub(crate) fn segmented(
@@ -308,7 +465,6 @@ pub(crate) fn segmented(
         .padding(pad)
         .radius(radius::MD)
         .fill(p.subtle)
-        .border(p.hair, p.border)
         .motion(motion::SNAPPY)
         .child(
             el()
@@ -368,7 +524,6 @@ pub(crate) fn stat_card(
 ) -> El {
     stat_cell(p, key, label, value, hint)
         .radius(radius::LG)
-        .border(p.hair, p.border)
         .shadow(0.0, 4.0, p.shadow_soft)
 }
 
@@ -411,11 +566,6 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
             Some("Проверка сборок на GitHub Releases"),
         ));
     let mut actions = row().gap(8.0).center_y();
-    if s.settings.receive_beta_updates {
-        actions = actions.child(badge(p, "Бета-канал", p.accent, p.accent_soft));
-    } else {
-        actions = actions.child(badge(p, "Стабильный канал", p.muted, p.subtle));
-    }
     let check_label = if s.busy.update_check {
         "Проверка…"
     } else {
@@ -429,6 +579,14 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
         Btn::Secondary,
         |s| check_updates(s),
     ));
+    if let Some(url) = s
+        .update_info
+        .as_ref()
+        .map(|info| info.release_url.trim().to_string())
+        .filter(|url| !url.is_empty())
+    {
+        actions = actions.child(link_button(p, "update-open-github", "Открыть на GitHub", url));
+    }
     head = head.child(actions);
 
     let mut body = panel(p).key("update-panel").child(head);
@@ -443,6 +601,79 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
         body = body.child(message_line(p, true, &msg).key("update-error"));
     }
 
+    // Progress of the background update download (mirrors SettingsView.tsx:358-375).
+    if let Some(dl) = &s.update_download {
+        if dl.downloading || dl.ready {
+            let caption = tr(
+                p,
+                if dl.ready {
+                    "Обновление скачано и готово к установке"
+                } else {
+                    "Скачивание обновления…"
+                },
+            )
+            .into_owned();
+            let percent = dl.percent.clamp(0.0, 100.0);
+            let progress = col()
+                .key("update-progress-block")
+                .w_full()
+                .gap(6.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .justify_between()
+                        .child(
+                            text(caption)
+                                .font(type_::LABEL)
+                                .color(p.muted)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .wrap(),
+                        )
+                        .child(
+                            text(format!("{:.0}%", percent.round()))
+                                .font(type_::MONO_CAPTION)
+                                .color(p.muted),
+                        ),
+                )
+                .child(progress_bar(p, "update-progress", percent));
+            body = body.child(progress);
+        }
+        if dl.ready {
+            let downloaded = if en {
+                format!(
+                    "Version v{} is downloaded. Press «Restart and update» — the app will install it and open again.",
+                    dl.version
+                )
+            } else {
+                format!(
+                    "Версия v{} скачана. Нажмите «Перезапустить и обновить» — приложение установит её и откроется заново.",
+                    dl.version
+                )
+            };
+            body = body.child(
+                text(downloaded)
+                    .key("update-downloaded-note")
+                    .font(type_::LABEL)
+                    .color(p.success)
+                    .wrap(),
+            );
+        }
+        if let Some(err) = dl.error.as_ref().filter(|e| !e.trim().is_empty()) {
+            body = body.child(message_line(p, true, err).key("update-download-error"));
+        } else if !dl.downloading && !dl.ready && !dl.message.trim().is_empty() {
+            body = body.child(
+                text(dl.message.clone())
+                    .key("update-download-note")
+                    .font(type_::LABEL)
+                    .color(p.muted)
+                    .wrap(),
+            );
+        }
+    }
+
     if let Some(info) = &s.update_info {
         if info.has_update {
             let mut block = col()
@@ -451,8 +682,7 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
                 .padding(14.0)
                 .gap(8.0)
                 .radius(radius::MD)
-                .fill(p.accent_soft)
-                .border(p.hair, p.accent.alpha(0.28));
+                .fill(p.accent_soft);
             let mut title_row = row().w_full().gap(8.0).center_y();
             title_row = title_row.child(
                 text(if en {
@@ -464,7 +694,9 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
                 .color(p.text),
             );
             if info.is_prerelease {
-                title_row = title_row.child(badge(p, "PRE-RELEASE", p.accent, p.dark_or_white(0.12)));
+                let prerelease_label = if en { "BETA" } else { "БЕТА" };
+                title_row = title_row
+                    .child(badge(p, prerelease_label, p.accent, p.dark_or_white(0.12)));
             }
             block = block.child(title_row);
             block = block.child(
@@ -488,31 +720,35 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
                 .update_download
                 .as_ref()
                 .is_some_and(|dl| dl.ready && dl.version == info.latest_version);
-            let mut buttons = row().gap(8.0).center_y();
+            let mut buttons = row().gap(8.0).center_y().flex_wrap();
             if ready {
                 let install_label = if s.busy.update_install {
                     "Установка…"
                 } else {
                     "Установить обновление"
                 };
-                buttons = buttons.child(button(
+                buttons = buttons.child(disabled_button(
                     p,
                     "update-install",
                     install_label,
                     Btn::Primary,
+                    s.busy.update_install,
                     |s| install_update(s),
                 ));
             } else {
-                let download_label = if s.busy.update_download {
+                let downloading = s.busy.update_download
+                    || s.update_download.as_ref().is_some_and(|dl| dl.downloading);
+                let download_label = if downloading {
                     "Скачивание…"
                 } else {
                     "Скачать обновление"
                 };
-                buttons = buttons.child(button(
+                buttons = buttons.child(disabled_button(
                     p,
                     "update-download",
                     download_label,
                     Btn::Primary,
+                    downloading,
                     |s| download_update(s),
                 ));
             }
@@ -539,9 +775,9 @@ pub(crate) fn update_panel(p: Paint, s: &State) -> El {
     }
 
     let channel_hint = if s.settings.receive_beta_updates {
-        "Включён приём бета-версий: предрелизы 1.0.0 предлагаются вместе со стабильными сборками."
+        "Включён приём бета-версий: бета-сборки предлагаются вместе со стабильными."
     } else {
-        "Получать бета-версии можно включить в Настройках — тогда приложение увидит предрелизы вроде 1.0.0-beta.1."
+        "Бета-версии можно включить в Настройках — тогда приложение покажет бета-сборки."
     };
     let channel_hint = tr(p, channel_hint);
     body.child(text(channel_hint.into_owned()).font(type_::LABEL).color(p.faint).wrap())
@@ -569,6 +805,5 @@ pub(crate) fn empty_state(p: Paint, message: &str) -> El {
         .py(14.0)
         .radius(radius::MD)
         .fill(p.subtle)
-        .border(p.hair, p.border)
         .child(text(message).font(type_::LABEL).color(p.faint).wrap())
 }

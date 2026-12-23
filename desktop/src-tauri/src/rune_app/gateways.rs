@@ -1,11 +1,14 @@
 //! Overview gateway cards: connection details and copyable client configs.
 
+use ai_proxy_desktop_lib::facade::GatewayConfigState;
 use rune::tok::type_;
 use rune::{El, TextStyle, col, el, icon, row, text};
 
-use crate::common::{Btn, button, message_line};
+use crate::common::{Btn, button, card_title, message_line, panel};
 use crate::icons::{CHECK, COPY, brand_badge};
-use crate::state::{State, regenerate_api_key_action, write_gateway_action};
+use crate::state::{
+    State, regenerate_api_key_action, remove_gateway_action, write_gateway_action,
+};
 use crate::theme::{Paint, card_fill, truncate_chars};
 
 struct GatewayCard {
@@ -13,16 +16,11 @@ struct GatewayCard {
     title: &'static str,
     subtitle: &'static str,
     active: bool,
-    url: String,
-    token: String,
-    preview_token: String,
     gateway: &'static str,
     file_label: String,
     preview: String,
     copy: String,
     model: Option<String>,
-    url_key: &'static str,
-    token_key: &'static str,
     config_key: &'static str,
     copy_key: &'static str,
     create_key: &'static str,
@@ -142,16 +140,11 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
         title: "Anthropic Gateway",
         subtitle: "Claude Desktop · Claude Code",
         active: running && s.settings.enable_anthropic,
-        url: anthropic_url.clone(),
-        token: token.clone(),
-        preview_token: preview_token.clone(),
         gateway: "claude",
         file_label: "~/.claude/settings.json · env".to_string(),
         preview: claude_snippet(&anthropic_url, &preview_token),
         copy: claude_snippet(&anthropic_url, &token),
         model: None,
-        url_key: "gw-claude-url",
-        token_key: "gw-claude-token",
         config_key: "gw-claude-config",
         copy_key: "gw-claude-copy",
         create_key: "gw-claude-create",
@@ -161,16 +154,11 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
         title: "OpenAI · Codex Gateway",
         subtitle: "/v1/chat/completions · /v1/responses",
         active: running && s.settings.enable_openai,
-        url: openai_url.clone(),
-        token: token.clone(),
-        preview_token: preview_token.clone(),
         gateway: "codex",
         file_label: "~/.codex/config.toml · [model_providers.aiproxy]".to_string(),
         preview: codex_snippet(&openai_url, &preview_token, codex_model.as_deref()),
         copy: codex_snippet(&openai_url, &token, codex_model.as_deref()),
         model: codex_model,
-        url_key: "gw-openai-url",
-        token_key: "gw-openai-token",
         config_key: "gw-openai-config",
         copy_key: "gw-openai-copy",
         create_key: "gw-codex-create",
@@ -180,16 +168,11 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
         title: "OpenCode",
         subtitle: "OpenCode через OpenAI API",
         active: running && s.settings.enable_openai,
-        url: openai_url.clone(),
-        token: token.clone(),
-        preview_token: preview_token.clone(),
         gateway: "opencode",
         file_label: "~/.config/opencode/opencode.jsonc · providers.aiproxy".to_string(),
         preview: opencode_snippet(&openai_url, &preview_token),
         copy: opencode_snippet(&openai_url, &token),
         model: None,
-        url_key: "gw-opencode-url",
-        token_key: "gw-opencode-token",
         config_key: "gw-opencode-config",
         copy_key: "gw-opencode-copy",
         create_key: "gw-opencode-create",
@@ -200,6 +183,26 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
     } else {
         "Перегенерировать токен"
     };
+    let token_copied = s.copied_link == Some("gw-main-token");
+    let token_for_copy = token.clone();
+    let token_copy_button = el()
+        .key("gw-main-token")
+        .role("button")
+        .label(crate::i18n::tr(p, "Скопировать токен").into_owned())
+        .focusable(true)
+        .size(30.0, 30.0)
+        .center()
+        .radius(5.0)
+        .hover(p.subtle)
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.copy(token_for_copy.clone());
+            s.copied_link = Some("gw-main-token");
+        })
+        .child(
+            icon(if token_copied { &CHECK } else { &COPY }, 12.0)
+                .color(if token_copied { p.success } else { p.faint })
+                .a11y_hidden(),
+        );
     let token_bar = row()
         .key("gateway-token-bar")
         .w_full()
@@ -210,41 +213,88 @@ pub(crate) fn gateway_panel(p: Paint, s: &State) -> El {
             row()
                 .gap(8.0)
                 .center_y()
+                .grow(1.0)
+                .min_w(0.0)
                 .child(text(crate::i18n::tr(p, "API-токен")).font(type_::LABEL).color(p.faint))
                 .child(
                     text(preview_token.clone())
                         .font(type_::BODY.mono())
-                        .color(p.text),
+                        .color(p.text)
+                        .truncate(),
                 ),
         )
-        .child(button(
-            p,
-            "gw-regenerate-token",
-            regen_label,
-            Btn::Secondary,
-            |s| {
-                if s.confirm_regenerate_key {
-                    regenerate_api_key_action(s);
-                } else {
-                    s.confirm_regenerate_key = true;
-                }
-            },
-        ));
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(token_copy_button)
+                .child(button(
+                    p,
+                    "gw-regenerate-token",
+                    regen_label,
+                    Btn::Secondary,
+                    |s| {
+                        if s.confirm_regenerate_key {
+                            regenerate_api_key_action(s);
+                        } else {
+                            s.confirm_regenerate_key = true;
+                        }
+                    },
+                )),
+        );
 
-    let mut section = col().key("gateway-panel").w_full().gap(8.0).child(token_bar).child(
-        row()
-            .key("gateway-grid")
-            .w_full()
-            .gap(p.hair)
-            .auto_fill_columns(300.0)
-            .fill(p.border)
-            .radius(8.0)
-            .border(p.hair, p.border)
-            .clip_rounded(8.0)
-            .child(gateway_column(p, s, &claude))
-            .child(gateway_column(p, s, &codex))
-            .child(gateway_column(p, s, &opencode)),
-    );
+    // Full-width connection block: both primary gateway URLs and the shared API token
+    // with their copy/regenerate actions. Harness configs follow below it.
+    let main = panel(p)
+        .key("gateway-main")
+        .child(card_title(
+            p,
+            "Подключение",
+            Some("Основные адреса шлюза и общий API-токен для всех клиентов"),
+        ))
+        .child(
+            col()
+                .w_full()
+                .child(copy_value_row(
+                    p,
+                    s,
+                    "Anthropic",
+                    anthropic_url.clone(),
+                    anthropic_url.clone(),
+                    "gw-claude-url",
+                    "gw-claude-url-row".to_string(),
+                ))
+                .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+                .child(copy_value_row(
+                    p,
+                    s,
+                    "OpenAI",
+                    openai_url.clone(),
+                    openai_url.clone(),
+                    "gw-openai-url",
+                    "gw-openai-url-row".to_string(),
+                )),
+        )
+        .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
+        .child(token_bar);
+
+    let mut section = col()
+        .key("gateway-panel")
+        .w_full()
+        .gap(10.0)
+        .child(main)
+        .child(
+            row()
+                .key("gateway-grid")
+                .w_full()
+                .gap(8.0)
+                .auto_fill_columns(300.0)
+                .radius(8.0)
+                .clip_rounded(8.0)
+                .child(gateway_column(p, s, &claude))
+                .child(gateway_column(p, s, &codex))
+                .child(gateway_column(p, s, &opencode)),
+        );
     if let Some((ok, message)) = &s.gateway_message {
         section = section.child(message_line(p, !*ok, message).key("gateway-message"));
     }
@@ -271,7 +321,7 @@ fn copy_value_row(
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
-        .h(24.0)
+        .h(30.0)
         .center_y()
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             tx.copy(copy_for_value.clone());
@@ -289,7 +339,7 @@ fn copy_value_row(
         .role("button")
         .label(role_label)
         .focusable(true)
-        .size(24.0, 24.0)
+        .size(30.0, 30.0)
         .center()
         .radius(5.0)
         .hover(p.subtle)
@@ -310,9 +360,10 @@ fn copy_value_row(
         .center_y()
         .child(
             text(display_label)
-                .w(42.0)
+                .w(68.0)
                 .font(type_::LABEL)
-                .color(p.faint),
+                .color(p.faint)
+                .truncate(),
         )
         .child(value)
         .child(copy_button)
@@ -405,20 +456,38 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
         );
 
     let file_label_style = TextStyle::new(10.5, 400.0).mono();
+    let config_state = s
+        .gateway_configs
+        .get(card.gateway)
+        .copied()
+        .unwrap_or(GatewayConfigState::Missing);
     let mut config_actions = row().gap(6.0).center_y();
     config_actions = config_actions
         .child(compact_copy_button(p, s, card.copy_key, card.copy.clone()))
         .child({
-            let label = if s.gateway_busy == Some(card.gateway) {
-                "Создание…"
-            } else {
-                "Создать файл"
-            };
             let gateway = card.gateway;
             let model = card.model.clone();
-            button(p, card.create_key, label, Btn::Secondary, move |s| {
-                write_gateway_action(s, gateway, model.clone())
-            })
+            let busy = s.gateway_busy == Some(card.gateway);
+            match config_state {
+                GatewayConfigState::Installed => {
+                    let label = if busy { "Удаление…" } else { "Удалить" };
+                    button(p, card.create_key, label, Btn::Danger, move |s| {
+                        remove_gateway_action(s, gateway)
+                    })
+                }
+                GatewayConfigState::OtherOnly => {
+                    let label = if busy { "Сохранение…" } else { "Добавить наши" };
+                    button(p, card.create_key, label, Btn::Secondary, move |s| {
+                        write_gateway_action(s, gateway, model.clone())
+                    })
+                }
+                GatewayConfigState::Missing => {
+                    let label = if busy { "Создание…" } else { "Создать файл" };
+                    button(p, card.create_key, label, Btn::Secondary, move |s| {
+                        write_gateway_action(s, gateway, model.clone())
+                    })
+                }
+            }
         });
 
     let body = col()
@@ -429,29 +498,6 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
         .padding(14.0)
         .fill(card_fill(p))
         .child(header)
-        .child(
-            col()
-                .w_full()
-                .child(copy_value_row(
-                    p,
-                    s,
-                    "URL",
-                    card.url.clone(),
-                    card.url.clone(),
-                    card.url_key,
-                    format!("{}-row", card.url_key),
-                ))
-                .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
-                .child(copy_value_row(
-                    p,
-                    s,
-                    "Токен",
-                    card.preview_token.clone(),
-                    card.token.clone(),
-                    card.token_key,
-                    format!("{}-row", card.token_key),
-                )),
-        )
         .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
         .child(
             col()
@@ -483,7 +529,6 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
                 .padding(8.0)
                 .radius(5.0)
                 .fill(p.bg)
-                .border(p.hair, p.border)
                 .child(
                     text(card.preview.clone())
                         .font(TextStyle::new(10.5, 400.0).mono())

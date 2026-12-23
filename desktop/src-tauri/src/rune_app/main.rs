@@ -5,7 +5,7 @@
 //! so updating from 0.12.0 into this prerelease binary works unchanged.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod accounts;
 mod chat;
@@ -67,6 +67,21 @@ const SCENES: &[(&str, fn(&mut State))] = &[
         state::apply_demo(s);
         s.draft.receive_beta_updates = false;
         s.tab = Tab::Settings;
+    }),
+    ("demo-settings-select", |s| {
+        state::apply_demo(s);
+        s.tab = Tab::Settings;
+        s.open_select = Some("auto-title-select".to_string());
+    }),
+    ("demo-chat-select", |s| {
+        state::apply_demo(s);
+        s.tab = Tab::Chat;
+        s.open_select = Some("chat-effort-select".to_string());
+    }),
+    ("demo-chat-attach", |s| {
+        state::apply_demo(s);
+        s.tab = Tab::Chat;
+        s.open_select = Some("chat-attach-menu".to_string());
     }),
     ("demo-settings-light", |s| {
         state::apply_demo(s);
@@ -141,7 +156,11 @@ const SCENES: &[(&str, fn(&mut State))] = &[
 
 fn initial_state() -> State {
     let headless = rune::is_headless();
-    match Facade::open_with_auto_start(!headless) {
+    let auto_start = !headless
+        && std::env::var("AI_PROXY_NO_AUTOSTART")
+            .map(|v| v != "1")
+            .unwrap_or(true);
+    match Facade::open_with_auto_start(auto_start) {
         Ok(facade) => State::new(Some(facade), None, headless),
         Err(err) => State::new(None, Some(err), headless),
     }
@@ -182,6 +201,44 @@ fn popup_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn apply_window_chrome(window: &rune::WindowHandle) {
+    use rune::raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
+    let _ = window.with_raw_handle(|raw| {
+        let RawWindowHandle::Win32(win32) = raw.as_raw() else {
+            return;
+        };
+        let hwnd = win32.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+        let corner = DWMWCP_ROUND;
+        let no_border = DWMWA_COLOR_NONE;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&raw const no_border).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_window_chrome(_window: &rune::WindowHandle) {}
+
 fn main() {
     if let Some(code) = ai_proxy_desktop_lib::run_update_helper_if_requested() {
         std::process::exit(code);
@@ -193,9 +250,15 @@ fn main() {
     let headless = rune::is_headless();
     let start_minimized = std::env::args().any(|a| a == "--minimized");
 
+    let instance_id = std::env::var("AI_PROXY_INSTANCE_ID")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| APP_ID.to_string());
+
     if !headless {
-        rune::set_app_id(APP_ID);
-        if !rune::single_instance(APP_ID) {
+        let _ = rune::set_app_icon(include_bytes!("../../icons/icon.png").to_vec());
+        rune::set_app_id(instance_id.clone());
+        if !rune::single_instance(instance_id.as_str()) {
             return;
         }
     }
@@ -248,8 +311,8 @@ fn main() {
         let tray_slot_cb = tray_slot.clone();
         let popup_cb = popup_handle.clone();
         let custom_popup = tray_uses_custom_popup();
-        let mut tray_spec =
-            TraySpec::new(APP_ID, "AI Proxy", tray_icon()).tooltip("AI Proxy — локальный шлюз");
+        let mut tray_spec = TraySpec::new(instance_id.as_str(), "AI Proxy", tray_icon())
+            .tooltip("AI Proxy — локальный шлюз");
         if !custom_popup {
             tray_spec = tray_spec.menu(fallback_tray_menu());
         }
@@ -292,7 +355,8 @@ fn main() {
         state.popup_handle = Some(init_popup.clone());
         state
     })
-    .on_ready(move |_| {
+    .on_ready(move |window| {
+        apply_window_chrome(window);
         let ready_handle = ready_handle.clone();
         let periodic_handle = periodic_handle.clone();
         ready_handle.update(move |s, tx| {
@@ -301,7 +365,7 @@ fn main() {
                 state::refresh_all(s);
                 state::start_periodic_refresh(periodic_handle);
                 if start_minimized {
-                    tx.close_window();
+                    tx.minimize();
                 }
             }
         });
@@ -361,9 +425,11 @@ mod tests {
         click(&mut rt, "settings-nav");
         assert_eq!(rt.state.tab, Tab::Settings);
 
-        click(&mut rt, "theme-seg-light");
+        click(&mut rt, "theme-select");
+        click(&mut rt, "theme-select-menu-light");
         assert_eq!(rt.state.draft.theme, "light");
-        click(&mut rt, "accent-cobalt");
+        click(&mut rt, "accent-select");
+        click(&mut rt, "accent-select-menu-cobalt");
         assert_eq!(rt.state.draft.accent, "cobalt");
         click(&mut rt, "models-nav");
         assert_eq!(rt.state.tab, Tab::Models);
@@ -389,12 +455,14 @@ mod tests {
         state::apply_demo(&mut state);
         state.tab = Tab::Overview;
         let mut rt = runtime(state, (1180.0, 2400.0));
-        assert!(rt.find("overview-refresh").is_some());
-        let (x, y) = rt.find("overview-refresh").unwrap();
+        assert!(rt.find("gw-main-token").is_some());
+        let (x, y) = rt.find("gw-main-token").unwrap();
         rt.pointer_move(x, y);
         assert_eq!(rt.cursor(), rune::Cursor::Pointer);
         assert!(rt.find("titlebar-restart-proxy").is_some());
         assert!(rt.find("backends-accounts").is_some());
+        assert!(rt.find("gw-claude-url").is_some());
+        assert!(rt.find("gw-openai-url").is_some());
         assert!(rt.find("gw-regenerate-token").is_some());
         assert!(rt.find("gw-claude-create").is_some());
         assert!(rt.find("gw-codex-create").is_some());
@@ -561,7 +629,7 @@ mod tests {
                     let rt = runtime(state, size);
                     assert!(rt.find("sidebar").is_some(), "missing sidebar for {tab:?}");
                     let key = match tab {
-                        Tab::Overview => "overview-refresh",
+                        Tab::Overview => "gw-main-token",
                         Tab::Chat => "chat-input",
                         Tab::Models => "models-search",
                         Tab::Accounts => "accounts-refresh",
@@ -623,7 +691,8 @@ mod tests {
         state::apply_demo(&mut state);
         state.tab = Tab::Models;
         let mut rt = runtime(state, (1180.0, 900.0));
-        click(&mut rt, "models-filter-codex");
+        click(&mut rt, "models-backend-select");
+        click(&mut rt, "models-backend-select-menu-codex");
         assert_eq!(rt.state.model_backend_filter, "codex");
         assert!(rt.find("model-codex/gpt-5.2-codex").is_some());
         assert!(rt.find("model-opencode/claude-sonnet-4-5").is_none());
@@ -673,7 +742,8 @@ mod tests {
         state.draft.model_map.insert("a".into(), "b".into());
         state.model_map_input = rune::TextEdit::new("broken-line");
         state::save_settings_action(&mut state);
-        assert_eq!(state.settings_message.as_ref().map(|(ok, _)| *ok), Some(false));
+        assert_eq!(state.settings_message.as_ref().map(|(ok, _)| *ok), Some(true));
+        assert!(state.settings.model_map.is_empty());
 
         state.model_map_input = rune::TextEdit::new("claude-sonnet-4-5 = opencode/big-pickle");
         state.request_timeout_min_input = rune::TextEdit::new("20");
@@ -701,6 +771,43 @@ mod tests {
     }
 
     #[test]
+    fn chat_attach_menu_opens_and_folder_collects_files() {
+        let mut state = State::new(None, None, true);
+        state::apply_demo(&mut state);
+        state.tab = Tab::Chat;
+        let mut rt = runtime(state, (1180.0, 900.0));
+        click(&mut rt, "chat-attach");
+        for key in ["chat-attach-menu", "chat-attach-file", "chat-attach-files", "chat-attach-folder"] {
+            assert!(rt.find(key).is_some(), "missing attach menu item {key}");
+        }
+        let (ax, ay) = rt.find("chat-attach").unwrap();
+        let (mx, my) = rt.find("chat-attach-file").unwrap();
+        assert!(ax >= 0.0 && ax <= 1180.0 && ay >= 0.0 && ay <= 900.0, "attach button must stay visible: {ax},{ay}");
+        assert!(mx >= 0.0 && mx <= 1180.0 && my >= 0.0 && my <= 900.0, "attach menu must stay visible: {mx},{my}");
+        click(&mut rt, "chat-attach");
+        assert_eq!(rt.state.open_select, None);
+
+        let mut state = State::new(None, None, true);
+        let dir = std::env::temp_dir().join(format!("aiproxy-attach-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("a.txt"), "alpha").unwrap();
+        std::fs::write(dir.join("nested").join("b.txt"), "beta").unwrap();
+        std::fs::write(dir.join(".hidden"), "skip").unwrap();
+        crate::state::attach_chat_folder(&mut state, dir.clone());
+        assert_eq!(state.chat_attachments.len(), 2);
+        assert!(state
+            .chat_attachments
+            .iter()
+            .any(|a| a.name.ends_with("a.txt") && a.content.as_deref() == Some("alpha")));
+        assert!(state
+            .chat_attachments
+            .iter()
+            .any(|a| a.name.contains("nested/b.txt") && a.content.as_deref() == Some("beta")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn chat_exposes_model_effort_protocol_and_system_prompt_controls() {
         let mut state = State::new(None, None, true);
         state::apply_demo(&mut state);
@@ -708,15 +815,21 @@ mod tests {
         let mut rt = runtime(state, (1180.0, 900.0));
         for key in [
             "chat-model-toggle",
-            "chat-effort-cycle",
-            "chat-protocol-anthropic",
-            "chat-protocol-openai",
+            "chat-effort-select",
+            "chat-protocol-select",
             "chat-system-toggle",
             "chat-input",
             "chat-send",
         ] {
             assert!(rt.find(key).is_some(), "missing chat control {key}");
         }
+        click(&mut rt, "chat-protocol-select");
+        click(&mut rt, "chat-protocol-select-menu-openai");
+        assert_eq!(rt.state.chat_protocol, "openai");
+        click(&mut rt, "chat-effort-select");
+        assert!(rt.find("chat-effort-select-menu-high").is_some());
+        click(&mut rt, "chat-effort-select-menu-high");
+        assert_eq!(rt.state.open_select, None);
         click(&mut rt, "chat-model-toggle");
         assert!(rt.state.chat_picker_open);
         assert!(rt.find("chat-model-search").is_some());
@@ -760,17 +873,20 @@ mod tests {
         let dark_fill = app_fill(&rt);
         let copper_fill = action_fill(&rt);
         let x_before = header_x(&rt);
-        click(&mut rt, "theme-seg-light");
+        click(&mut rt, "theme-select");
+        click(&mut rt, "theme-select-menu-light");
         rt.frame(0.0);
         assert_eq!(rt.state.draft.theme, "light");
         assert_ne!(app_fill(&rt), dark_fill, "light theme must repaint immediately");
 
-        click(&mut rt, "accent-cobalt");
+        click(&mut rt, "accent-select");
+        click(&mut rt, "accent-select-menu-cobalt");
         rt.frame(0.0);
         assert_eq!(rt.state.draft.accent, "cobalt");
         assert_ne!(action_fill(&rt), copper_fill, "accent change must repaint immediately");
 
-        click(&mut rt, "density-seg-compact");
+        click(&mut rt, "density-select");
+        click(&mut rt, "density-select-menu-compact");
         rt.frame(0.0);
         rt.frame(0.1);
         assert_eq!(rt.state.draft.density, "compact");
@@ -781,7 +897,8 @@ mod tests {
         );
 
         let saved_language = rt.state.settings.language.clone();
-        click(&mut rt, "language-seg-en");
+        click(&mut rt, "language-select");
+        click(&mut rt, "language-select-menu-en");
         rt.frame(0.0);
         rt.frame(0.1);
         assert_eq!(rt.state.draft.language, "en");

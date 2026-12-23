@@ -2,7 +2,7 @@
 
 use ai_proxy_desktop_lib::facade::AccountQuotaReport;
 use rune::tok::{radius, type_};
-use rune::{Color, El, Icon, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{El, Icon, TextStyle, Tx, col, el, icon, row, text, text_input};
 
 use crate::common::{
     Btn, badge, button, button_with_icon, card_title, empty_state, error_line, message_line,
@@ -18,6 +18,27 @@ use crate::state::{
 };
 use crate::theme::{Paint, truncate_chars};
 
+/// Lucide-style Download glyph for CLI/ACP download buttons.
+static ICON_DOWNLOAD: Icon = Icon {
+    name: "ai-proxy-download",
+    view: 16.0,
+    body: r#"<path d="M8 2.6V10.4M5 7.7L8 10.7L11 7.7M3 13.2H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Lucide-style LogIn glyph for sign-in buttons.
+static ICON_LOGIN: Icon = Icon {
+    name: "ai-proxy-login",
+    view: 16.0,
+    body: r#"<path d="M6.4 2.8H4.2A1.3 1.3 0 0 0 2.9 4.1V11.9A1.3 1.3 0 0 0 4.2 13.2H6.4M10 5L13 8M10 11L13 8M7.2 8H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Lucide-style LogOut glyph for sign-out buttons.
+static ICON_LOGOUT: Icon = Icon {
+    name: "ai-proxy-logout",
+    view: 16.0,
+    body: r#"<path d="M9.6 2.8H11.8A1.3 1.3 0 0 1 13.1 4.1V11.9A1.3 1.3 0 0 1 11.8 13.2H9.6M7 5L4 8M7 11L4 8M3 8H9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 struct ProviderInfo {
     key: &'static str,
     label: &'static str,
@@ -26,19 +47,21 @@ struct ProviderInfo {
     downloadable: bool,
 }
 
+/// Mirrors React `PROVIDERS_CATALOG` (v0.12.0) flags; Cursor is kept as a
+/// Rune-side addition because the backend detects its CLI.
 const PROVIDERS: &[ProviderInfo] = &[
-    ProviderInfo { key: "devin", label: "Devin", brand: "devin", loginable: true, downloadable: false },
-    ProviderInfo { key: "antigravity", label: "Antigravity", brand: "gemini", loginable: true, downloadable: true },
+    ProviderInfo { key: "devin", label: "Devin CLI", brand: "devin", loginable: true, downloadable: true },
+    ProviderInfo { key: "antigravity", label: "Antigravity (Gemini)", brand: "gemini", loginable: true, downloadable: true },
+    ProviderInfo { key: "claude", label: "Claude Code", brand: "claude", loginable: false, downloadable: false },
     ProviderInfo { key: "opencode", label: "OpenCode", brand: "opencode", loginable: true, downloadable: true },
-    ProviderInfo { key: "grok", label: "Grok Build", brand: "grok", loginable: true, downloadable: true },
-    ProviderInfo { key: "codex", label: "Codex", brand: "openai", loginable: true, downloadable: true },
+    ProviderInfo { key: "grok", label: "Grok Build (xAI)", brand: "grok", loginable: true, downloadable: true },
+    ProviderInfo { key: "codex", label: "Codex (ChatGPT)", brand: "openai", loginable: true, downloadable: true },
     ProviderInfo { key: "copilot", label: "GitHub Copilot", brand: "copilot", loginable: true, downloadable: true },
     ProviderInfo { key: "cursor", label: "Cursor", brand: "cursor", loginable: true, downloadable: true },
     ProviderInfo { key: "cline", label: "Cline", brand: "cline", loginable: true, downloadable: true },
     ProviderInfo { key: "mistral", label: "Mistral Vibe", brand: "mistral", loginable: true, downloadable: true },
-    ProviderInfo { key: "kimi", label: "Kimi", brand: "kimi", loginable: true, downloadable: true },
-    ProviderInfo { key: "hermes", label: "Hermes", brand: "hermes", loginable: true, downloadable: true },
-    ProviderInfo { key: "claude", label: "Claude Code", brand: "claude", loginable: true, downloadable: false },
+    ProviderInfo { key: "kimi", label: "Kimi Code", brand: "kimi", loginable: true, downloadable: false },
+    ProviderInfo { key: "hermes", label: "Hermes", brand: "hermes", loginable: true, downloadable: false },
 ];
 
 struct AccountDisplay {
@@ -105,6 +128,8 @@ fn accounts_for_provider(s: &State, key: &str) -> Vec<AccountDisplay> {
         })
         .unwrap_or_default();
     if key == "antigravity" {
+        // React always merges the saved legacy list with the runtimes snapshot
+        // (dedup by id) instead of falling back only when one side is empty.
         let mut legacy: Vec<AccountDisplay> = s
             .settings
             .antigravity_accounts
@@ -117,20 +142,14 @@ fn accounts_for_provider(s: &State, key: &str) -> Vec<AccountDisplay> {
                 dir: a.gemini_dir.clone(),
             })
             .collect();
-        if legacy.is_empty() {
-            if let Some(rt) = &s.runtimes {
-                legacy = rt
-                    .antigravity_accounts
-                    .iter()
-                    .map(|a| AccountDisplay {
-                        id: a.id.clone(),
-                        label: a.label.clone(),
-                        email: a.email.clone(),
-                        managed: a.managed,
-                        dir: a.gemini_dir.clone(),
-                    })
-                    .collect();
-            }
+        if let Some(rt) = &s.runtimes {
+            legacy.extend(rt.antigravity_accounts.iter().map(|a| AccountDisplay {
+                id: a.id.clone(),
+                label: a.label.clone(),
+                email: a.email.clone(),
+                managed: a.managed,
+                dir: a.gemini_dir.clone(),
+            }));
         }
         for acc in legacy {
             if !out.iter().any(|a| a.id == acc.id) {
@@ -139,6 +158,15 @@ fn accounts_for_provider(s: &State, key: &str) -> Vec<AccountDisplay> {
         }
     }
     out
+}
+
+/// Looks up install progress either by bare key (agent id / provider key) or
+/// by the React-era `acp:<id>` prefix used for registry installs.
+fn progress_for<'a>(
+    map: &'a std::collections::HashMap<String, (String, f32)>,
+    key: &str,
+) -> Option<&'a (String, f32)> {
+    map.get(key).or_else(|| map.get(&format!("acp:{key}")))
 }
 
 fn quota_for<'a>(s: &'a State, provider: &str, account_id: Option<&str>) -> Option<&'a AccountQuotaReport> {
@@ -162,24 +190,24 @@ fn action_button(
     let (fill, hover, fg) = match style {
         Btn::Primary => (p.accent, p.accent.alpha(0.90), p.accent_fg),
         Btn::Secondary => (p.subtle, p.hover, p.text),
-        Btn::Danger => (Color::TRANSPARENT, p.danger_soft, p.danger),
-        Btn::Ghost => (Color::TRANSPARENT, p.subtle, p.muted),
+        Btn::Danger => (p.danger_soft, p.danger.alpha(0.22), p.danger),
+        Btn::Ghost => (p.subtle, p.hover, p.muted),
     };
     let mut b = row()
         .key(key)
         .role("button")
         .label(label.clone())
         .focusable(true)
-        .h(26.0)
-        .px(8.0)
-        .gap(5.0)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
         .center_y()
         .radius(radius::SM)
         .fill(fill)
         .hover(hover)
         .on_press(on_press);
     if let Some(ic) = ic {
-        b = b.child(icon(ic, 11.0).color(fg).a11y_hidden());
+        b = b.child(icon(ic, 12.0).color(fg).a11y_hidden());
     }
     b.child(
         text(label)
@@ -190,8 +218,18 @@ fn action_button(
     )
 }
 
+fn sign_in_badge(p: Paint, report: &AccountQuotaReport) -> El {
+    if report.signed_in && report.error.is_none() {
+        badge(p, "Вход выполнен".to_string(), p.success, p.success_soft)
+    } else if report.signed_in {
+        badge(p, "Вход не подтверждён".to_string(), p.warning, p.hover)
+    } else {
+        badge(p, "Ожидает входа".to_string(), p.warning, p.hover)
+    }
+}
+
 fn quota_bars(p: Paint, report: &AccountQuotaReport) -> El {
-    let mut col_bars = col().w_full().gap(6.0);
+    let mut col_bars = col().w_full().gap(10.0);
     if let Some(err) = &report.error {
         col_bars = col_bars.child(
             text(err.clone())
@@ -282,11 +320,10 @@ fn settings_input(p: Paint, field: El) -> El {
         .single_line()
         .color(p.text)
         .grow(1.0)
-        .h(32.0)
+        .h(30.0)
         .padding(8.0)
         .radius(radius::MD)
         .fill(p.subtle)
-        .border(p.hair, p.border)
 }
 
 pub(crate) fn page(p: Paint, s: &State) -> El {
@@ -337,6 +374,8 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         let enabled = provider_enabled(s, info.key);
         let accounts = accounts_for_provider(s, info.key);
         let def_report = quota_for(s, info.key, None);
+        let install_prog = progress_for(&s.runtime_install_progress, info.key);
+        let installing = install_prog.is_some();
         let busy_dl = s.account_busy.as_deref() == Some(format!("dl-{}", info.key).as_str());
         if pi > 0 {
             providers_col = providers_col.child(el().w_full().h(p.hair).fill(p.border).a11y_hidden());
@@ -347,9 +386,9 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             row_actions = row_actions.child(action_button(
                 p,
                 format!("accounts-download-{}", info.key),
-                if busy_dl { "Установка…" } else { "Скачать CLI" }.to_string(),
+                if busy_dl || installing { "Установка…" } else { "Скачать CLI" }.to_string(),
                 Btn::Secondary,
-                Some(&crate::icons::PLUS),
+                Some(&ICON_DOWNLOAD),
                 move |s, _tx| download_runtime_action(s, key.clone()),
             ));
         }
@@ -361,7 +400,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 format!("accounts-login-{}", info.key),
                 if signed_in { "Обновить вход" } else { "Войти" }.to_string(),
                 Btn::Secondary,
-                None,
+                Some(&ICON_LOGIN),
                 move |s, _tx| login_provider_action(s, key.clone(), None),
             ));
         }
@@ -389,7 +428,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 format!("accounts-logout-{}", info.key),
                 if confirming { "Подтвердить" } else { "Выйти" }.to_string(),
                 Btn::Danger,
-                None,
+                Some(&ICON_LOGOUT),
                 move |s, _tx| {
                     if s.confirm_account_action.as_deref() == Some(confirm_clone.as_str()) {
                         remove_account_action(s, key_string.clone(), None, false);
@@ -458,8 +497,9 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                                 )
                                 .child(
                                     text(
-                                        exe.clone()
-                                            .map(|e| truncate_chars(&e, 72))
+                                        install_prog
+                                            .map(|(msg, pct)| format!("{msg} ({pct:.0}%)"))
+                                            .or_else(|| exe.clone().map(|e| truncate_chars(&e, 72)))
                                             .unwrap_or_else(|| {
                                                 if p.lang == crate::i18n::Lang::En {
                                                     "CLI not found on disk".to_string()
@@ -468,8 +508,12 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                                                 }
                                             }),
                                     )
-                                    .font(type_::MONO_CAPTION)
-                                    .color(p.faint)
+                                    .font(if installing {
+                                        type_::LABEL
+                                    } else {
+                                        type_::MONO_CAPTION
+                                    })
+                                    .color(if installing { p.accent } else { p.faint })
                                     .wrap(),
                                 ),
                         ),
@@ -498,21 +542,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                                 .font(type_::LABEL)
                                 .color(p.text),
                             )
-                            .child(badge(
-                                p,
-                                if report.signed_in {
-                                    "Вход выполнен"
-                                } else {
-                                    "Ожидает входа"
-                                }
-                                .to_string(),
-                                if report.signed_in { p.success } else { p.warning },
-                                if report.signed_in {
-                                    p.success_soft
-                                } else {
-                                    p.hover
-                                },
-                            )),
+                            .child(sign_in_badge(p, report)),
                     );
                 block = block.child(quota_bars(p, report));
                 provider_block = provider_block.child(block);
@@ -660,17 +690,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     row()
                         .gap(8.0)
                         .center_y()
-                        .child(badge(
-                            p,
-                            if q.signed_in {
-                                "Вход выполнен"
-                            } else {
-                                "Ожидает входа"
-                            }
-                            .to_string(),
-                            if q.signed_in { p.success } else { p.warning },
-                            if q.signed_in { p.success_soft } else { p.hover },
-                        )),
+                        .child(sign_in_badge(p, q)),
                 );
                 acc_block = acc_block.child(quota_bars(p, q));
             }
@@ -696,6 +716,117 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 )),
         )
         .child(providers_col);
+
+    // --- Other limits (accounts outside the CLI catalog) ------------------
+    let other_quotas: Vec<&AccountQuotaReport> = s
+        .accounts
+        .iter()
+        .filter(|q| {
+            !q.account_key.contains(':') && !PROVIDERS.iter().any(|p| p.key == q.provider)
+        })
+        .collect();
+    let other_limits_panel = (!other_quotas.is_empty()).then(|| {
+        let en = p.lang == crate::i18n::Lang::En;
+        let mut body = col().w_full().gap(0.0);
+        for (oi, q) in other_quotas.iter().enumerate() {
+            if oi > 0 {
+                body = body.child(el().w_full().h(p.hair).fill(p.border).a11y_hidden());
+            }
+            let status = if q.signed_in {
+                q.email
+                    .clone()
+                    .unwrap_or_else(|| crate::i18n::tr(p, "Вход выполнен").into_owned())
+            } else {
+                crate::i18n::tr(p, "Вход не выполнен").into_owned()
+            };
+            let windows_label = if q.windows.is_empty() {
+                crate::i18n::tr(p, "нет данных о квоте").into_owned()
+            } else if en {
+                format!(
+                    "{} {}",
+                    q.windows.len(),
+                    if q.windows.len() == 1 {
+                        "quota window"
+                    } else {
+                        "quota windows"
+                    }
+                )
+            } else {
+                format!("{} окон лимита", q.windows.len())
+            };
+            let mut item = col()
+                .w_full()
+                .gap(6.0)
+                .px(10.0)
+                .py(10.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .center_y()
+                        .justify_between()
+                        .flex_wrap()
+                        .child(
+                            row()
+                                .gap(10.0)
+                                .center_y()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(brand_badge(
+                                    p,
+                                    &["custom", q.provider.as_str(), q.label.as_str()],
+                                    17.0,
+                                ))
+                                .child(
+                                    col()
+                                        .gap(2.0)
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .child(
+                                            text(q.label.clone())
+                                                .font(TextStyle::new(12.5, 500.0))
+                                                .color(p.text),
+                                        )
+                                        .child(
+                                            text(status)
+                                                .font(type_::LABEL)
+                                                .color(p.faint)
+                                                .wrap(),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            text(windows_label)
+                                .font(type_::LABEL)
+                                .color(p.faint),
+                        ),
+                );
+            if !q.windows.is_empty() {
+                item = item.child(quota_bars(p, q));
+            }
+            if let Some(err) = &q.error {
+                item = item.child(
+                    text(crate::i18n::tr(p, err).into_owned())
+                        .font(type_::LABEL)
+                        .color(p.muted)
+                        .wrap(),
+                );
+            }
+            body = body.child(item);
+        }
+        panel(p)
+            .gap(0.0)
+            .child(
+                col().w_full().gap(4.0).pb(8.0).child(card_title(
+                    p,
+                    "Другие лимиты",
+                    Some(
+                        "Аккаунты вне каталога CLI — например, подписка Claude, найденная на этом компьютере.",
+                    ),
+                )),
+            )
+            .child(body)
+    });
 
     // --- Custom ACP agents ------------------------------------------------
     let mut custom_col = col().w_full().gap(8.0);
@@ -773,6 +904,31 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 },
             ));
 
+            let reg_icon = s
+                .acp_registry
+                .iter()
+                .find(|a| {
+                    a.id == agent.id || a.name.to_lowercase() == agent.name.to_lowercase()
+                })
+                .and_then(|a| a.icon_url.clone());
+            let mut agent_icon = el()
+                .size(20.0, 20.0)
+                .radius(5.0)
+                .fill(p.subtle)
+                .center()
+                .a11y_hidden();
+            if let Some(url) = reg_icon {
+                agent_icon = agent_icon.web_image(url);
+            }
+            agent_icon = agent_icon.child(brand_badge(
+                p,
+                &[
+                    agent.name.as_str(),
+                    agent.id.as_str(),
+                    agent.command.as_str(),
+                ],
+                15.0,
+            ));
             let mut card = col()
                 .w_full()
                 .gap(6.0)
@@ -780,7 +936,6 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .py(8.0)
                 .radius(radius::MD)
                 .fill(p.subtle)
-                .border(p.hair, p.border)
                 .child(
                     row()
                         .w_full()
@@ -789,35 +944,43 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                         .justify_between()
                         .flex_wrap()
                         .child(
-                            col()
-                                .gap(2.0)
+                            row()
+                                .gap(10.0)
+                                .center_y()
                                 .grow(1.0)
                                 .min_w(0.0)
+                                .child(agent_icon)
                                 .child(
-                                    row()
-                                        .gap(6.0)
-                                        .center_y()
+                                    col()
+                                        .gap(2.0)
+                                        .grow(1.0)
+                                        .min_w(0.0)
                                         .child(
-                                            text(agent.name.clone())
-                                                .font(type_::LABEL)
-                                                .color(p.text),
+                                            row()
+                                                .gap(6.0)
+                                                .center_y()
+                                                .child(
+                                                    text(agent.name.clone())
+                                                        .font(type_::LABEL)
+                                                        .color(p.text),
+                                                )
+                                                .children((!agent.enabled).then(|| {
+                                                    badge(p, "Выкл", p.faint, p.hover)
+                                                })),
                                         )
-                                        .children((!agent.enabled).then(|| {
-                                            badge(p, "Выкл", p.faint, p.hover)
-                                        })),
-                                )
-                                .child(
-                                    text(truncate_chars(
-                                        &format!(
-                                            "{} {}",
-                                            agent.command,
-                                            agent.args.join(" ")
+                                        .child(
+                                            text(truncate_chars(
+                                                &format!(
+                                                    "{} {}",
+                                                    agent.command,
+                                                    agent.args.join(" ")
+                                                ),
+                                                80,
+                                            ))
+                                            .font(type_::MONO_CAPTION)
+                                            .color(p.faint)
+                                            .wrap(),
                                         ),
-                                        80,
-                                    ))
-                                    .font(type_::MONO_CAPTION)
-                                    .color(p.faint)
-                                    .wrap(),
                                 ),
                         )
                         .child(actions),
@@ -997,7 +1160,6 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             .padding(8.0)
             .radius(radius::MD)
             .fill(p.subtle)
-            .border(p.hair, p.border)
             .on_edit(|s: &mut State| &mut s.acp_new_env);
         custom_panel = custom_panel.child(
             col()
@@ -1006,7 +1168,6 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .padding(10.0)
                 .radius(radius::MD)
                 .fill(p.subtle)
-                .border(p.hair, p.border)
                 .child(
                     row()
                         .w_full()
@@ -1053,11 +1214,10 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .color(p.text)
         .grow(1.0)
         .min_w(200.0)
-        .h(32.0)
+        .h(30.0)
         .padding(8.0)
         .radius(radius::MD)
         .fill(p.subtle)
-        .border(p.hair, p.border)
         .on_edit(|s: &mut State| &mut s.acp_registry_search);
 
     let query = s.acp_registry_search.text.trim().to_lowercase();
@@ -1088,7 +1248,11 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .child(action_button(
                     p,
                     "acp-registry-refresh".to_string(),
-                    "Обновить реестр".to_string(),
+                    if s.acp_registry_loading {
+                        "Загрузка…".to_string()
+                    } else {
+                        "Обновить реестр".to_string()
+                    },
                     Btn::Secondary,
                     Some(&crate::icons::REFRESH),
                     |s, _tx| request_acp_registry(s),
@@ -1105,7 +1269,9 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     if s.acp_registry.is_empty() {
         registry_panel = registry_panel.child(empty_state(
             p,
-            if s.acp_registry_error.is_some() {
+            if s.acp_registry_loading {
+                "Загрузка каталога…"
+            } else if s.acp_registry_error.is_some() {
                 "Нажмите «Обновить реестр», чтобы повторить загрузку."
             } else {
                 "Реестр ещё не загружен. Нажмите «Обновить реестр»."
@@ -1123,6 +1289,8 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .any(|c| c.id == agent.id || c.name == agent.name);
             let busy_add =
                 s.account_busy.as_deref() == Some(format!("acp-add-{}", agent.id).as_str());
+            let install_prog = progress_for(&s.acp_install_progress, &agent.id);
+            let installing = busy_add || install_prog.is_some();
             let agent_id = agent.id.clone();
             let add_btn = if already {
                 badge(p, "Добавлен".to_string(), p.success, p.success_soft)
@@ -1130,7 +1298,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 action_button(
                     p,
                     format!("acp-registry-add-{}", agent.id),
-                    if busy_add {
+                    if installing {
                         "Установка…".to_string()
                     } else if agent.has_binary && !agent.has_npx {
                         "Установить".to_string()
@@ -1144,13 +1312,96 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             };
             let mut tags = row().gap(4.0).center_y();
             if agent.has_npx {
-                tags = tags.child(badge(p, "npx", p.muted, p.subtle));
+                let tip = crate::i18n::tr(
+                    p,
+                    "Запускается через npx: пакет скачается при первом обращении. Требуется установленный Node.js.",
+                )
+                .into_owned();
+                tags = tags.child(badge(p, "npx", p.muted, p.subtle).help(tip));
             }
             if agent.has_uvx {
-                tags = tags.child(badge(p, "uvx", p.muted, p.subtle));
+                let tip = crate::i18n::tr(
+                    p,
+                    "Запускается через uvx: пакет скачается при первом обращении. Требуется установленный Python/uv.",
+                )
+                .into_owned();
+                tags = tags.child(badge(p, "uvx", p.muted, p.subtle).help(tip));
             }
             if agent.has_binary {
-                tags = tags.child(badge(p, "binary", p.muted, p.subtle));
+                let tip = crate::i18n::tr(
+                    p,
+                    "Бинарный файл будет скачан и установлен автоматически.",
+                )
+                .into_owned();
+                tags = tags.child(badge(p, "binary", p.muted, p.subtle).help(tip));
+            }
+            // Rune loads remote `iconUrl` images only on web targets; on native
+            // the element keeps its fill and the brand glyph child stays visible.
+            let mut agent_icon = el()
+                .size(24.0, 24.0)
+                .radius(5.0)
+                .fill(p.subtle)
+                .center()
+                .a11y_hidden();
+            if let Some(url) = &agent.icon_url {
+                agent_icon = agent_icon.web_image(url.clone());
+            }
+            agent_icon = agent_icon.child(brand_badge(
+                p,
+                &[agent.id.as_str(), agent.name.as_str()],
+                16.0,
+            ));
+            let mut info = col()
+                .gap(2.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .flex_wrap()
+                        .child(
+                            text(agent.name.clone())
+                                .font(type_::LABEL)
+                                .color(p.text),
+                        )
+                        .children((!agent.version.is_empty()).then(|| {
+                            text(format!("v{}", agent.version))
+                                .font(type_::MONO_CAPTION)
+                                .color(p.faint)
+                        }))
+                        .child(tags),
+                )
+                .child(
+                    text(truncate_chars(&agent.description, 160))
+                        .font(type_::LABEL)
+                        .color(p.muted)
+                        .wrap(),
+                );
+            if let Some((msg, pct)) = install_prog {
+                let clamped = pct.clamp(0.0, 100.0);
+                info = info
+                    .child(
+                        text(format!("{msg} ({pct:.0}%)"))
+                            .font(type_::LABEL)
+                            .color(p.accent)
+                            .wrap(),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .h(4.0)
+                            .radius(2.0)
+                            .fill(p.hover)
+                            .child(
+                                el()
+                                    .grow(clamped.max(4.0))
+                                    .h_full()
+                                    .radius(2.0)
+                                    .fill(p.accent),
+                            )
+                            .child(el().grow((100.0 - clamped).max(0.0)).h_full()),
+                    );
             }
             list = list.child(
                 row()
@@ -1163,35 +1414,14 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     .py(7.0)
                     .radius(radius::MD)
                     .fill(p.subtle)
-                    .border(p.hair, p.border)
                     .child(
-                        col()
-                            .gap(2.0)
+                        row()
+                            .gap(10.0)
+                            .center_y()
                             .grow(1.0)
                             .min_w(0.0)
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .center_y()
-                                    .flex_wrap()
-                                    .child(
-                                        text(agent.name.clone())
-                                            .font(type_::LABEL)
-                                            .color(p.text),
-                                    )
-                                    .children((!agent.version.is_empty()).then(|| {
-                                        text(format!("v{}", agent.version))
-                                            .font(type_::MONO_CAPTION)
-                                            .color(p.faint)
-                                    }))
-                                    .child(tags),
-                            )
-                            .child(
-                                text(truncate_chars(&agent.description, 160))
-                                    .font(type_::LABEL)
-                                    .color(p.muted)
-                                    .wrap(),
-                            ),
+                            .child(agent_icon)
+                            .child(info),
                     )
                     .child(add_btn),
             );
@@ -1228,6 +1458,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     page_scroll(p)
         .child(header)
         .child(providers_panel)
+        .children(other_limits_panel)
         .child(custom_panel)
         .child(registry_panel)
         .child(runtimes_panel)
@@ -1243,7 +1474,6 @@ fn runtime_row(p: Paint, name: &str, path: Option<&str>) -> El {
         .center_y()
         .radius(6.0)
         .fill(p.subtle)
-        .border(p.hair, p.border)
         .child(brand_badge(p, &[name], 18.0))
         .child(
             el()
