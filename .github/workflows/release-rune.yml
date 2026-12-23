@@ -189,8 +189,8 @@ jobs:
 
   build-macos:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
-    runs-on: macos-latest
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
+    runs-on: [self-hosted, macOS]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -203,9 +203,12 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+        shell: bash
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -249,45 +252,42 @@ jobs:
             src-tauri/target/x86_64-apple-darwin/release/ai-proxy-rune
           chmod +x src-tauri/target/release/ai-proxy-rune-universal
 
-      - name: Package and upload macOS DMG
+      - name: Assemble app bundle
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VER: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VER="$VER"
           CORE="${VER%%-*}"
           APP="$RUNNER_TEMP/AI Proxy.app"
           rm -rf "$APP"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp desktop/src-tauri/target/release/ai-proxy-rune-universal "$APP/Contents/MacOS/ai-proxy-rune"
           cp desktop/src-tauri/icons/icon.icns "$APP/Contents/Resources/icon.icns"
-          cat > "$APP/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleDevelopmentRegion</key><string>en</string>
-            <key>CFBundleDisplayName</key><string>AI Proxy</string>
-            <key>CFBundleExecutable</key><string>ai-proxy-rune</string>
-            <key>CFBundleIconFile</key><string>icon.icns</string>
-            <key>CFBundleIdentifier</key><string>com.pancakecreates.aiproxy</string>
-            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-            <key>CFBundleName</key><string>AI Proxy</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>${CORE}</string>
-            <key>CFBundleVersion</key><string>${CORE}</string>
-            <key>LSMinimumSystemVersion</key><string>11.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict>
-          </plist>
-          EOF
-          codesign --force --deep --sign - "$APP"
+          printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleDevelopmentRegion</key><string>en</string><key>CFBundleDisplayName</key><string>AI Proxy</string><key>CFBundleExecutable</key><string>ai-proxy-rune</string><key>CFBundleIconFile</key><string>icon.icns</string><key>CFBundleIdentifier</key><string>com.pancakecreates.aiproxy</string><key>CFBundleInfoDictionaryVersion</key><string>6.0</string><key>CFBundleName</key><string>AI Proxy</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>%s</string><key>CFBundleVersion</key><string>%s</string><key>LSMinimumSystemVersion</key><string>11.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>\n' "$CORE" "$CORE" > "$APP/Contents/Info.plist"
+
+      - name: Code-sign app bundle
+        run: |
+          set -euo pipefail
+          codesign --force --deep --sign - "$RUNNER_TEMP/AI Proxy.app"
+
+      - name: Create DMG
+        env:
+          VER: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
           DMG="AI.Proxy_${VER}_universal.dmg"
           rm -f "$DMG"
-          hdiutil create -volname "AI Proxy" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          hdiutil create -volname "AI Proxy" -srcfolder "$RUNNER_TEMP/AI Proxy.app" -ov -format UDZO "$DMG"
           shasum -a 256 "$DMG" | awk '{print $1}' > "$DMG.sha256"
-          gh release upload "v$VER" "$DMG" "$DMG.sha256" --clobber
+
+      - name: Upload macOS DMG
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          DMG="AI.Proxy_${VER}_universal.dmg"
+          gh release upload "v$VER" "$DMG" "$DMG.sha256" --clobber --repo Pancakecreates/AI-Proxy
 
   build-linux:
     needs: create-release
