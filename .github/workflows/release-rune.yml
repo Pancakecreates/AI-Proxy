@@ -6,6 +6,8 @@ name: Release Rune Preview
 # build up from the regular update banner. Stable /releases/latest is unchanged.
 
 on:
+  push:
+    branches: [devin/trigger-beta-build]
   workflow_dispatch:
     inputs:
       version:
@@ -46,9 +48,9 @@ jobs:
       - name: Create or update release before parallel uploads
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ inputs.version || '1.0.0-beta.5' }}
           INPUT_NOTES: ${{ inputs.notes }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease || 'true' }}
         run: |
           set -euo pipefail
           TAG="v$INPUT_VERSION"
@@ -93,7 +95,7 @@ jobs:
 
   build-windows:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'windows') }}
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || contains(inputs.platforms, 'windows') }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -117,7 +119,7 @@ jobs:
       - name: Sync version into manifests
         shell: bash
         run: |
-          VER="${{ inputs.version }}"
+          VER="${{ inputs.version || '1.0.0-beta.5' }}"
           node -e '
             const fs = require("fs");
             const ver = process.argv[1];
@@ -150,7 +152,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ inputs.version }}
+          VER: ${{ inputs.version || '1.0.0-beta.5' }}
         run: |
           $ver = $env:VER
           $exe = "desktop/src-tauri/target/release/ai-proxy-rune.exe"
@@ -189,8 +191,8 @@ jobs:
 
   build-macos:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
-    runs-on: macos-latest
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
+    runs-on: [self-hosted, macOS]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -203,9 +205,12 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+        shell: bash
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -215,7 +220,7 @@ jobs:
       - name: Sync version into manifests
         shell: bash
         run: |
-          VER="${{ inputs.version }}"
+          VER="${{ inputs.version || '1.0.0-beta.5' }}"
           node -e '
             const fs = require("fs");
             const ver = process.argv[1];
@@ -252,7 +257,7 @@ jobs:
       - name: Package and upload macOS DMG
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ inputs.version }}
+          VER: ${{ inputs.version || '1.0.0-beta.5' }}
         run: |
           set -euo pipefail
           VER="$VER"
@@ -287,11 +292,11 @@ jobs:
           rm -f "$DMG"
           hdiutil create -volname "AI Proxy" -srcfolder "$APP" -ov -format UDZO "$DMG"
           shasum -a 256 "$DMG" | awk '{print $1}' > "$DMG.sha256"
-          gh release upload "v$VER" "$DMG" "$DMG.sha256" --clobber
+          gh release upload "v$VER" "$DMG" "$DMG.sha256" --clobber --repo Pancakecreates/AI-Proxy
 
   build-linux:
     needs: create-release
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -336,7 +341,7 @@ jobs:
       - name: Sync version into manifests
         shell: bash
         run: |
-          VER="${{ inputs.version }}"
+          VER="${{ inputs.version || '1.0.0-beta.5' }}"
           node -e '
             const fs = require("fs");
             const ver = process.argv[1];
@@ -363,7 +368,7 @@ jobs:
       - name: Package and upload Linux DEB
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ inputs.version }}
+          VER: ${{ inputs.version || '1.0.0-beta.5' }}
         run: |
           set -euo pipefail
           BIN="desktop/src-tauri/target/release/ai-proxy-rune"
