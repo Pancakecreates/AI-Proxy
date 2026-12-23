@@ -191,7 +191,7 @@ fn action_button(
         Btn::Primary => (p.accent, p.accent.alpha(0.90), p.accent_fg),
         Btn::Secondary => (p.subtle, p.hover, p.text),
         Btn::Danger => (p.danger_soft, p.danger.alpha(0.22), p.danger),
-        Btn::Ghost => (p.subtle, p.hover, p.muted),
+        Btn::Ghost => (p.subtle, p.hover, p.text),
     };
     let mut b = row()
         .key(key)
@@ -219,10 +219,8 @@ fn action_button(
 }
 
 fn sign_in_badge(p: Paint, report: &AccountQuotaReport) -> El {
-    if report.signed_in && report.error.is_none() {
+    if report.signed_in {
         badge(p, "Вход выполнен".to_string(), p.success, p.success_soft)
-    } else if report.signed_in {
-        badge(p, "Вход не подтверждён".to_string(), p.warning, p.hover)
     } else {
         badge(p, "Ожидает входа".to_string(), p.warning, p.hover)
     }
@@ -250,6 +248,9 @@ fn quota_bars(p: Paint, report: &AccountQuotaReport) -> El {
         let mut win = col()
             .w_full()
             .gap(4.0)
+            .padding(10.0)
+            .radius(radius::MD)
+            .fill(p.subtle)
             .child(
                 row()
                     .w_full()
@@ -854,7 +855,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     "Войти".to_string()
                 },
                 Btn::Secondary,
-                None,
+                Some(&ICON_LOGIN),
                 move |s, _tx| acp_login_start_action(s, login_id.clone()),
             ));
             let status_id = agent.id.clone();
@@ -911,15 +912,12 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     a.id == agent.id || a.name.to_lowercase() == agent.name.to_lowercase()
                 })
                 .and_then(|a| a.icon_url.clone());
+            let _ = reg_icon;
             let mut agent_icon = el()
                 .size(20.0, 20.0)
                 .radius(5.0)
-                .fill(p.subtle)
                 .center()
                 .a11y_hidden();
-            if let Some(url) = reg_icon {
-                agent_icon = agent_icon.web_image(url);
-            }
             agent_icon = agent_icon.child(brand_badge(
                 p,
                 &[
@@ -1280,7 +1278,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
     } else if filtered_registry.is_empty() {
         registry_panel = registry_panel.child(empty_state(p, "Агенты по запросу не найдены."));
     } else {
-        let mut list = col().w_full().gap(6.0);
+        let mut list = col().key("acp-registry-list").w_full().gap(4.0).max_h(420.0).scroll(rune::ScrollSpec::default());
         for agent in filtered_registry.into_iter().take(60) {
             let already = s
                 .settings
@@ -1340,12 +1338,8 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             let mut agent_icon = el()
                 .size(24.0, 24.0)
                 .radius(5.0)
-                .fill(p.subtle)
                 .center()
                 .a11y_hidden();
-            if let Some(url) = &agent.icon_url {
-                agent_icon = agent_icon.web_image(url.clone());
-            }
             agent_icon = agent_icon.child(brand_badge(
                 p,
                 &[agent.id.as_str(), agent.name.as_str()],
@@ -1411,12 +1405,12 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     .justify_between()
                     .flex_wrap()
                     .px(8.0)
-                    .py(7.0)
+                    .py(4.0)
                     .radius(radius::MD)
                     .fill(p.subtle)
                     .child(
                         row()
-                            .gap(10.0)
+                            .gap(8.0)
                             .center_y()
                             .grow(1.0)
                             .min_w(0.0)
@@ -1426,7 +1420,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     .child(add_btn),
             );
         }
-        registry_panel = registry_panel.child(list);
+        registry_panel = registry_panel.child(crate::common::with_scroll_bar(p, list));
     }
 
     // --- Local CLI runtimes ------------------------------------------------
@@ -1459,6 +1453,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .child(header)
         .child(providers_panel)
         .children(other_limits_panel)
+        .child(crate::settings::external_providers_panel(p, s))
         .child(custom_panel)
         .child(registry_panel)
         .child(runtimes_panel)

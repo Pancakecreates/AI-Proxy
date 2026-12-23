@@ -11,7 +11,7 @@ use crate::state::{
 use crate::theme::{Paint, paint, truncate_chars};
 
 pub(crate) const POPUP_WIDTH: f32 = 264.0;
-pub(crate) const POPUP_HEIGHT: f32 = 306.0;
+pub(crate) const POPUP_HEIGHT: f32 = 318.0;
 
 const HEADER_HEIGHT: f32 = 36.0;
 const ENDPOINT_ROW_HEIGHT: f32 = 30.0;
@@ -105,7 +105,7 @@ pub(crate) fn popup_height(s: &State) -> f32 {
     if ready {
         height += ACTION_HEIGHT;
     }
-    height += HAIRLINE;
+    height += 13.0;
     height += ACTION_HEIGHT;
     height
 }
@@ -480,8 +480,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     actions = actions
-        .child(el().w_full().h(4.0).a11y_hidden())
+        .child(el().w_full().h(6.0).a11y_hidden())
         .child(el().w_full().h(HAIRLINE).fill(p.border).a11y_hidden())
+        .child(el().w_full().h(6.0).a11y_hidden())
         .child(action_button(
             p,
             "tray-quit",
@@ -555,10 +556,10 @@ mod tests {
         let mut state = State::new(None, None, true);
         crate::state::apply_demo(&mut state);
         let with_running_ready = popup_height(&state);
-        assert_eq!(with_running_ready, 306.0);
+        assert_eq!(with_running_ready, 318.0);
         state.status = None;
         state.update_download = None;
         let compact = popup_height(&state);
-        assert_eq!(compact, 242.0);
+        assert_eq!(compact, 254.0);
     }
 }

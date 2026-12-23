@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use ai_proxy_desktop_lib::facade::{AppLogEntry, RequestLogEntry};
 use chrono::{DateTime, Local, NaiveDateTime};
 use rune::tok::{radius, type_};
-use rune::{Align, Color, El, GrowthSpec, GridTrack, TextStyle, col, el, row, text, text_input};
+use rune::{Align, Color, El, GrowthSpec, GridTrack, TextStyle, col, el, icon, row, text, text_input};
 
 use crate::common::{
     Btn, badge, button_with_icon, error_line, message_line, page_header, page_scroll, panel,
@@ -76,7 +76,7 @@ fn fmt_latency(p: Paint, ms: u64) -> String {
 
 /// Provider key → (brand hint, display name), mirroring `PROVIDER_META` in
 /// `desktop/src/backendDisplay.ts`.
-fn provider_meta(key: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn provider_meta(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         "devin" => ("devin", "Devin"),
         "antigravity" => ("gemini", "Antigravity"),
@@ -380,50 +380,54 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .child(segmented(
             p,
             "logs-tabs",
-            92.0,
+            104.0,
             LOG_TABS,
             current,
             pick_logs_tab,
         ))
         .child(search);
     if s.logs_tab == LogsTab::App {
-        let mut levels = row().gap(4.0).center_y();
-        for (value, label) in LOG_LEVELS.iter().copied() {
-            let selected = s.log_level_filter == value;
-            let value_string = value.to_string();
-            levels = levels.child(
-                el()
-                    .key(format!("logs-level-{value}"))
-                    .role("button")
-                    .label(format!("Уровень {label}"))
-                    .checked(selected)
-                    .focusable(true)
-                    .h(30.0)
-                    .px(10.0)
-                    .center_y()
-                    .radius(radius::SM)
-                    .fill(if selected { p.accent_soft } else { p.subtle })
-                    .hover(p.hover)
-                    .on_press(move |s: &mut State| {
-                        s.log_level_filter = value_string.clone();
-                        request_logs(s);
-                    })
-                    .child(
-                        text(label)
-                            .font(type_::LABEL)
-                            .color(if selected { p.accent } else { p.muted }),
-                    ),
-            );
-        }
-        toolbar_row = toolbar_row.child(levels);
+        let level_label = LOG_LEVELS
+            .iter()
+            .find(|(v, _)| *v == s.log_level_filter)
+            .map(|(_, l)| crate::i18n::tr(p, l).into_owned())
+            .unwrap_or_else(|| "Все уровни".to_string());
+        toolbar_row = toolbar_row.child(crate::common::select_trigger(
+            p,
+            s,
+            "logs-level-select",
+            "Уровень",
+            level_label,
+            150.0,
+        ));
     }
-    let toolbar_hint = if s.busy.logs {
-        Some("Загрузка…")
-    } else if s.logs_tab == LogsTab::App {
-        Some("Автообновление каждые 5 с")
+    let copy_label = if s.copied_link == Some("logs-copy-all") {
+        "Скопировано"
     } else {
-        None
+        "Скопировать всё"
     };
+    let copy_text = visible_logs_text(p, s);
+    toolbar_row = toolbar_row.child(
+        el()
+            .key("logs-copy-all")
+            .role("button")
+            .label(copy_label)
+            .focusable(true)
+            .h(30.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(6.0)
+            .fill(p.subtle)
+            .hover(p.hover)
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                tx.copy(copy_text.clone());
+                s.copied_link = Some("logs-copy-all");
+            })
+            .child(icon(&crate::icons::COPY, 12.0).color(p.text).a11y_hidden())
+            .child(text(copy_label).font(type_::LABEL).color(p.text).a11y_hidden()),
+    );
+    let toolbar_hint = if s.busy.logs { Some("Загрузка…") } else { None };
     if let Some(hint) = toolbar_hint {
         toolbar_row = toolbar_row.child(
             text(crate::i18n::tr(p, hint))
@@ -756,7 +760,13 @@ fn request_log_row(p: Paint, s: &State, r: &RequestLogEntry, with_separator: boo
         .child(account_cell)
         .child(tokens_cell)
         .child(latency_cell)
-        .child(cost_cell);
+        .child(cost_cell)
+        .child(copy_row_button(
+            p,
+            format!("request-copy-{}", r.id),
+            "Скопировать запрос",
+            request_copy_text(r),
+        ));
 
     let request_id = r.id;
     let row_label = if p.lang == crate::i18n::Lang::En {
@@ -1012,7 +1022,19 @@ fn app_log_row(p: Paint, l: &AppLogEntry, with_separator: bool) -> El {
                         .color(p.text)
                         .wrap(),
                 ),
-        );
+        )
+        .child(copy_row_button(
+            p,
+            format!("app-log-copy-{}", l.id),
+            "Скопировать строку",
+            format!(
+                "{} {} {} {}",
+                local_time(&l.created_at),
+                l.level.to_uppercase(),
+                l.source,
+                l.message
+            ),
+        ));
     if with_separator {
         col()
             .w_full()
@@ -1021,4 +1043,120 @@ fn app_log_row(p: Paint, l: &AppLogEntry, with_separator: bool) -> El {
     } else {
         col().w_full().child(content)
     }
+}
+
+
+fn visible_logs_text(p: Paint, s: &State) -> String {
+    let query = s.log_search.text.trim().to_lowercase();
+    let mut out = String::new();
+    match s.logs_tab {
+        LogsTab::Requests => {
+            for r in &s.request_logs {
+                let text = format!(
+                    "{} {}",
+                    r.model,
+                    r.resolved_model.as_deref().unwrap_or("")
+                )
+                .to_lowercase();
+                if !query.is_empty() && !text.contains(&query) {
+                    continue;
+                }
+                out.push_str(&format!(
+                    "{} {} {} {} {}ms {} -> {} tok {}\n",
+                    local_time(&r.created_at),
+                    r.status,
+                    r.method,
+                    r.path,
+                    r.latency_ms,
+                    fmt_count(r.input_tokens),
+                    fmt_count(r.output_tokens),
+                    r.resolved_model.clone().unwrap_or_else(|| r.model.clone())
+                ));
+            }
+        }
+        LogsTab::App => {
+            for l in &s.app_logs {
+                let text = format!("{} {}", l.source, l.message).to_lowercase();
+                if !query.is_empty() && !text.contains(&query) {
+                    continue;
+                }
+                out.push_str(&format!(
+                    "{} {} {} {}\n",
+                    local_time(&l.created_at),
+                    l.level.to_uppercase(),
+                    l.source,
+                    l.message
+                ));
+            }
+        }
+    }
+    let _ = p;
+    out
+}
+
+/// Root-level dropdown list for the open Logs select.
+pub(crate) fn select_overlay(p: Paint, s: &State) -> Vec<El> {
+    if s.open_select.as_deref() != Some("logs-level-select") {
+        return Vec::new();
+    }
+    let current_label = LOG_LEVELS
+        .iter()
+        .find(|(v, _)| *v == s.log_level_filter)
+        .map(|(_, l)| crate::i18n::tr(p, l).into_owned())
+        .unwrap_or_else(|| "Все уровни".to_string());
+    let current_value = s.log_level_filter.clone();
+    let options = LOG_LEVELS
+        .iter()
+        .map(|(v, l)| ((*v).to_string(), crate::i18n::tr(p, l).into_owned()))
+        .collect();
+    let _ = current_label;
+    let menu = crate::common::select_menu(
+        p,
+        "logs-level-select",
+        "logs-level-select-menu",
+        150.0,
+        options,
+        &current_value,
+        std::rc::Rc::new(|s: &mut State, value: &str| {
+            s.log_level_filter = value.to_string();
+            request_logs(s);
+        }),
+    );
+    let scrim = el()
+        .key("logs-select-scrim")
+        .w_full()
+        .h_full()
+        .anchored_backdrop("logs-level-select")
+        .on_press(|s: &mut State| s.open_select = None);
+    vec![scrim, menu]
+}
+
+fn copy_row_button(p: Paint, key: String, label: &str, text: String) -> El {
+    el()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(radius::SM)
+        .hover(p.hover)
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            tx.copy(text.clone());
+        })
+        .child(icon(&crate::icons::COPY, 11.0).color(p.faint).a11y_hidden())
+}
+
+fn request_copy_text(r: &RequestLogEntry) -> String {
+    format!(
+        "{} {} {} {} {}ms {} -> {} tok {}",
+        local_time(&r.created_at),
+        r.status,
+        r.method,
+        r.path,
+        r.latency_ms,
+        r.input_tokens,
+        r.output_tokens,
+        r.resolved_model.clone().unwrap_or_else(|| r.model.clone())
+    )
 }

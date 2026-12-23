@@ -30,6 +30,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "rune",
+ "rune-kit-core",
  "rusqlite",
  "serde",
  "serde_json",
@@ -808,7 +809,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3806,6 +3807,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=311cae719ff747100b34e2adf71ef495f458f6ea#311cae719ff747100b34e2adf71ef495f458f6ea"
+dependencies = [
+ "rune",
+]
+
+[[package]]
+name = "rune-highlights"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=311cae719ff747100b34e2adf71ef495f458f6ea#311cae719ff747100b34e2adf71ef495f458f6ea"
+dependencies = [
+ "js-sys",
+ "procwatch",
+ "rune-core",
+ "rune-unicode",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "rune-host"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=311cae719ff747100b34e2adf71ef495f458f6ea#311cae719ff747100b34e2adf71ef495f458f6ea"
@@ -3882,6 +3904,20 @@ source = "git+https://github.com/anomalyco/rune?rev=311cae719ff747100b34e2adf71e
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=311cae719ff747100b34e2adf71ef495f458f6ea#311cae719ff747100b34e2adf71ef495f458f6ea"
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=311cae719ff747100b34e2adf71ef495f458f6ea#311cae719ff747100b34e2adf71ef495f458f6ea"
+dependencies = [
+ "procwatch",
+ "rune",
+ "rune-core",
+ "rune-headless",
+ "rune-highlights",
+ "rune-motion",
+ "rune-unicode",
+]
 
 [[package]]
 name = "rune-layout"

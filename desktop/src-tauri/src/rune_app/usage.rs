@@ -91,6 +91,24 @@ fn resolve_backend_label(p: Paint, s: &State, r: &UsageBucket) -> String {
                 }
             }
         }
+        if matches!(provider, "ext" | "external") {
+            if let Some(ext) = s.settings.external_providers.iter().find(|e| {
+                e.id == id || e.display_name.eq_ignore_ascii_case(id) || e.display_name.eq_ignore_ascii_case(&r.label)
+            }) {
+                return ext.display_name.clone();
+            }
+        }
+        if provider == "custom" {
+            if let Some(ag) = s.acp_registry.iter().find(|a| a.id == id) {
+                return ag.name.clone();
+            }
+            if let Some(ag) = s.settings.custom_acp_agents.iter().find(|a| a.id == id) {
+                return ag.name.clone();
+            }
+        }
+        if let Some((_, name)) = crate::logs::provider_meta(provider) {
+            return name.to_string();
+        }
         return format!("{provider} · {id}");
     }
     if r.label.trim().is_empty() {

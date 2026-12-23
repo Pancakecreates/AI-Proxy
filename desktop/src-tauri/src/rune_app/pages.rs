@@ -10,7 +10,7 @@ use crate::common::{
 use crate::gateways::gateway_panel;
 use crate::icons::brand_badge;
 use crate::state::{
-    APP_VERSION, State, Tab, install_update, refresh_accounts_page, refresh_chats,
+    APP_VERSION, State, Tab, check_updates, install_update, refresh_accounts_page, refresh_chats,
     refresh_gateway_configs, refresh_system_proxy_state_action, request_usage,
     warm_up_backend_action,
 };
@@ -97,6 +97,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .children(crate::settings::select_overlay(p, s))
         .children(crate::chat::select_overlay(p, s))
+        .children(crate::logs::select_overlay(p, s))
         .children(crate::models::select_overlay(p, s))
 }
 
@@ -516,6 +517,7 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune:
         .fill(if active { p.nav_active } else { Color::TRANSPARENT })
         .hover(if active { p.nav_active } else { p.subtle })
         .on_press(move |s: &mut State| {
+            s.settings_message = None;
             s.tab = tab;
             if tab == Tab::Overview {
                 refresh_gateway_configs(s);
@@ -527,6 +529,9 @@ fn nav_item(p: Paint, s: &State, tab: Tab, key: &'static str, ic: &'static rune:
                 request_usage(s);
             } else if tab == Tab::Settings {
                 refresh_system_proxy_state_action(s);
+                if s.settings.check_updates_on_start && s.update_info.is_none() && !s.busy.update_check {
+                    check_updates(s);
+                }
             }
         })
         .child(
@@ -556,7 +561,7 @@ fn overview_full(p: Paint, s: &State) -> El {
     let header = page_header(
         p,
         "Обзор",
-        "Локальный прокси-шлюз Anthropic Messages и OpenAI Chat / Responses API поверх локальных CLI.",
+        "Локальный прокси-шлюз для OpenAI и Anthropic API поверх локальных CLI.",
         Vec::new(),
     );
 

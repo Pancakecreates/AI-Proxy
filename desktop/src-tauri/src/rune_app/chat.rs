@@ -138,6 +138,69 @@ pub(crate) fn select_overlay(p: Paint, s: &State) -> Vec<El> {
         }
         return vec![scrim, menu];
     }
+    if let Some(chat_id) = id.strip_prefix("chat-more-") {
+        let chat_id = chat_id.to_string();
+        let en = p.lang == crate::i18n::Lang::En;
+        let scrim = el()
+            .key("chat-select-scrim")
+            .w_full()
+            .h_full()
+            .anchored_backdrop(id)
+            .on_press(|s: &mut State| s.open_select = None);
+        let mut menu = col()
+            .key(format!("chat-more-menu-{chat_id}"))
+            .w(170.0)
+            .padding(4.0)
+            .gap(1.0)
+            .radius(radius::MD)
+            .fill(crate::theme::card_fill(p))
+            .border(p.hair, p.border)
+            .shadow(0.0, 10.0, p.shadow)
+            .anchored(id, rune::Side::Bottom, Align::End, 4.0)
+            .anchored_round();
+        let rename_label = if en { "Rename" } else { "Переименовать" };
+        let delete_label = if en { "Delete chat" } else { "Удалить чат" };
+        let rename_id = chat_id.clone();
+        menu = menu.child(
+            row()
+                .key(format!("chat-more-rename-{chat_id}"))
+                .role("button")
+                .label(rename_label)
+                .focusable(true)
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .hover(p.hover)
+                .on_press(move |s: &mut State| {
+                    s.open_select = None;
+                    select_chat_action(s, rename_id.clone());
+                    crate::state::begin_rename_chat_action(s);
+                })
+                .child(text(rename_label).font(type_::LABEL).color(p.text)),
+        );
+        let delete_id = chat_id.clone();
+        menu = menu.child(
+            row()
+                .key(format!("chat-more-delete-{chat_id}"))
+                .role("button")
+                .label(delete_label)
+                .focusable(true)
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .hover(p.danger_soft)
+                .on_press(move |s: &mut State| {
+                    s.open_select = None;
+                    delete_chat_action(s, delete_id.clone());
+                })
+                .child(text(delete_label).font(type_::LABEL).color(p.danger)),
+        );
+        return vec![scrim, menu];
+    }
     let (menu_key, width, options, current, picker): (
         &str,
         f32,
@@ -446,9 +509,7 @@ fn history_panel(p: Paint, s: &State, narrow: bool) -> El {
     } else {
         for c in &s.chats {
             let selected = s.active_chat_id.as_deref() == Some(c.id.as_str());
-            let confirming_delete = s.confirm_delete_chat.as_deref() == Some(c.id.as_str());
             let cid = c.id.clone();
-            let cid_del = c.id.clone();
             let select_button = el()
                 .key(format!("chat-item-{}", c.id))
                 .role("button")
@@ -459,8 +520,7 @@ fn history_panel(p: Paint, s: &State, narrow: bool) -> El {
                 .min_w(0.0)
                 .px(8.0)
                 .py(7.0)
-                .radius(radius::SM)
-                .hover(p.hover)
+                .radius(radius::MD)
                 .on_press(move |s: &mut State| select_chat_action(s, cid.clone()))
                 .child(
                     col()
@@ -495,43 +555,37 @@ fn history_panel(p: Paint, s: &State, narrow: bool) -> El {
                             .color(p.faint),
                         ),
                 );
-            let delete_button = el()
-                .key(format!("chat-del-{}", c.id))
+            let more_open =
+                s.open_select.as_deref() == Some(format!("chat-more-{}", c.id).as_str());
+            let more_id = c.id.clone();
+            let more_button = el()
+                .key(format!("chat-more-{}", c.id))
                 .role("button")
-                .label(if confirming_delete {
-                    if p.lang == crate::i18n::Lang::En {
-                        "Confirm chat deletion"
-                    } else {
-                        "Подтвердить удаление чата"
-                    }
-                } else if p.lang == crate::i18n::Lang::En {
-                    "Delete chat"
+                .label(if p.lang == crate::i18n::Lang::En {
+                    "Chat actions"
                 } else {
-                    "Удалить чат"
+                    "Действия с чатом"
                 })
-                .checked(confirming_delete)
+                .checked(more_open)
                 .focusable(true)
                 .size(24.0, 24.0)
-                .radius(radius::SM)
                 .center()
-                .fill(if confirming_delete {
-                    p.danger_soft
+                .radius(radius::SM)
+                .fill(if more_open {
+                    p.hover
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(p.danger_soft)
+                .hover(p.hover)
                 .on_press(move |s: &mut State| {
-                    if s.confirm_delete_chat.as_deref() == Some(cid_del.as_str()) {
-                        delete_chat_action(s, cid_del.clone());
+                    let key = format!("chat-more-{}", more_id);
+                    s.open_select = if s.open_select.as_deref() == Some(key.as_str()) {
+                        None
                     } else {
-                        s.confirm_delete_chat = Some(cid_del.clone());
-                    }
+                        Some(key)
+                    };
                 })
-                .child(
-                    icon(&crate::icons::TRASH, 12.0)
-                        .color(if confirming_delete { p.danger } else { p.faint })
-                        .a11y_hidden(),
-                );
+                .child(icon(&crate::icons::MORE, 13.0).color(p.faint).a11y_hidden());
             list = list.child(
                 row()
                     .key(format!("chat-row-{}", c.id))
@@ -539,10 +593,11 @@ fn history_panel(p: Paint, s: &State, narrow: bool) -> El {
                     .gap(2.0)
                     .center_y()
                     .radius(radius::MD)
-                    .fill(if selected { p.nav_active } else { Color::TRANSPARENT })
-                    .padding(3.0)
+                    .fill(if selected { p.hover } else { Color::TRANSPARENT })
+                    .hover(p.hover)
+                    .padding(0.0)
                     .child(select_button)
-                    .child(delete_button),
+                    .child(more_button),
             );
         }
     }

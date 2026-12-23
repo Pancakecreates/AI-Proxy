@@ -319,7 +319,7 @@ pub(crate) fn lookup(source: &str) -> Option<&'static str> {
         "Локальные слушатели поднимаются сразу после старта" => Some("Local listeners start right after launch"),
         "Локальный HTTP-форвардер для приложений: правила определяют, что идёт через upstream" => Some("Local HTTP forwarder for apps: rules decide what goes through upstream"),
         "Локальный маршрутизатор Anthropic Messages и OpenAI Chat и Responses API поверх локальных CLI." => Some("Local router for the Anthropic Messages and OpenAI Chat/Responses APIs on top of local CLIs."),
-        "Локальный прокси-шлюз Anthropic Messages и OpenAI Chat / Responses API поверх локальных CLI." => Some("Local proxy gateway for Anthropic Messages and OpenAI Chat / Responses API on top of local CLIs."),
+        "Локальный прокси-шлюз для OpenAI и Anthropic API поверх локальных CLI." => Some("Local proxy gateway for OpenAI and Anthropic APIs on top of local CLIs."),
         "Любая бесплатная" => Some("Any free model"),
         "Любой сторонний ACP-совместимый CLI: команда, аргументы и метод авторизации." => Some("Any third-party ACP-compatible CLI: command, arguments and auth method."),
         "Максимальная" => Some("Ultra"),
@@ -816,8 +816,8 @@ const MESSAGE_PREFIXES: &[(&str, &str)] = &[
     ("Добавлен аккаунт ", "Account added: "),
     ("Аккаунт ", "Account "),
     ("Провайдер добавлен в черновик — нажмите «Сохранить»", "Provider added to draft — press Save"),
-    ("Установлена последняя версия · канал: стабильные и бета-версии", "Up to date · channel: stable + beta"),
-    ("Установлена последняя версия · канал: стабильные версии", "Up to date · channel: stable"),
+    ("Установлена последняя версия (стабильные и бета-версии)", "Up to date (stable + beta)"),
+    ("Установлена последняя версия (стабильные версии)", "Up to date (stable)"),
 ];
 
 pub(crate) fn tr_message<'a>(p: Paint, source: &'a str) -> Cow<'a, str> {

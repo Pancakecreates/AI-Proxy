@@ -543,15 +543,14 @@ mod tests {
     #[test]
     fn destructive_actions_require_a_second_click() {
         let mut state = State::new(None, None, true);
-        state.tab = Tab::Settings;
-        let mut rt = runtime(state, (1180.0, 7000.0));
+        state::apply_demo(&mut state);
+        state.tab = Tab::Overview;
+        let mut rt = runtime(state, (1180.0, 2400.0));
         assert!(!rt.state.confirm_regenerate_key);
-        click(&mut rt, "regenerate-key");
+        click(&mut rt, "gw-regenerate-token");
         assert!(rt.state.confirm_regenerate_key);
-        assert!(rt.state.settings_message.is_none());
-        click(&mut rt, "regenerate-key");
+        click(&mut rt, "gw-regenerate-token");
         assert!(!rt.state.confirm_regenerate_key);
-        assert!(rt.state.settings_message.is_some());
     }
 
     #[test]
@@ -718,7 +717,8 @@ mod tests {
         state.tab = Tab::Logs;
         state.logs_tab = LogsTab::App;
         let mut rt = runtime(state, (1180.0, 900.0));
-        click(&mut rt, "logs-level-error");
+        click(&mut rt, "logs-level-select");
+        click(&mut rt, "logs-level-select-menu-error");
         assert_eq!(rt.state.log_level_filter, "error");
         assert!(rt.find("app-log-1").is_some());
         assert!(rt.find("app-log-6").is_none());

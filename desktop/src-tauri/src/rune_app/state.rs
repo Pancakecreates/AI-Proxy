@@ -3567,7 +3567,7 @@ pub(crate) fn poll(s: &mut State, _dt: f64, tx: &mut Tx) -> bool {
                         "стабильные версии"
                     };
                     s.update_message =
-                        Some(format!("Установлена последняя версия · канал: {channel}"));
+                        Some(format!("Установлена последняя версия ({channel})"));
                 } else {
                     s.update_message = None;
                 }

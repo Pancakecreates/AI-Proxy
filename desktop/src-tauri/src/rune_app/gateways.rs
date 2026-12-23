@@ -532,8 +532,7 @@ fn gateway_column(p: Paint, s: &State, card: &GatewayCard) -> El {
                 .child(
                     text(card.preview.clone())
                         .font(TextStyle::new(10.5, 400.0).mono())
-                        .color(p.muted)
-                        .wrap(),
+                        .color(p.muted),
                 ),
         );
     body

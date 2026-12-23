@@ -25,13 +25,32 @@ pub(crate) fn panel(p: Paint) -> El {
         .shadow(0.0, 4.0, p.shadow_soft)
 }
 
+
+/// Wraps a scroll viewport with the always-visible custom scroll bar.
+pub(crate) fn with_scroll_bar(p: Paint, viewport: El) -> El {
+    use rune_kit_core::{ScrollBar, ScrollBarStyle};
+    let style = ScrollBarStyle::native(p.border_strong, p.muted)
+        .inside()
+        .always_visible();
+    viewport.scroll_bar_styled(style)
+}
+
+/// Same as [`with_scroll_bar`] for a two-axis viewport.
+pub(crate) fn with_scroll_bars_xy(p: Paint, viewport: El) -> El {
+    use rune_kit_core::{ScrollBar, ScrollBarStyle};
+    let style = ScrollBarStyle::native(p.border_strong, p.muted)
+        .inside()
+        .always_visible();
+    viewport.scroll_bars_xy_styled(style, style.horizontal())
+}
+
 pub(crate) fn page_scroll(p: Paint) -> El {
     let (px, pt, pb, gap) = if p.compact {
         (16.0, 12.0, 18.0, 8.0)
     } else {
         (20.0, 16.0, 24.0, 12.0)
     };
-    col()
+    let viewport = col()
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -41,7 +60,8 @@ pub(crate) fn page_scroll(p: Paint) -> El {
         .pb(pb)
         .gap(gap)
         .clip_fade(0.0, 8.0, 0.0, 18.0)
-        .fill(p.bg)
+        .fill(p.bg);
+    with_scroll_bar(p, viewport)
 }
 
 pub(crate) fn page_header(
@@ -109,7 +129,7 @@ pub(crate) fn button_with_icon(
         Btn::Primary => (p.accent, p.accent.alpha(0.90), p.accent_fg),
         Btn::Secondary => (p.subtle, p.hover, p.text),
         Btn::Danger => (p.danger_soft, p.danger.alpha(0.22), p.danger),
-        Btn::Ghost => (p.subtle, p.hover, p.muted),
+        Btn::Ghost => (p.subtle, p.hover, p.text),
     };
     let mut btn = el()
         .key(key)
@@ -363,15 +383,11 @@ pub(crate) fn select_menu(
         .key(key)
         .w(width.max(176.0))
         .max_h(272.0)
-        .scroll(ScrollSpec::default())
         .padding(4.0)
         .gap(1.0)
         .radius(radius::MD)
-        .fill(if p.dark {
-            Color::srgb(0x18181b)
-        } else {
-            Color::srgb(0xffffff)
-        })
+        .fill(card_fill(p))
+        .border(p.hair, p.border)
         .shadow(0.0, 10.0, p.shadow)
         .anchored_fit(anchor, rune::Side::Bottom, rune::Align::Start, 4.0)
         .anchored_round();
@@ -426,14 +442,15 @@ pub(crate) fn segmented(
     current: &str,
     pick: fn(&mut State, &'static str),
 ) -> El {
-    let (h, pad) = (30.0, 2.0);
+    let (h, pad, gap) = (30.0, 2.0, 2.0);
     let n = options.len() as f32;
-    let w = seg_w * n + 2.0 * pad;
+    let item_w = seg_w - gap;
+    let w = seg_w * n + 2.0 * pad - gap;
     let idx = options
         .iter()
         .position(|(value, _)| *value == current)
         .unwrap_or(0);
-    let mut segs = row().key("segments");
+    let mut segs = row().key("segments").gap(gap);
     for (i, (value, title)) in options.iter().copied().enumerate() {
         let selected = i == idx;
         let title = tr(p, title).into_owned();
@@ -444,7 +461,7 @@ pub(crate) fn segmented(
                 .label(title.clone())
                 .checked(selected)
                 .focusable(true)
-                .size(seg_w, h - 2.0 * pad)
+                .size(item_w, h - 2.0 * pad)
                 .center()
                 .radius(radius::SM)
                 .hover(if selected { Color::TRANSPARENT } else { p.hover })
@@ -469,7 +486,7 @@ pub(crate) fn segmented(
         .child(
             el()
                 .key("indicator")
-                .size(seg_w, h - 2.0 * pad)
+                .size(item_w, h - 2.0 * pad)
                 .absolute(pad + idx as f32 * seg_w, pad)
                 .radius(radius::SM)
                 .fill(if p.dark { Color::WHITE.alpha(0.09) } else { Color::WHITE })

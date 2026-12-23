@@ -13,13 +13,13 @@ use crate::common::{
 };
 use crate::state::{
     CLI_PROXY_PROVIDERS, State, apply_system_proxy_action, edit_external_provider_action,
-    parse_model_map, refresh_system_proxy_state_action, regenerate_api_key_action,
+    parse_model_map, refresh_system_proxy_state_action,
     remove_external_provider_draft, reset_external_form, reset_settings_draft,
     restore_system_proxy_action, router_add_rule, router_cycle_rule_action, router_remove_rule,
     router_reset_rules, router_toggle_rule, save_external_form_action, save_settings_action,
     test_external_form_action, test_proxy_connection_action, toggle_external_provider_draft,
 };
-use crate::theme::{Paint, mask_key};
+use crate::theme::Paint;
 
 const THEMES: &[(&str, &str)] = &[("auto", "Авто"), ("light", "Светлая"), ("dark", "Тёмная")];
 const LANGUAGES: &[(&str, &str)] = &[("auto", "Авто"), ("ru", "Русский"), ("en", "English")];
@@ -569,7 +569,7 @@ fn small_action(
         Btn::Primary => (p.accent, p.accent.alpha(0.90), p.accent_fg),
         Btn::Secondary => (p.subtle, p.hover, p.text),
         Btn::Danger => (p.danger_soft, p.danger.alpha(0.22), p.danger),
-        Btn::Ghost => (p.subtle, p.hover, p.muted),
+        Btn::Ghost => (p.subtle, p.hover, p.text),
     };
     el()
         .key(key)
@@ -974,6 +974,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         .children(
             s.settings_message
                 .as_ref()
+                .filter(|_| !dirty)
                 .map(|(ok, msg)| message_line(p, !*ok, msg)),
         );
 
@@ -1117,17 +1118,6 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             .placeholder("8788", p.faint),
     )
     .on_edit(|s: &mut State| &mut s.openai_port_input);
-    // S-4: the key is masked in the UI exactly like React's `type="password"`;
-    // the field itself is a regular TextEdit, only the view is secure.
-    let api_key_input = input_base(
-        p,
-        text_input(&s.api_key_input, type_::BODY)
-            .key("api-key-input")
-            .label(crate::i18n::tr(p, "API ключ"))
-            .placeholder(crate::i18n::tr(p, "Без ключа"), p.faint)
-            .secure(),
-    )
-    .on_edit(|s: &mut State| &mut s.api_key_input);
 
     let anthropic_port_hint = port_range_hint(p, &s.anthropic_port_input.text);
     let openai_port_hint = port_range_hint(p, &s.openai_port_input.text);
@@ -1156,7 +1146,6 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     openai_input,
                     openai_port_hint,
                 ))
-                .child(field(p, "API ключ", api_key_input)),
         )
         .child(
             text(crate::i18n::tr(p, "Изменения портов применяются после сохранения: запущенный прокси перезапустится автоматически."))
@@ -1673,7 +1662,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             )
     });
 
-    let network_panel = panel(p)
+    let mut network_panel = panel(p)
         .child(card_title(
             p,
             "Сеть и прокси",
@@ -1702,7 +1691,9 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             Some("Локальный HTTP-форвардер для приложений: правила определяют, что идёт через upstream"),
             s.draft.router_proxy_enabled,
             |s| s.draft.router_proxy_enabled = !s.draft.router_proxy_enabled,
-        ))
+        ));
+    if s.draft.router_proxy_enabled {
+        network_panel = network_panel
         .child(
             row()
                 .w_full()
@@ -1782,6 +1773,9 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                 .color(p.faint)
                 .wrap(),
         )
+        ;
+    }
+    let network_panel = network_panel
         .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
         .child(sysproxy_section)
         .child(el().w_full().h(p.hair).fill(p.border).a11y_hidden())
@@ -1805,99 +1799,13 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         )
         .child(provider_proxy_rows(p, s));
 
-    // --- External providers -------------------------------------------------
-    let external = external_providers_panel(p, s);
-
-    // --- API key ------------------------------------------------------------
-    let key_label = if s.busy.regenerating_key {
-        "Генерация…"
-    } else if s.confirm_regenerate_key {
-        "Нажмите ещё раз"
-    } else {
-        "Перегенерировать"
-    };
-    let key_hint = if s.confirm_regenerate_key {
-        crate::i18n::tr(p, "Старый ключ перестанет работать сразу после следующего нажатия.")
-            .into_owned()
-    } else {
-        crate::i18n::tr(p, "Старый ключ перестанет работать сразу после генерации нового.")
-            .into_owned()
-    };
-    let security = panel(p)
-        .child(card_title(
-            p,
-            "Доступ к API",
-            Some("Ключ проверяется локальным прокси при каждом запросе клиентов"),
-        ))
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .justify_between()
-                .flex_wrap()
-                .child(
-                    col()
-                        .gap(3.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(
-                            text(mask_key(s.settings.api_key.as_deref()))
-                                .font(type_::BODY.mono())
-                                .color(p.text),
-                        )
-                        .child(
-                            text(key_hint)
-                                .font(type_::LABEL)
-                                .color(if s.confirm_regenerate_key {
-                                    p.danger
-                                } else {
-                                    p.faint
-                                })
-                                .wrap(),
-                        ),
-                )
-                .child(button(
-                    p,
-                    "regenerate-key",
-                    key_label,
-                    Btn::Danger,
-                    |s| {
-                        if s.confirm_regenerate_key {
-                            regenerate_api_key_action(s);
-                        } else {
-                            s.confirm_regenerate_key = true;
-                        }
-                    },
-                )),
-        );
-
-    let footer = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(format!("AI Proxy v{}", crate::state::APP_VERSION))
-                .font(type_::LABEL)
-                .color(p.faint),
-        )
-        .child(el().grow(1.0))
-        .child(
-            text(crate::i18n::tr(p, "Настройки хранятся в общей базе desktop-приложения"))
-                .font(type_::LABEL)
-                .color(p.faint),
-        );
-
     page_scroll(p)
         .child(header)
         .child(interface)
         .child(update_panel(p, s))
         .child(network)
         .child(network_panel)
-        .child(external)
         .child(acp)
-        .child(security)
-        .child(footer)
 }
 
 fn system_proxy_summary(p: Paint, state: Option<&SystemProxyState>) -> String {
@@ -2344,7 +2252,7 @@ The toggle switches the mode: «API only» — the app talks to models through t
         .child(list)
 }
 
-fn external_providers_panel(p: Paint, s: &State) -> El {
+pub(crate) fn external_providers_panel(p: Paint, s: &State) -> El {
     let mut list = col().w_full().gap(6.0);
     if s.draft.external_providers.is_empty() {
         list = list.child(
