@@ -262,8 +262,8 @@ fn apply_window_chrome(window: &rune::WindowHandle) {
 
 /// Re-applies the DWM corner/border attributes; called from periodic refreshes so a
 /// style change after startup never leaves the window with sharp corners.
+#[cfg(target_os = "windows")]
 pub(crate) fn reapply_window_chrome() {
-    #[cfg(target_os = "windows")]
     {
         let raw = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
         if raw != 0 {
