@@ -202,9 +202,11 @@ fn popup_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
-fn apply_window_chrome(window: &rune::WindowHandle) {
-    use rune::raw_window_handle::RawWindowHandle;
+fn apply_chrome_to_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -212,32 +214,69 @@ fn apply_window_chrome(window: &rune::WindowHandle) {
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 
+    let corner = DWMWCP_ROUND;
+    let no_border = DWMWA_COLOR_NONE;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const no_border).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn apply_window_chrome(window: &rune::WindowHandle) {
+    use rune::raw_window_handle::RawWindowHandle;
+
     let _ = window.with_raw_handle(|raw| {
         let RawWindowHandle::Win32(win32) = raw.as_raw() else {
             return;
         };
-        let hwnd = win32.hwnd.get() as windows_sys::Win32::Foundation::HWND;
-        let corner = DWMWCP_ROUND;
-        let no_border = DWMWA_COLOR_NONE;
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const corner).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                (&raw const no_border).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-        }
+        let handle = win32.hwnd.get();
+        MAIN_HWND.store(handle as isize, std::sync::atomic::Ordering::Relaxed);
+        let hwnd = handle as windows_sys::Win32::Foundation::HWND;
+        apply_chrome_to_hwnd(hwnd);
+        // Rune/winit applies window styles and reparents the HWND right after creation,
+        // which resets DWM attributes; re-apply while the window settles after launch.
+        std::thread::spawn(move || {
+            for delay_ms in [60u64, 200, 500, 1200, 2500] {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                let raw = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
+                if raw == 0 {
+                    return;
+                }
+                apply_chrome_to_hwnd(raw as windows_sys::Win32::Foundation::HWND);
+            }
+        });
     });
+}
+
+/// Re-applies the DWM corner/border attributes; called from periodic refreshes so a
+/// style change after startup never leaves the window with sharp corners.
+pub(crate) fn reapply_window_chrome() {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
+        if raw != 0 {
+            apply_chrome_to_hwnd(raw as windows_sys::Win32::Foundation::HWND);
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
 fn apply_window_chrome(_window: &rune::WindowHandle) {}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn reapply_window_chrome() {}
 
 fn main() {
     if let Some(code) = ai_proxy_desktop_lib::run_update_helper_if_requested() {

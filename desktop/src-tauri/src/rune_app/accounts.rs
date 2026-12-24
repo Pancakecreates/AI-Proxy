@@ -218,6 +218,41 @@ fn action_button(
     )
 }
 
+
+/// Translates backend-produced quota labels/notes (English) for the Russian UI.
+fn quota_text(p: Paint, raw: &str) -> String {
+    if p.lang == crate::i18n::Lang::En {
+        return raw.to_string();
+    }
+    match raw {
+        "Daily limit" => return "Дневной лимит".to_string(),
+        "Weekly limit" => return "Недельный лимит".to_string(),
+        "Session limit" => return "Лимит сессии".to_string(),
+        "Monthly limit" => return "Месячный лимит".to_string(),
+        _ => {}
+    }
+    for (en, ru) in [
+        (" · Weekly Limit Remaining", " · недельный лимит"),
+        (" · Five Hour Limit Remaining", " · лимит 5 часов"),
+        (" · Daily Limit Remaining", " · дневной лимит"),
+        (" · Session Limit Remaining", " · лимит сессии"),
+    ] {
+        if let Some(rest) = raw.strip_suffix(en) {
+            return format!("{rest}{ru}");
+        }
+    }
+    if let Some(rest) = raw.strip_prefix("Devin limits were last updated ") {
+        if let Some(time) = rest.strip_suffix(" — run Devin CLI for fresh values.") {
+            let time = time
+                .replace(" h ago", " ч назад")
+                .replace(" m ago", " мин назад")
+                .replace(" ago", " назад");
+            return format!("Лимиты Devin обновлялись {time} — запустите Devin CLI для свежих данных.");
+        }
+    }
+    raw.to_string()
+}
+
 fn sign_in_badge(p: Paint, report: &AccountQuotaReport) -> El {
     if report.signed_in {
         badge(p, "Вход выполнен".to_string(), p.success, p.success_soft)
@@ -230,7 +265,7 @@ fn quota_bars(p: Paint, report: &AccountQuotaReport) -> El {
     let mut col_bars = col().w_full().gap(10.0);
     if let Some(err) = &report.error {
         col_bars = col_bars.child(
-            text(err.clone())
+            text(quota_text(p, err))
                 .font(type_::LABEL)
                 .color(p.muted)
                 .wrap(),
@@ -258,7 +293,7 @@ fn quota_bars(p: Paint, report: &AccountQuotaReport) -> El {
                     .center_y()
                     .gap(8.0)
                     .child(
-                        text(w.label.clone())
+                        text(quota_text(p, &w.label))
                             .font(type_::LABEL)
                             .color(p.muted)
                             .grow(1.0)
@@ -807,7 +842,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
             }
             if let Some(err) = &q.error {
                 item = item.child(
-                    text(crate::i18n::tr(p, err).into_owned())
+                    text(quota_text(p, err))
                         .font(type_::LABEL)
                         .color(p.muted)
                         .wrap(),
@@ -1420,7 +1455,7 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
                     .child(add_btn),
             );
         }
-        registry_panel = registry_panel.child(crate::common::with_scroll_bar(p, list));
+        registry_panel = registry_panel.child(list);
     }
 
     // --- Local CLI runtimes ------------------------------------------------

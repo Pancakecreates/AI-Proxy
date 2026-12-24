@@ -154,9 +154,8 @@ pub(crate) fn select_overlay(p: Paint, s: &State) -> Vec<El> {
             .gap(1.0)
             .radius(radius::MD)
             .fill(crate::theme::card_fill(p))
-            .border(p.hair, p.border)
-            .shadow(0.0, 10.0, p.shadow)
-            .anchored(id, rune::Side::Bottom, Align::End, 4.0)
+            .shadow(0.0, 12.0, p.shadow)
+            .anchored(id, rune::Side::Bottom, Align::End, 8.0)
             .anchored_round();
         let rename_label = if en { "Rename" } else { "Переименовать" };
         let delete_label = if en { "Delete chat" } else { "Удалить чат" };

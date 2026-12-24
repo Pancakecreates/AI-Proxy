@@ -134,7 +134,13 @@ pub(crate) fn page(p: Paint, s: &State) -> El {
         "Модели",
         &description,
         vec![
-            badge(p, count_label, p.muted, p.subtle),
+            el()
+                .h(30.0)
+                .px(10.0)
+                .center()
+                .radius(6.0)
+                .fill(p.hover)
+                .child(text(count_label).font(type_::LABEL).color(p.text).a11y_hidden()),
             button_with_icon(
                 p,
                 "models-refresh",

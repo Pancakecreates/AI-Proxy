@@ -18,31 +18,13 @@ pub(crate) enum Btn {
 pub(crate) fn panel(p: Paint) -> El {
     col()
         .w_full()
-        .padding(if p.compact { 10.0 } else { 12.0 })
-        .gap(if p.compact { 6.0 } else { 8.0 })
+        .padding(if p.compact { 12.0 } else { 14.0 })
+        .gap(if p.compact { 8.0 } else { 10.0 })
         .fill(card_fill(p))
         .radius(8.0)
         .shadow(0.0, 4.0, p.shadow_soft)
 }
 
-
-/// Wraps a scroll viewport with the always-visible custom scroll bar.
-pub(crate) fn with_scroll_bar(p: Paint, viewport: El) -> El {
-    use rune_kit_core::{ScrollBar, ScrollBarStyle};
-    let style = ScrollBarStyle::native(p.border_strong, p.muted)
-        .inside()
-        .always_visible();
-    viewport.scroll_bar_styled(style)
-}
-
-/// Same as [`with_scroll_bar`] for a two-axis viewport.
-pub(crate) fn with_scroll_bars_xy(p: Paint, viewport: El) -> El {
-    use rune_kit_core::{ScrollBar, ScrollBarStyle};
-    let style = ScrollBarStyle::native(p.border_strong, p.muted)
-        .inside()
-        .always_visible();
-    viewport.scroll_bars_xy_styled(style, style.horizontal())
-}
 
 pub(crate) fn page_scroll(p: Paint) -> El {
     let (px, pt, pb, gap) = if p.compact {
@@ -61,7 +43,7 @@ pub(crate) fn page_scroll(p: Paint) -> El {
         .gap(gap)
         .clip_fade(0.0, 8.0, 0.0, 18.0)
         .fill(p.bg);
-    with_scroll_bar(p, viewport)
+    viewport
 }
 
 pub(crate) fn page_header(

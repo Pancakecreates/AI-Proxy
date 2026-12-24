@@ -3025,6 +3025,7 @@ pub(crate) fn set_logs_search(s: &mut State) {
 pub(crate) fn start_periodic_refresh(handle: rune::AppHandle<State>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(5));
+        crate::reapply_window_chrome();
         handle.update_if(|s, tx| {
             if s.facade.is_some() && !s.headless {
                 request_status(s);

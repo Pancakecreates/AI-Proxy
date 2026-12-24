@@ -185,15 +185,3 @@ pub(crate) fn truncate_chars(raw: &str, max: usize) -> String {
     out
 }
 
-pub(crate) fn mask_key(raw: Option<&str>) -> String {
-    let key = raw.unwrap_or("");
-    if key.is_empty() {
-        "—".to_string()
-    } else if key.chars().count() <= 14 {
-        key.to_string()
-    } else {
-        let head: String = key.chars().take(10).collect();
-        let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
-        format!("{head}…{tail}")
-    }
-}
